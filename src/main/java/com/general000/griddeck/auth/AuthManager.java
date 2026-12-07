@@ -70,7 +70,7 @@ public final class AuthManager {
         public final String username;
         public final long expiresAt;
 
-        Session(String token, String username, long expiresAt) {
+        public Session(String token, String username, long expiresAt) {
             this.token = token;
             this.username = username;
             this.expiresAt = expiresAt;
