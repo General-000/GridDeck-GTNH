@@ -22,10 +22,14 @@ import java.util.concurrent.ThreadFactory;
 import com.general000.griddeck.GridDeckConfig;
 import com.general000.griddeck.GridDeckMod;
 import com.general000.griddeck.Tags;
+import com.general000.griddeck.ae.AeCraftTreeService;
 import com.general000.griddeck.ae.AeCraftingService;
+import com.general000.griddeck.ae.AeTopologyService;
 import com.general000.griddeck.ae.BridgeRegistry;
+import com.general000.griddeck.ae.MetricsHistoryStore;
 import com.general000.griddeck.ae.NetworkSnapshot;
 import com.general000.griddeck.auth.AuthManager;
+import com.general000.griddeck.icon.IconCache;
 import com.general000.griddeck.tile.TileAeBridge;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
@@ -154,6 +158,11 @@ public final class WebServerManager {
                     return;
                 }
 
+                if ("GET".equals(method) && "/api/icons".equals(path)) {
+                    handleIcon(ex);
+                    return;
+                }
+
                 if ("GET".equals(method) && "/api/bridges".equals(path)) {
                     Map<String, Object> resp = new HashMap<String, Object>();
                     resp.put("ok", Boolean.TRUE);
@@ -180,6 +189,18 @@ public final class WebServerManager {
                     }
                     if ("GET".equals(method) && "storage".equals(sub)) {
                         handleBridgeStorage(ex, bridgeId);
+                        return;
+                    }
+                    if ("GET".equals(method) && "history".equals(sub)) {
+                        handleBridgeHistory(ex, bridgeId);
+                        return;
+                    }
+                    if ("GET".equals(method) && "topology".equals(sub)) {
+                        handleBridgeTopology(ex, bridgeId);
+                        return;
+                    }
+                    if ("GET".equals(method) && "craft".equals(sub) && parts.length == 3 && "tree".equals(parts[2])) {
+                        handleCraftTree(ex, bridgeId);
                         return;
                     }
                     if ("POST".equals(method) && "rename".equals(sub)) {
@@ -365,6 +386,47 @@ public final class WebServerManager {
         resp.put("pageSize", Integer.valueOf(pageSize));
         resp.put("entries", slice);
         sendJson(ex, 200, resp);
+    }
+
+    private static void handleIcon(HttpExchange ex) throws IOException {
+        Map<String, String> q = parseQuery(ex.getRequestURI().getRawQuery());
+        String key = q.get("key");
+        byte[] png = IconCache.getOrRequest(key);
+        addSecurityHeaders(ex);
+        if (png == null) {
+            ex.getResponseHeaders().set("Cache-Control", "no-store");
+            ex.sendResponseHeaders(204, -1);
+            return;
+        }
+        ex.getResponseHeaders().set("Content-Type", "image/png");
+        ex.getResponseHeaders().set("Cache-Control", "public, max-age=86400");
+        ex.sendResponseHeaders(200, png.length);
+        try (OutputStream os = ex.getResponseBody()) {
+            os.write(png);
+        }
+    }
+
+    private static void handleBridgeHistory(HttpExchange ex, String bridgeId) throws IOException {
+        Map<String, Object> resp = new HashMap<String, Object>();
+        resp.put("ok", Boolean.TRUE);
+        resp.put("points", MetricsHistoryStore.getSeries(bridgeId));
+        sendJson(ex, 200, resp);
+    }
+
+    private static void handleBridgeTopology(HttpExchange ex, String bridgeId) throws Exception {
+        AeTopologyService.TopologyReport report = AeTopologyService.inspect(bridgeId);
+        sendJson(ex, 200, report);
+    }
+
+    private static void handleCraftTree(HttpExchange ex, String bridgeId) throws Exception {
+        Map<String, String> q = parseQuery(ex.getRequestURI().getRawQuery());
+        String key = q.get("key");
+        long amount = 1L;
+        try {
+            amount = Long.parseLong(q.getOrDefault("amount", "1"));
+        } catch (NumberFormatException ignored) {}
+        AeCraftTreeService.TreeResponse tree = AeCraftTreeService.buildTree(bridgeId, key, amount);
+        sendJson(ex, 200, tree);
     }
 
     private static void handleBridgeRename(HttpExchange ex, final String bridgeId) throws Exception {

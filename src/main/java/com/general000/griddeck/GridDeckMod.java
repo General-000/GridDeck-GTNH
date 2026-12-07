@@ -12,15 +12,19 @@ import org.apache.logging.log4j.Logger;
 
 import com.general000.griddeck.ae.AeCraftingService;
 import com.general000.griddeck.ae.BridgeRegistry;
+import com.general000.griddeck.ae.MetricsHistoryStore;
 import com.general000.griddeck.auth.AuthManager;
 import com.general000.griddeck.block.BlockAeBridge;
 import com.general000.griddeck.block.ItemBlockAeBridge;
 import com.general000.griddeck.command.CommandGridDeck;
+import com.general000.griddeck.icon.IconCache;
+import com.general000.griddeck.network.GridDeckNetwork;
 import com.general000.griddeck.tile.TileAeBridge;
 import com.general000.griddeck.web.WebServerManager;
 
 import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.Mod;
+import cpw.mods.fml.common.SidedProxy;
 import cpw.mods.fml.common.event.FMLInitializationEvent;
 import cpw.mods.fml.common.event.FMLPreInitializationEvent;
 import cpw.mods.fml.common.event.FMLServerStartingEvent;
@@ -38,6 +42,11 @@ public class GridDeckMod {
     public static final String NAME = "GridDeck";
     public static final Logger LOG = LogManager.getLogger(MODID);
 
+    @SidedProxy(
+        clientSide = "com.general000.griddeck.ClientProxy",
+        serverSide = "com.general000.griddeck.CommonProxy")
+    public static CommonProxy proxy;
+
     public static Block blockAeBridge;
 
     public static final CreativeTabs CREATIVE_TAB = new CreativeTabs(MODID) {
@@ -52,12 +61,15 @@ public class GridDeckMod {
     public void preInit(FMLPreInitializationEvent event) {
         GridDeckConfig.init(event.getSuggestedConfigurationFile());
         AuthManager.init(GridDeckConfig.getConfigDir());
+        IconCache.init(GridDeckConfig.getConfigDir());
+        GridDeckNetwork.init();
 
         blockAeBridge = new BlockAeBridge();
         GameRegistry.registerBlock(blockAeBridge, ItemBlockAeBridge.class, "ae_bridge");
         GameRegistry.registerTileEntity(TileAeBridge.class, "griddeck_ae_bridge");
 
         FMLCommonHandler.instance().bus().register(BridgeRegistry.INSTANCE);
+        proxy.preInit();
     }
 
     @Mod.EventHandler
@@ -78,6 +90,7 @@ public class GridDeckMod {
     public void onServerStarting(FMLServerStartingEvent event) {
         BridgeRegistry.clearAll();
         AeCraftingService.clearAll();
+        MetricsHistoryStore.clearAll();
         event.registerServerCommand(new CommandGridDeck());
         WebServerManager.start();
     }
@@ -87,5 +100,6 @@ public class GridDeckMod {
         WebServerManager.stop();
         BridgeRegistry.clearAll();
         AeCraftingService.clearAll();
+        MetricsHistoryStore.clearAll();
     }
 }

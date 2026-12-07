@@ -60,7 +60,7 @@
         <div class="brand-logo sm">GD</div>
         <div class="brand-text">
           <span class="brand-title">GridDeck</span>
-          <span id="app-version" class="badge badge-dim">v0.1.0</span>
+          <span id="app-version" class="badge badge-dim">v0.2.0</span>
         </div>
 
         <div class="bridge-picker">
@@ -139,11 +139,19 @@
         <nav class="nav-tabs">
           <button class="nav-tab active" data-tab="storage">库存与下单 <span id="tab-storage-count" class="tab-count">0</span></button>
           <button class="nav-tab" data-tab="cpus">合成处理器 <span id="tab-cpu-count" class="tab-count">0</span></button>
+          <button class="nav-tab" data-tab="trends">实时趋势</button>
+          <button class="nav-tab" data-tab="topology">频道与拓扑</button>
           <button class="nav-tab" data-tab="guide">指令与说明</button>
         </nav>
 
         <!-- Tab 1: Storage & Crafting -->
         <section id="tab-storage" class="tab-panel">
+          <!-- Recent Quick-Orders Strip -->
+          <div id="recent-orders-bar" class="recent-bar hidden">
+            <span class="recent-label">最近下单：</span>
+            <div id="recent-orders-list" class="recent-chips"></div>
+          </div>
+
           <div class="toolbar card">
             <div class="search-wrap">
               <input id="storage-search" type="search" class="search-input" placeholder="搜索物品/流体中文名、英文 ID 或 Mod 名称..." />
@@ -161,6 +169,11 @@
               <button class="pill" data-filter="craftable">可合成</button>
             </div>
 
+            <div class="pill-group" id="view-group">
+              <button class="pill active" data-view="table" title="列表视图">列表</button>
+              <button class="pill" data-view="grid" title="网格图标视图">网格</button>
+            </div>
+
             <div class="sort-group">
               <select id="storage-sort" class="select sm">
                 <option value="count:desc">数量：高 → 低</option>
@@ -171,7 +184,7 @@
             </div>
           </div>
 
-          <div class="card table-card">
+          <div id="storage-table-card" class="card table-card">
             <div class="table-wrap">
               <table class="data-table">
                 <thead>
@@ -187,13 +200,15 @@
                 </tbody>
               </table>
             </div>
+          </div>
 
-            <div class="pagination">
-              <span id="page-info" class="muted">--</span>
-              <div class="page-btns">
-                <button id="btn-prev-page" class="btn btn-ghost btn-sm">上一页</button>
-                <button id="btn-next-page" class="btn btn-ghost btn-sm">下一页</button>
-              </div>
+          <div id="storage-grid-card" class="storage-grid hidden"></div>
+
+          <div class="card pagination-card">
+            <span id="page-info" class="muted">--</span>
+            <div class="page-btns">
+              <button id="btn-prev-page" class="btn btn-ghost btn-sm">上一页</button>
+              <button id="btn-next-page" class="btn btn-ghost btn-sm">下一页</button>
             </div>
           </div>
         </section>
@@ -203,15 +218,96 @@
           <div id="cpu-grid" class="cpu-grid"></div>
         </section>
 
-        <!-- Tab 3: Guide -->
+        <!-- Tab 3: Live Trends -->
+        <section id="tab-trends" class="tab-panel hidden">
+          <div class="charts-grid">
+            <div class="card chart-card">
+              <div class="chart-head">
+                <div>
+                  <h3>AE 实时功耗趋势</h3>
+                  <span class="muted small">近 30 分钟（每 10 秒采样）</span>
+                </div>
+                <strong id="chart-power-cur" class="mono cyan-text">--</strong>
+              </div>
+              <div id="chart-power" class="chart-box"></div>
+            </div>
+
+            <div class="card chart-card">
+              <div class="chart-head">
+                <div>
+                  <h3>物品存储字节趋势</h3>
+                  <span class="muted small">已占用字节随时间变化</span>
+                </div>
+                <strong id="chart-item-cur" class="mono indigo-text">--</strong>
+              </div>
+              <div id="chart-item" class="chart-box"></div>
+            </div>
+
+            <div class="card chart-card">
+              <div class="chart-head">
+                <div>
+                  <h3>流体存储字节趋势</h3>
+                  <span class="muted small">流体已占用字节变化</span>
+                </div>
+                <strong id="chart-fluid-cur" class="mono emerald-text">--</strong>
+              </div>
+              <div id="chart-fluid" class="chart-box"></div>
+            </div>
+
+            <div class="card chart-card">
+              <div class="chart-head">
+                <div>
+                  <h3>合成 CPU 并发活跃数</h3>
+                  <span class="muted small">忙碌中的 CPU 数量</span>
+                </div>
+                <strong id="chart-cpu-cur" class="mono amber-text">--</strong>
+              </div>
+              <div id="chart-cpu" class="chart-box"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 4: Topology & Channels -->
+        <section id="tab-topology" class="tab-panel hidden">
+          <div class="topo-header">
+            <div class="topo-stats" id="topo-stats"></div>
+            <button id="btn-reload-topo" class="btn btn-primary btn-sm">重新扫描拓扑</button>
+          </div>
+
+          <div id="topo-issues-wrap" class="card issues-card hidden">
+            <div class="section-title danger">⚠ 频道不足 / 离线设备告警</div>
+            <div id="topo-issues-list" class="issues-list"></div>
+          </div>
+
+          <div class="card table-card">
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th style="width: 44%">AE 设备类型</th>
+                    <th style="width: 12%" class="num">数量</th>
+                    <th style="width: 14%" class="num">占频道数</th>
+                    <th style="width: 12%" class="num">异常数</th>
+                    <th style="width: 18%" class="num">静态功耗</th>
+                  </tr>
+                </thead>
+                <tbody id="topo-tbody">
+                  <tr><td colspan="5" class="muted center pad-lg">点击或切换至此页自动扫描网络设备...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 5: Guide -->
         <section id="tab-guide" class="tab-panel hidden">
           <div class="card guide-card">
             <h3>快速使用说明</h3>
             <ul class="guide-list">
               <li><strong>接入 AE 网络：</strong>将「AE 网络中枢」贴放在任意 AE2 线缆或控制器旁即可自动上线，支持多套独立 AE 网络同时接入。</li>
-              <li><strong>快捷重命名：</strong>点击顶栏的 <code>✎</code> 按钮，或在游戏内输入 <code>/gd rename 新名称</code>，或潜行用命名牌右键中枢。</li>
-              <li><strong>朋友联机登录：</strong>上服后把 <code>config/griddeck.cfg</code> 的 <code>bindHost</code> 改为 <code>0.0.0.0</code>、<code>port</code> 改为翼龙预留端口（如 <code>50321</code>）；每位玩家在游戏内输入 <code>/gd code</code> 获取 6 位一次性登录码，或 <code>/gd passwd 密码</code> 设置长期密码即可登录。</li>
-              <li><strong>线程安全保障：</strong>网页浏览只读取 1 秒一次的主线程快照，远程下单与取消全部经由服务端主线程队列安全调度，绝不干扰游戏逻辑。</li>
+              <li><strong>真实图标同步：</strong>游戏内只要有任意玩家在线，客户端会在后台以极低开销（每帧最多 2 个）自动渲染并缓存 32×32 高清物品/流体图标，永久保存在 <code>config/griddeck-icons/</code>。</li>
+              <li><strong>单人模式切窗提示：</strong>单人测试时请在游戏内按一次 <code>F3 + P</code> 关闭切窗自动暂停，这样切到浏览器下单时游戏会持续运行。</li>
+              <li><strong>朋友联机登录：</strong>上服后把 <code>config/griddeck.cfg</code> 的 <code>bindHost</code> 改为 <code>0.0.0.0</code>、<code>port</code> 改为翼龙预留端口（如 <code>50321</code>）；每位玩家在游戏内输入 <code>/gd code</code> 获取 6 位一次性登录码，或 <code>/gd passwd 密码</code> 设置长期密码。</li>
             </ul>
           </div>
         </section>
@@ -221,7 +317,7 @@
 
   <!-- Craft Simulation & Order Modal -->
   <div id="craft-modal" class="modal-backdrop hidden">
-    <div class="modal-card">
+    <div class="modal-card wide">
       <div class="modal-header">
         <div>
           <h3 id="craft-modal-title">远程下单合成</h3>
@@ -248,37 +344,52 @@
           <button class="pill" data-amt="10000">10,000</button>
         </div>
 
-        <div id="sim-loading" class="sim-state hidden">正在调用 AE2 计算合成树，请稍候...</div>
+        <div class="modal-subtabs">
+          <button class="pill active" data-modal-tab="plan">AE2 模拟计划</button>
+          <button class="pill" data-modal-tab="tree">递归材料树</button>
+        </div>
+
+        <div id="sim-loading" class="sim-state hidden">正在调用 AE2 计算合成计划，请稍候...</div>
         <div id="sim-error" class="error-banner hidden"></div>
 
-        <div id="sim-result" class="sim-result hidden">
-          <div class="sim-summary">
-            <div class="sim-stat">
-              <span class="muted small">所需 CPU 内存</span>
-              <strong id="sim-bytes">--</strong>
+        <!-- Subtab A: AE2 Simulation Plan -->
+        <div id="modal-panel-plan">
+          <div id="sim-result" class="sim-result hidden">
+            <div class="sim-summary">
+              <div class="sim-stat">
+                <span class="muted small">所需 CPU 内存</span>
+                <strong id="sim-bytes">--</strong>
+              </div>
+              <div class="sim-stat">
+                <span class="muted small">状态</span>
+                <strong id="sim-status">--</strong>
+              </div>
+              <div class="sim-stat wide">
+                <span class="muted small">目标 CPU</span>
+                <select id="sim-cpu-select" class="select sm"></select>
+              </div>
             </div>
-            <div class="sim-stat">
-              <span class="muted small">状态</span>
-              <strong id="sim-status">--</strong>
-            </div>
-            <div class="sim-stat wide">
-              <span class="muted small">目标 CPU</span>
-              <select id="sim-cpu-select" class="select sm"></select>
+
+            <div class="sim-table-wrap">
+              <table class="data-table compact">
+                <thead>
+                  <tr>
+                    <th>材料</th>
+                    <th class="num">库存消耗</th>
+                    <th class="num">需合成</th>
+                    <th class="num">缺少</th>
+                  </tr>
+                </thead>
+                <tbody id="sim-plan-tbody"></tbody>
+              </table>
             </div>
           </div>
+        </div>
 
-          <div class="sim-table-wrap">
-            <table class="data-table compact">
-              <thead>
-                <tr>
-                  <th>材料</th>
-                  <th class="num">库存消耗</th>
-                  <th class="num">需合成</th>
-                  <th class="num">缺少</th>
-                </tr>
-              </thead>
-              <tbody id="sim-plan-tbody"></tbody>
-            </table>
+        <!-- Subtab B: Recursive Craft Tree -->
+        <div id="modal-panel-tree" class="hidden">
+          <div id="tree-box" class="tree-box">
+            <div class="muted center pad-lg">点击上方「计算合成计划」自动展开递归材料树</div>
           </div>
         </div>
       </div>

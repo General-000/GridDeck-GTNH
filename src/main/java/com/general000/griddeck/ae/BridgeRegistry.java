@@ -16,14 +16,18 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
 
+import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.server.MinecraftServer;
 import net.minecraftforge.fluids.Fluid;
 import net.minecraftforge.fluids.FluidStack;
 
 import com.general000.griddeck.GridDeckConfig;
 import com.general000.griddeck.GridDeckMod;
+import com.general000.griddeck.icon.IconCache;
+import com.general000.griddeck.network.GridDeckNetwork;
 import com.general000.griddeck.tile.TileAeBridge;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
@@ -162,6 +166,9 @@ public final class BridgeRegistry {
         }
 
         tickCounter++;
+        if (tickCounter % 10 == 0) {
+            dispatchPendingIconRequests();
+        }
         int interval = Math.max(10, GridDeckConfig.snapshotIntervalTicks);
         if (tickCounter % interval == 0) {
             for (TileAeBridge bridge : new ArrayList<TileAeBridge>(ACTIVE_BRIDGES.values())) {
@@ -174,6 +181,27 @@ public final class BridgeRegistry {
         }
     }
 
+    private static void dispatchPendingIconRequests() {
+        MinecraftServer server = MinecraftServer.getServer();
+        if (server == null || server.getConfigurationManager() == null) {
+            return;
+        }
+        List<?> players = server.getConfigurationManager().playerEntityList;
+        if (players == null || players.isEmpty()) {
+            return;
+        }
+        List<IconCache.IconDescriptor> batch = IconCache.pollPending(8);
+        if (batch.isEmpty()) {
+            return;
+        }
+        for (Object obj : players) {
+            if (obj instanceof EntityPlayerMP) {
+                GridDeckNetwork.CHANNEL.sendTo(new GridDeckNetwork.PacketRequestIcons(batch), (EntityPlayerMP) obj);
+                break;
+            }
+        }
+    }
+
     public static NetworkSnapshot.BridgeData refreshBridgeNow(TileAeBridge bridge) {
         if (bridge == null || bridge.getWorldObj() == null || bridge.getWorldObj().isRemote) {
             return null;
@@ -181,6 +209,7 @@ public final class BridgeRegistry {
         try {
             NetworkSnapshot.BridgeData data = captureBridge(bridge);
             SNAPSHOTS.put(bridge.getBridgeId(), data);
+            MetricsHistoryStore.record(data.summary);
             return data;
         } catch (Throwable t) {
             GridDeckMod.LOG.warn("Failed to capture AE2 snapshot for bridge " + bridge.getBridgeId(), t);
@@ -518,6 +547,7 @@ public final class BridgeRegistry {
         entry.count = Math.max(0L, aeItem.getStackSize());
         entry.craftable = aeItem.isCraftable();
         entry.countRequestable = Math.max(0L, aeItem.getCountRequestable());
+        IconCache.registerDescriptor(entry.key, "item", entry.regName, entry.meta);
         if (is.hasTagCompound() && is.getTagCompound() != null && !is.getTagCompound().hasNoTags()) {
             String raw = is.getTagCompound().toString();
             entry.nbtSummary = raw.length() > 96 ? raw.substring(0, 96) + "..." : raw;
@@ -552,6 +582,7 @@ public final class BridgeRegistry {
         entry.count = Math.max(0L, aeFluid.getStackSize());
         entry.craftable = aeFluid.isCraftable();
         entry.countRequestable = Math.max(0L, aeFluid.getCountRequestable());
+        IconCache.registerDescriptor(entry.key, "fluid", entry.regName, 0);
         if (fs != null && fs.tag != null && !fs.tag.hasNoTags()) {
             String raw = fs.tag.toString();
             entry.nbtSummary = raw.length() > 96 ? raw.substring(0, 96) + "..." : raw;
