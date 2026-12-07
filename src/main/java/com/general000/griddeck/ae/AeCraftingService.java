@@ -6,9 +6,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import com.general000.griddeck.GridDeckConfig;
 import com.general000.griddeck.tile.TileAeBridge;
@@ -19,6 +21,7 @@ import com.google.common.collect.ImmutableSet;
 import appeng.api.AEApi;
 import appeng.api.networking.IGrid;
 import appeng.api.networking.crafting.ICraftingCPU;
+import appeng.api.networking.crafting.ICraftingCallback;
 import appeng.api.networking.crafting.ICraftingGrid;
 import appeng.api.networking.crafting.ICraftingJob;
 import appeng.api.networking.crafting.ICraftingLink;
@@ -80,11 +83,15 @@ public final class AeCraftingService {
             return res;
         }
 
-        // Step 1: Start AE2 crafting calculation on the server thread
-        final Future<ICraftingJob> jobFuture;
+        // Step 1: Start AE2 crafting calculation on the server thread via ICraftingCallback.
+        // Note: Avoid calling AE2's CraftingJobV2.get(timeout, TimeUnit.SECONDS) directly because
+        // GTNH AE2 reverses TimeUnit.convert(timeout, MILLISECONDS) and also runs simulateFor()
+        // on the calling thread instead of the server tick.
+        final CompletableFuture<ICraftingJob> completedJob = new CompletableFuture<ICraftingJob>();
+        final Future<ICraftingJob> aeFuture;
         final String[] targetMeta = new String[2]; // [0]=displayName, [1]=kind
         try {
-            jobFuture = BridgeRegistry.callOnServerThread(new Callable<Future<ICraftingJob>>() {
+            aeFuture = BridgeRegistry.callOnServerThread(new Callable<Future<ICraftingJob>>() {
 
                 @Override
                 public Future<ICraftingJob> call() throws Exception {
@@ -109,25 +116,56 @@ public final class AeCraftingService {
                     request.setStackSize(amount);
                     targetMeta[0] = BridgeRegistry.safeStackDisplayName(request);
                     targetMeta[1] = request.isFluid() ? "fluid" : "item";
-                    return craftingGrid
-                        .beginCraftingJob(bridge.getWorldObj(), grid, bridge.getActionSource(), request, null);
+                    Future<ICraftingJob> f = craftingGrid.beginCraftingJob(
+                        bridge.getWorldObj(),
+                        grid,
+                        bridge.getActionSource(),
+                        request,
+                        new ICraftingCallback() {
+
+                            @Override
+                            public void calculationComplete(ICraftingJob job) {
+                                completedJob.complete(job);
+                            }
+                        });
+                    if (f != null && f.isDone()) {
+                        try {
+                            completedJob.complete(f.get());
+                        } catch (Throwable t) {
+                            completedJob.completeExceptionally(t);
+                        }
+                    }
+                    return f;
                 }
             }, 5);
+        } catch (TimeoutException e) {
+            res.ok = false;
+            res.error = "服务端主线程未响应（单人模式请先按 F3+P 关闭切窗暂停，且不要停留在 ESC 暂停菜单）";
+            return res;
         } catch (Exception e) {
             res.ok = false;
             res.error = rootMessage(e);
             return res;
         }
 
-        // Step 2: Wait for AE2's background crafting calculator to finish
+        // Step 2: Wait on our CompletableFuture until AE2's TickHandler invokes calculationComplete
         final ICraftingJob job;
         try {
             int timeout = Math.max(3, GridDeckConfig.craftSimulationTimeoutSec);
-            job = jobFuture.get(timeout, TimeUnit.SECONDS);
-        } catch (Exception e) {
-            jobFuture.cancel(true);
+            job = completedJob.get(timeout, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
+            if (aeFuture != null) {
+                aeFuture.cancel(true);
+            }
             res.ok = false;
-            res.error = "AE2 合成计算超时或失败: " + rootMessage(e);
+            res.error = "AE2 合成计算超时（单人模式切窗若触发游戏暂停会停止计算，请在游戏内按 F3+P 关闭切窗暂停）";
+            return res;
+        } catch (Exception e) {
+            if (aeFuture != null) {
+                aeFuture.cancel(true);
+            }
+            res.ok = false;
+            res.error = "AE2 合成计算失败: " + rootMessage(e);
             return res;
         }
 
