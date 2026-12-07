@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GridDeck · AE2 网页控制台</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="toast-container" class="toast-container"></div>
+
+  <!-- Login View -->
+  <div id="login-view" class="login-shell hidden">
+    <div class="login-card">
+      <div class="brand-row">
+        <div class="brand-logo">GD</div>
+        <div>
+          <h1>GridDeck 网格中枢</h1>
+          <p class="muted">GTNH 2.9.0 · AE2 网页控制台</p>
+        </div>
+      </div>
+
+      <div class="auth-tabs">
+        <button class="auth-tab active" data-auth-mode="code">一次性登录码</button>
+        <button class="auth-tab" data-auth-mode="password">密码登录</button>
+      </div>
+
+      <form id="login-form" class="login-form">
+        <label class="field">
+          <span>游戏内玩家名</span>
+          <input id="login-username" type="text" placeholder="例如 Starshards456" autocomplete="username" required />
+        </label>
+
+        <label class="field" id="field-code">
+          <span>6 位登录码（游戏内输入 <code>/gd code</code> 或潜行右键中枢）</span>
+          <input id="login-code" type="text" inputmode="numeric" maxlength="6" placeholder="输入 6 位数字" />
+        </label>
+
+        <label class="field hidden" id="field-password">
+          <span>固定密码（游戏内输入 <code>/gd passwd &lt;密码&gt;</code> 设置）</span>
+          <input id="login-password" type="password" placeholder="输入密码" autocomplete="current-password" />
+        </label>
+
+        <div id="login-error" class="error-banner hidden"></div>
+
+        <button type="submit" class="btn btn-primary btn-full">登录控制台</button>
+      </form>
+
+      <div id="local-direct-wrap" class="local-direct hidden">
+        <div class="divider"><span>或</span></div>
+        <button id="btn-local-direct" class="btn btn-ghost btn-full">本地单人免密进入</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main App View -->
+  <div id="app-view" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand-logo sm">GD</div>
+        <div class="brand-text">
+          <span class="brand-title">GridDeck</span>
+          <span id="app-version" class="badge badge-dim">v0.1.0</span>
+        </div>
+
+        <div class="bridge-picker">
+          <select id="bridge-select" class="select"></select>
+          <button id="btn-rename-bridge" class="btn btn-icon" title="重命名当前 AE 网络中枢">✎</button>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <span id="live-pill" class="live-pill"><span class="dot"></span><span id="live-text">实时同步</span></span>
+        <button id="btn-refresh" class="btn btn-ghost btn-sm">刷新</button>
+        <span id="user-badge" class="user-badge"></span>
+        <button id="btn-logout" class="btn btn-ghost btn-sm">退出</button>
+      </div>
+    </header>
+
+    <main class="container">
+      <!-- Empty state when no bridge placed -->
+      <section id="empty-bridge" class="empty-state hidden">
+        <div class="empty-icon">⬡</div>
+        <h2>暂未检测到已接入的 AE 网络中枢</h2>
+        <p class="muted">
+          请在游戏中拿出 <strong>AE 网络中枢</strong> 方块，贴放在任意 AE2 线缆或控制器旁边（通电并占 1 频道），
+          网页将在 2 秒内自动识别并显示你的 AE2 网络。
+        </p>
+        <div class="code-strip">
+          <code>/gd status</code> 查看状态 · <code>/gd code</code> 获取登录码 · <code>/gd rename &lt;名称&gt;</code> 重命名网络
+        </div>
+      </section>
+
+      <!-- Active Bridge Dashboard -->
+      <div id="bridge-content" class="hidden">
+        <!-- Metrics Summary Cards -->
+        <section class="metrics-grid">
+          <div class="card metric-card">
+            <div class="metric-head">
+              <span class="metric-label">网络状态</span>
+              <span id="m-status-badge" class="badge">--</span>
+            </div>
+            <div id="m-nodes" class="metric-value">--</div>
+            <div id="m-coords" class="metric-sub">--</div>
+          </div>
+
+          <div class="card metric-card">
+            <div class="metric-head">
+              <span class="metric-label">AE 能源</span>
+              <span id="m-power-state" class="badge badge-cyan">--</span>
+            </div>
+            <div id="m-power-usage" class="metric-value">--</div>
+            <div class="progress-bar"><div id="m-power-bar" class="progress-fill cyan"></div></div>
+            <div id="m-power-sub" class="metric-sub">--</div>
+          </div>
+
+          <div class="card metric-card">
+            <div class="metric-head">
+              <span class="metric-label">物品存储</span>
+              <span id="m-item-types" class="metric-sub-inline">--</span>
+            </div>
+            <div id="m-item-bytes" class="metric-value">--</div>
+            <div class="progress-bar"><div id="m-item-bar" class="progress-fill indigo"></div></div>
+            <div id="m-item-sub" class="metric-sub">--</div>
+          </div>
+
+          <div class="card metric-card">
+            <div class="metric-head">
+              <span class="metric-label">流体 &amp; 合成 CPU</span>
+              <span id="m-cpu-badge" class="badge badge-amber">--</span>
+            </div>
+            <div id="m-cpu-value" class="metric-value">--</div>
+            <div class="progress-bar"><div id="m-fluid-bar" class="progress-fill emerald"></div></div>
+            <div id="m-fluid-sub" class="metric-sub">--</div>
+          </div>
+        </section>
+
+        <!-- Tabs -->
+        <nav class="nav-tabs">
+          <button class="nav-tab active" data-tab="storage">库存与下单 <span id="tab-storage-count" class="tab-count">0</span></button>
+          <button class="nav-tab" data-tab="cpus">合成处理器 <span id="tab-cpu-count" class="tab-count">0</span></button>
+          <button class="nav-tab" data-tab="guide">指令与说明</button>
+        </nav>
+
+        <!-- Tab 1: Storage & Crafting -->
+        <section id="tab-storage" class="tab-panel">
+          <div class="toolbar card">
+            <div class="search-wrap">
+              <input id="storage-search" type="search" class="search-input" placeholder="搜索物品/流体中文名、英文 ID 或 Mod 名称..." />
+            </div>
+
+            <div class="pill-group" id="kind-group">
+              <button class="pill active" data-kind="all">全部</button>
+              <button class="pill" data-kind="item">物品</button>
+              <button class="pill" data-kind="fluid">流体</button>
+            </div>
+
+            <div class="pill-group" id="filter-group">
+              <button class="pill active" data-filter="all">全部条目</button>
+              <button class="pill" data-filter="stored">仅库存</button>
+              <button class="pill" data-filter="craftable">可合成</button>
+            </div>
+
+            <div class="sort-group">
+              <select id="storage-sort" class="select sm">
+                <option value="count:desc">数量：高 → 低</option>
+                <option value="count:asc">数量：低 → 高</option>
+                <option value="name:asc">名称：A → Z</option>
+                <option value="name:desc">名称：Z → A</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="card table-card">
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th style="width: 46%">名称 / ID</th>
+                    <th style="width: 14%">类型 / 来源</th>
+                    <th style="width: 18%" class="num">库存数量</th>
+                    <th style="width: 22%" class="actions-col">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="storage-tbody">
+                  <tr><td colspan="4" class="muted center pad-lg">正在加载库存...</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="pagination">
+              <span id="page-info" class="muted">--</span>
+              <div class="page-btns">
+                <button id="btn-prev-page" class="btn btn-ghost btn-sm">上一页</button>
+                <button id="btn-next-page" class="btn btn-ghost btn-sm">下一页</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 2: Crafting CPUs -->
+        <section id="tab-cpus" class="tab-panel hidden">
+          <div id="cpu-grid" class="cpu-grid"></div>
+        </section>
+
+        <!-- Tab 3: Guide -->
+        <section id="tab-guide" class="tab-panel hidden">
+          <div class="card guide-card">
+            <h3>快速使用说明</h3>
+            <ul class="guide-list">
+              <li><strong>接入 AE 网络：</strong>将「AE 网络中枢」贴放在任意 AE2 线缆或控制器旁即可自动上线，支持多套独立 AE 网络同时接入。</li>
+              <li><strong>快捷重命名：</strong>点击顶栏的 <code>✎</code> 按钮，或在游戏内输入 <code>/gd rename 新名称</code>，或潜行用命名牌右键中枢。</li>
+              <li><strong>朋友联机登录：</strong>上服后把 <code>config/griddeck.cfg</code> 的 <code>bindHost</code> 改为 <code>0.0.0.0</code>、<code>port</code> 改为翼龙预留端口（如 <code>50321</code>）；每位玩家在游戏内输入 <code>/gd code</code> 获取 6 位一次性登录码，或 <code>/gd passwd 密码</code> 设置长期密码即可登录。</li>
+              <li><strong>线程安全保障：</strong>网页浏览只读取 1 秒一次的主线程快照，远程下单与取消全部经由服务端主线程队列安全调度，绝不干扰游戏逻辑。</li>
+            </ul>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- Craft Simulation & Order Modal -->
+  <div id="craft-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h3 id="craft-modal-title">远程下单合成</h3>
+          <p id="craft-modal-sub" class="muted small">--</p>
+        </div>
+        <button id="btn-close-craft" class="btn btn-icon">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="craft-amount-row">
+          <label class="field inline-field">
+            <span id="craft-amount-label">合成数量</span>
+            <input id="craft-amount-input" type="number" min="1" max="100000000" value="1" />
+          </label>
+          <button id="btn-run-sim" class="btn btn-primary">计算合成计划</button>
+        </div>
+
+        <div class="preset-row" id="craft-presets">
+          <button class="pill" data-amt="1">1</button>
+          <button class="pill" data-amt="16">16</button>
+          <button class="pill" data-amt="64">64</button>
+          <button class="pill" data-amt="256">256</button>
+          <button class="pill" data-amt="1000">1,000</button>
+          <button class="pill" data-amt="10000">10,000</button>
+        </div>
+
+        <div id="sim-loading" class="sim-state hidden">正在调用 AE2 计算合成树，请稍候...</div>
+        <div id="sim-error" class="error-banner hidden"></div>
+
+        <div id="sim-result" class="sim-result hidden">
+          <div class="sim-summary">
+            <div class="sim-stat">
+              <span class="muted small">所需 CPU 内存</span>
+              <strong id="sim-bytes">--</strong>
+            </div>
+            <div class="sim-stat">
+              <span class="muted small">状态</span>
+              <strong id="sim-status">--</strong>
+            </div>
+            <div class="sim-stat wide">
+              <span class="muted small">目标 CPU</span>
+              <select id="sim-cpu-select" class="select sm"></select>
+            </div>
+          </div>
+
+          <div class="sim-table-wrap">
+            <table class="data-table compact">
+              <thead>
+                <tr>
+                  <th>材料</th>
+                  <th class="num">库存消耗</th>
+                  <th class="num">需合成</th>
+                  <th class="num">缺少</th>
+                </tr>
+              </thead>
+              <tbody id="sim-plan-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button id="btn-cancel-craft" class="btn btn-ghost">关闭</button>
+        <button id="btn-submit-craft" class="btn btn-primary" disabled>确认下单</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

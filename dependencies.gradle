@@ -1,0 +1,5 @@
+dependencies {
+    compileOnly("com.github.GTNewHorizons:Applied-Energistics-2-Unofficial:rv3-beta-1095-GTNH:dev") {
+        transitive = false
+    }
+}

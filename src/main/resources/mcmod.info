@@ -1,0 +1,13 @@
+[
+  {
+    "modid": "${modId}",
+    "name": "${modName}",
+    "description": "Lightweight WebAE Console & Monitoring Suite for GT New Horizons 2.9.0",
+    "version": "${modVersion}",
+    "mcversion": "${minecraftVersion}",
+    "url": "https://github.com/General-000/GridDeck-GTNH",
+    "authorList": ["General-000"],
+    "credits": "Built for GTNH 2.9.0",
+    "dependencies": ["appliedenergistics2"]
+  }
+]
