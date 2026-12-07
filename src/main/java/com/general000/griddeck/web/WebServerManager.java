@@ -24,10 +24,12 @@ import com.general000.griddeck.GridDeckMod;
 import com.general000.griddeck.Tags;
 import com.general000.griddeck.ae.AeCraftTreeService;
 import com.general000.griddeck.ae.AeCraftingService;
+import com.general000.griddeck.ae.AeInterfaceService;
 import com.general000.griddeck.ae.AeTopologyService;
 import com.general000.griddeck.ae.BridgeRegistry;
 import com.general000.griddeck.ae.MetricsHistoryStore;
 import com.general000.griddeck.ae.NetworkSnapshot;
+import com.general000.griddeck.ae.OrderHistoryStore;
 import com.general000.griddeck.auth.AuthManager;
 import com.general000.griddeck.icon.IconCache;
 import com.general000.griddeck.tile.TileAeBridge;
@@ -69,7 +71,7 @@ public final class WebServerManager {
         try {
             InetSocketAddress addr = new InetSocketAddress(host, port);
             server = HttpServer.create(addr, 32);
-            executor = Executors.newFixedThreadPool(4, new ThreadFactory() {
+            executor = Executors.newFixedThreadPool(16, new ThreadFactory() {
 
                 private int count = 1;
 
@@ -83,6 +85,7 @@ public final class WebServerManager {
             server.setExecutor(executor);
             server.createContext("/api/", new ApiHandler());
             server.createContext("/", new StaticHandler());
+            SseBroadcaster.start();
             server.start();
             activeHost = host;
             activePort = port;
@@ -94,6 +97,7 @@ public final class WebServerManager {
     }
 
     public static synchronized void stop() {
+        SseBroadcaster.stop();
         if (server != null) {
             try {
                 server.stop(0);
@@ -122,6 +126,7 @@ public final class WebServerManager {
 
         @Override
         public void handle(HttpExchange ex) throws IOException {
+            boolean keepOpen = false;
             try {
                 String method = ex.getRequestMethod().toUpperCase(Locale.ROOT);
                 String path = ex.getRequestURI().getPath();
@@ -155,6 +160,12 @@ public final class WebServerManager {
                 AuthManager.Session session = resolveSession(ex, remoteIp);
                 if (session == null) {
                     sendError(ex, 401, "未登录，请先使用游戏内登录码或密码登录");
+                    return;
+                }
+
+                if ("GET".equals(method) && "/api/events".equals(path)) {
+                    SseBroadcaster.subscribe(ex);
+                    keepOpen = true;
                     return;
                 }
 
@@ -199,6 +210,14 @@ public final class WebServerManager {
                         handleBridgeTopology(ex, bridgeId);
                         return;
                     }
+                    if ("GET".equals(method) && "interfaces".equals(sub)) {
+                        handleBridgeInterfaces(ex, bridgeId);
+                        return;
+                    }
+                    if ("GET".equals(method) && "orders".equals(sub)) {
+                        handleBridgeOrders(ex, bridgeId);
+                        return;
+                    }
                     if ("GET".equals(method) && "craft".equals(sub) && parts.length == 3 && "tree".equals(parts[2])) {
                         handleCraftTree(ex, bridgeId);
                         return;
@@ -213,7 +232,7 @@ public final class WebServerManager {
                             return;
                         }
                         if ("submit".equals(parts[2])) {
-                            handleCraftSubmit(ex, bridgeId);
+                            handleCraftSubmit(ex, bridgeId, session.username);
                             return;
                         }
                     }
@@ -239,7 +258,9 @@ public final class WebServerManager {
                 GridDeckMod.LOG.warn("GridDeck API error", t);
                 sendError(ex, 500, "服务端内部错误: " + (t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName()));
             } finally {
-                ex.close();
+                if (!keepOpen) {
+                    ex.close();
+                }
             }
         }
     }
@@ -307,6 +328,7 @@ public final class WebServerManager {
         resp.put("ok", Boolean.TRUE);
         resp.put("summary", data.summary);
         resp.put("cpus", data.cpus);
+        resp.put("terminals", data.terminals);
         sendJson(ex, 200, resp);
     }
 
@@ -323,7 +345,7 @@ public final class WebServerManager {
         String sort = q.getOrDefault("sort", "count").toLowerCase(Locale.ROOT);
         final boolean asc = "asc".equalsIgnoreCase(q.getOrDefault("order", "desc"));
         int page = Math.max(1, parseIntSafe(q.get("page"), 1));
-        int pageSize = Math.min(200, Math.max(10, parseIntSafe(q.get("pageSize"), 80)));
+        int pageSize = Math.min(2000, Math.max(10, parseIntSafe(q.get("pageSize"), 200)));
 
         List<NetworkSnapshot.StackEntry> pool = new ArrayList<NetworkSnapshot.StackEntry>();
         if ("all".equals(kind) || "item".equals(kind)) {
@@ -418,6 +440,18 @@ public final class WebServerManager {
         sendJson(ex, 200, report);
     }
 
+    private static void handleBridgeInterfaces(HttpExchange ex, String bridgeId) throws Exception {
+        AeInterfaceService.InterfaceReport report = AeInterfaceService.inspect(bridgeId);
+        sendJson(ex, 200, report);
+    }
+
+    private static void handleBridgeOrders(HttpExchange ex, String bridgeId) throws IOException {
+        Map<String, Object> resp = new HashMap<String, Object>();
+        resp.put("ok", Boolean.TRUE);
+        resp.put("orders", OrderHistoryStore.listForBridge(bridgeId, 50));
+        sendJson(ex, 200, resp);
+    }
+
     private static void handleCraftTree(HttpExchange ex, String bridgeId) throws Exception {
         Map<String, String> q = parseQuery(ex.getRequestURI().getRawQuery());
         String key = q.get("key");
@@ -458,17 +492,19 @@ public final class WebServerManager {
         JsonObject body = readJsonBody(ex);
         String key = getStr(body, "key");
         long amount = body.has("amount") ? body.get("amount").getAsLong() : 0L;
-        NetworkSnapshot.CraftSimResult sim = AeCraftingService.simulate(bridgeId, key, amount);
+        boolean ignoreMissing = body.has("ignoreMissing") && body.get("ignoreMissing").getAsBoolean();
+        boolean liteMode = body.has("liteMode") && body.get("liteMode").getAsBoolean();
+        NetworkSnapshot.CraftSimResult sim = AeCraftingService.simulate(bridgeId, key, amount, ignoreMissing, liteMode);
         sendJson(ex, sim.ok ? 200 : 400, sim);
     }
 
-    private static void handleCraftSubmit(HttpExchange ex, String bridgeId) throws Exception {
+    private static void handleCraftSubmit(HttpExchange ex, String bridgeId, String username) throws Exception {
         JsonObject body = readJsonBody(ex);
         String simId = getStr(body, "simId");
         Integer cpuIndex = (body.has("cpuIndex") && !body.get("cpuIndex").isJsonNull())
             ? Integer.valueOf(body.get("cpuIndex").getAsInt())
             : null;
-        String craftId = AeCraftingService.submit(bridgeId, simId, cpuIndex);
+        String craftId = AeCraftingService.submit(bridgeId, simId, cpuIndex, username);
         Map<String, Object> resp = new HashMap<String, Object>();
         resp.put("ok", Boolean.TRUE);
         resp.put("craftingId", craftId);

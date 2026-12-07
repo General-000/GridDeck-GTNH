@@ -15,6 +15,7 @@ public final class NetworkSnapshot {
         public List<StackEntry> items = new ArrayList<StackEntry>();
         public List<StackEntry> fluids = new ArrayList<StackEntry>();
         public List<CpuSummary> cpus = new ArrayList<CpuSummary>();
+        public AeTerminalDetector.TerminalReport terminals = new AeTerminalDetector.TerminalReport();
     }
 
     public static final class BridgeSummary {
@@ -49,6 +50,7 @@ public final class NetworkSnapshot {
         public int craftableCount;
         public int cpuTotal;
         public int cpuBusy;
+        public long revision;
         public long updatedAt;
     }
 
@@ -62,6 +64,7 @@ public final class NetworkSnapshot {
         public long count;
         public boolean craftable;
         public long countRequestable;
+        public double flowPerSec;
         public String nbtSummary;
     }
 

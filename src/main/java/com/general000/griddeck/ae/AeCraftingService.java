@@ -19,6 +19,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 
 import appeng.api.AEApi;
+import appeng.api.config.CraftingMode;
 import appeng.api.networking.IGrid;
 import appeng.api.networking.crafting.ICraftingCPU;
 import appeng.api.networking.crafting.ICraftingCallback;
@@ -32,6 +33,7 @@ import appeng.api.storage.data.IAEFluidStack;
 import appeng.api.storage.data.IAEItemStack;
 import appeng.api.storage.data.IAEStack;
 import appeng.api.storage.data.IItemList;
+import appeng.me.cache.CraftingGridCache;
 import appeng.me.cluster.implementations.CraftingCPUCluster;
 
 /**
@@ -44,11 +46,20 @@ public final class AeCraftingService {
 
     private static final class CachedSimulation {
         final String bridgeId;
+        final String itemKey;
+        final String displayName;
+        final String kind;
+        final long amount;
         final ICraftingJob job;
         final long createdAt;
 
-        CachedSimulation(String bridgeId, ICraftingJob job) {
+        CachedSimulation(String bridgeId, String itemKey, String displayName, String kind, long amount,
+            ICraftingJob job) {
             this.bridgeId = bridgeId;
+            this.itemKey = itemKey;
+            this.displayName = displayName;
+            this.kind = kind;
+            this.amount = amount;
             this.job = job;
             this.createdAt = System.currentTimeMillis();
         }
@@ -72,6 +83,11 @@ public final class AeCraftingService {
 
     public static NetworkSnapshot.CraftSimResult simulate(final String bridgeId, final String itemKey,
         final long amount) {
+        return simulate(bridgeId, itemKey, amount, false, false);
+    }
+
+    public static NetworkSnapshot.CraftSimResult simulate(final String bridgeId, final String itemKey,
+        final long amount, final boolean ignoreMissing, final boolean liteMode) {
         pruneExpired();
         final NetworkSnapshot.CraftSimResult res = new NetworkSnapshot.CraftSimResult();
         res.itemKey = itemKey;
@@ -116,18 +132,32 @@ public final class AeCraftingService {
                     request.setStackSize(amount);
                     targetMeta[0] = BridgeRegistry.safeStackDisplayName(request);
                     targetMeta[1] = request.isFluid() ? "fluid" : "item";
-                    Future<ICraftingJob> f = craftingGrid.beginCraftingJob(
-                        bridge.getWorldObj(),
-                        grid,
-                        bridge.getActionSource(),
-                        request,
-                        new ICraftingCallback() {
+                    ICraftingCallback cb = new ICraftingCallback() {
 
-                            @Override
-                            public void calculationComplete(ICraftingJob job) {
-                                completedJob.complete(job);
-                            }
-                        });
+                        @Override
+                        public void calculationComplete(ICraftingJob job) {
+                            completedJob.complete(job);
+                        }
+                    };
+                    Future<ICraftingJob> f;
+                    if (craftingGrid instanceof CraftingGridCache) {
+                        CraftingMode mode = ignoreMissing ? CraftingMode.IGNORE_MISSING : CraftingMode.STANDARD;
+                        f = ((CraftingGridCache) craftingGrid).beginCraftingJob(
+                            bridge.getWorldObj(),
+                            grid,
+                            bridge.getActionSource(),
+                            request,
+                            mode,
+                            liteMode,
+                            cb);
+                    } else {
+                        f = craftingGrid.beginCraftingJob(
+                            bridge.getWorldObj(),
+                            grid,
+                            bridge.getActionSource(),
+                            request,
+                            cb);
+                    }
                     if (f != null && f.isDone()) {
                         try {
                             completedJob.complete(f.get());
@@ -254,9 +284,11 @@ public final class AeCraftingService {
                         }
                     }
 
-                    if (!res.simulationMissing) {
+                    if (!res.simulationMissing || ignoreMissing) {
                         String simId = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
-                        SIMULATIONS.put(simId, new CachedSimulation(bridgeId, job));
+                        SIMULATIONS.put(
+                            simId,
+                            new CachedSimulation(bridgeId, itemKey, res.displayName, res.kind, amount, job));
                         res.simId = simId;
                     }
                     return res;
@@ -269,7 +301,8 @@ public final class AeCraftingService {
         }
     }
 
-    public static String submit(final String bridgeId, final String simId, final Integer cpuIndex) throws Exception {
+    public static String submit(final String bridgeId, final String simId, final Integer cpuIndex,
+        final String playerName) throws Exception {
         pruneExpired();
         final CachedSimulation cached = simId != null ? SIMULATIONS.remove(simId) : null;
         if (cached == null || !bridgeId.equals(cached.bridgeId)) {
@@ -290,6 +323,7 @@ public final class AeCraftingService {
                 }
 
                 ICraftingCPU selectedCpu = null;
+                String cpuName = "自动";
                 if (cpuIndex != null && cpuIndex.intValue() >= 0) {
                     List<ICraftingCPU> cpus = new ArrayList<ICraftingCPU>(craftingGrid.getCpus());
                     if (cpuIndex.intValue() >= cpus.size()) {
@@ -302,6 +336,9 @@ public final class AeCraftingService {
                     if (selectedCpu.getAvailableStorage() < cached.job.getByteTotal()) {
                         throw new IllegalStateException("所选 CPU 内存不足");
                     }
+                    String rawName = selectedCpu.getName();
+                    cpuName = (rawName != null && !rawName.trim().isEmpty()) ? rawName.trim()
+                        : ("CPU #" + (cpuIndex.intValue() + 1));
                 }
 
                 ICraftingLink link = craftingGrid
@@ -309,8 +346,18 @@ public final class AeCraftingService {
                 if (link == null) {
                     throw new IllegalStateException("下单失败：没有可用的空闲 CPU，或库存材料已发生变化");
                 }
+                String craftId = link.getCraftingID() != null ? link.getCraftingID() : "submitted";
+                OrderHistoryStore.record(
+                    bridgeId,
+                    cached.itemKey,
+                    cached.displayName,
+                    cached.kind,
+                    cached.amount,
+                    playerName,
+                    cpuName,
+                    craftId);
                 BridgeRegistry.refreshBridgeNow(bridge);
-                return link.getCraftingID() != null ? link.getCraftingID() : "submitted";
+                return craftId;
             }
         }, 5);
     }

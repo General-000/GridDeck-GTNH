@@ -29,6 +29,7 @@ import com.general000.griddeck.GridDeckMod;
 import com.general000.griddeck.icon.IconCache;
 import com.general000.griddeck.network.GridDeckNetwork;
 import com.general000.griddeck.tile.TileAeBridge;
+import com.general000.griddeck.web.SseBroadcaster;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
@@ -65,6 +66,8 @@ public final class BridgeRegistry {
 
     private static final Map<String, TileAeBridge> ACTIVE_BRIDGES = new ConcurrentHashMap<String, TileAeBridge>();
     private static final Map<String, NetworkSnapshot.BridgeData> SNAPSHOTS = new ConcurrentHashMap<String, NetworkSnapshot.BridgeData>();
+    private static final Map<String, Long> REVISIONS = new ConcurrentHashMap<String, Long>();
+    private static final Map<String, Long> CONTENT_HASHES = new ConcurrentHashMap<String, Long>();
     private static final ConcurrentLinkedQueue<Runnable> SERVER_TASKS = new ConcurrentLinkedQueue<Runnable>();
     private static int tickCounter = 0;
 
@@ -93,7 +96,10 @@ public final class BridgeRegistry {
     public static void clearAll() {
         ACTIVE_BRIDGES.clear();
         SNAPSHOTS.clear();
+        REVISIONS.clear();
+        CONTENT_HASHES.clear();
         SERVER_TASKS.clear();
+        FlowRateTracker.clearAll();
         tickCounter = 0;
     }
 
@@ -169,7 +175,7 @@ public final class BridgeRegistry {
         if (tickCounter % 10 == 0) {
             dispatchPendingIconRequests();
         }
-        int interval = Math.max(10, GridDeckConfig.snapshotIntervalTicks);
+        int interval = SseBroadcaster.hasSubscribers() ? 10 : Math.max(10, GridDeckConfig.snapshotIntervalTicks);
         if (tickCounter % interval == 0) {
             for (TileAeBridge bridge : new ArrayList<TileAeBridge>(ACTIVE_BRIDGES.values())) {
                 if (bridge.isInvalid() || bridge.getWorldObj() == null) {
@@ -208,8 +214,22 @@ public final class BridgeRegistry {
         }
         try {
             NetworkSnapshot.BridgeData data = captureBridge(bridge);
-            SNAPSHOTS.put(bridge.getBridgeId(), data);
+            String id = bridge.getBridgeId();
+            long hash = computeSnapshotHash(data);
+            Long prevHash = CONTENT_HASHES.get(id);
+            long rev = REVISIONS.containsKey(id) ? REVISIONS.get(id).longValue() : 1L;
+            boolean changed = (prevHash == null || prevHash.longValue() != hash);
+            if (changed) {
+                rev++;
+                REVISIONS.put(id, Long.valueOf(rev));
+                CONTENT_HASHES.put(id, Long.valueOf(hash));
+            }
+            data.summary.revision = rev;
+            SNAPSHOTS.put(id, data);
             MetricsHistoryStore.record(data.summary);
+            if (changed) {
+                SseBroadcaster.broadcastUpdate(id, rev);
+            }
             return data;
         } catch (Throwable t) {
             GridDeckMod.LOG.warn("Failed to capture AE2 snapshot for bridge " + bridge.getBridgeId(), t);
@@ -359,7 +379,51 @@ public final class BridgeRegistry {
             s.cpuBusy = busyCount;
         }
 
+        // 5. Mounted AE2 terminals & flow rates
+        data.terminals = AeTerminalDetector.scan(grid);
+        FlowRateTracker.updateAndAnnotate(s.id, data.items, data.fluids);
+
         return data;
+    }
+
+    private static long computeSnapshotHash(NetworkSnapshot.BridgeData data) {
+        long h = 1469598103934665603L;
+        if (data.summary != null) {
+            h = mix(h, data.summary.active ? 1L : 0L);
+            h = mix(h, data.summary.nodeCount);
+            h = mix(h, data.summary.itemBytesUsed);
+            h = mix(h, data.summary.fluidBytesUsed);
+            h = mix(h, data.summary.cpuBusy);
+            h = mix(h, data.summary.itemEntriesCount);
+            h = mix(h, data.summary.fluidEntriesCount);
+            h = mix(h, Math.round(data.summary.powerUsage));
+        }
+        for (NetworkSnapshot.StackEntry e : data.items) {
+            h = mix(h, e.key.hashCode());
+            h = mix(h, e.count);
+            h = mix(h, e.craftable ? 1L : 0L);
+            h = mix(h, Math.round(e.flowPerSec * 10.0D));
+        }
+        for (NetworkSnapshot.StackEntry e : data.fluids) {
+            h = mix(h, e.key.hashCode());
+            h = mix(h, e.count);
+            h = mix(h, e.craftable ? 1L : 0L);
+        }
+        for (NetworkSnapshot.CpuSummary c : data.cpus) {
+            h = mix(h, c.busy ? 1L : 0L);
+            h = mix(h, c.suspended ? 1L : 0L);
+            h = mix(h, c.remainingCount);
+            h = mix(h, c.usedStorage);
+        }
+        if (data.terminals != null) {
+            h = mix(h, data.terminals.terminals.size());
+        }
+        return h;
+    }
+
+    private static long mix(long h, long v) {
+        h ^= v;
+        return h * 1099511628211L;
     }
 
     @SuppressWarnings("rawtypes")

@@ -3,11 +3,17 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>GridDeck · AE2 网页控制台</title>
+  <title>GridDeck · AE2 网页终端</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <div id="toast-container" class="toast-container"></div>
+
+  <!-- Floating Minecraft-Style Tooltip -->
+  <div id="mc-tooltip" class="mc-tooltip hidden"></div>
+
+  <!-- Right-click Slot Context Menu -->
+  <div id="slot-ctx-menu" class="ctx-menu hidden"></div>
 
   <!-- Login View -->
   <div id="login-view" class="login-shell hidden">
@@ -16,7 +22,7 @@
         <div class="brand-logo">GD</div>
         <div>
           <h1>GridDeck 网格中枢</h1>
-          <p class="muted">GTNH 2.9.0 · AE2 网页控制台</p>
+          <p class="muted">GTNH 2.9.0 · AE2 网页终端</p>
         </div>
       </div>
 
@@ -60,7 +66,7 @@
         <div class="brand-logo sm">GD</div>
         <div class="brand-text">
           <span class="brand-title">GridDeck</span>
-          <span id="app-version" class="badge badge-dim">v0.2.0</span>
+          <span id="app-version" class="badge badge-dim">v0.3.0</span>
         </div>
 
         <div class="bridge-picker">
@@ -70,7 +76,7 @@
       </div>
 
       <div class="topbar-right">
-        <span id="live-pill" class="live-pill"><span class="dot"></span><span id="live-text">实时同步</span></span>
+        <span id="live-pill" class="live-pill"><span class="dot"></span><span id="live-text">连接中...</span></span>
         <button id="btn-refresh" class="btn btn-ghost btn-sm">刷新</button>
         <span id="user-badge" class="user-badge"></span>
         <button id="btn-logout" class="btn btn-ghost btn-sm">退出</button>
@@ -84,7 +90,7 @@
         <h2>暂未检测到已接入的 AE 网络中枢</h2>
         <p class="muted">
           请在游戏中拿出 <strong>AE 网络中枢</strong> 方块，贴放在任意 AE2 线缆或控制器旁边（通电并占 1 频道），
-          网页将在 2 秒内自动识别并显示你的 AE2 网络。
+          网页将自动推送并接入你的 AE2 网络。
         </p>
         <div class="code-strip">
           <code>/gd status</code> 查看状态 · <code>/gd code</code> 获取登录码 · <code>/gd rename &lt;名称&gt;</code> 重命名网络
@@ -135,26 +141,32 @@
           </div>
         </section>
 
+        <!-- Mounted AE Terminals Strip -->
+        <section id="terminals-strip" class="terminals-strip card">
+          <span class="terminals-label">已挂载终端：</span>
+          <div id="terminals-list" class="terminals-chips"></div>
+        </section>
+
         <!-- Tabs -->
         <nav class="nav-tabs">
-          <button class="nav-tab active" data-tab="storage">库存与下单 <span id="tab-storage-count" class="tab-count">0</span></button>
+          <button class="nav-tab active" data-tab="storage">AE 终端 <span id="tab-storage-count" class="tab-count">0</span></button>
+          <button class="nav-tab" data-tab="interfaces">接口与样板 <span id="tab-iface-count" class="tab-count">--</span></button>
           <button class="nav-tab" data-tab="cpus">合成处理器 <span id="tab-cpu-count" class="tab-count">0</span></button>
           <button class="nav-tab" data-tab="trends">实时趋势</button>
           <button class="nav-tab" data-tab="topology">频道与拓扑</button>
-          <button class="nav-tab" data-tab="guide">指令与说明</button>
+          <button class="nav-tab" data-tab="guide">说明</button>
         </nav>
 
-        <!-- Tab 1: Storage & Crafting -->
+        <!-- Tab 1: AE Terminal (Slots + Table) -->
         <section id="tab-storage" class="tab-panel">
-          <!-- Recent Quick-Orders Strip -->
           <div id="recent-orders-bar" class="recent-bar hidden">
-            <span class="recent-label">最近下单：</span>
+            <span class="recent-label">快捷下单：</span>
             <div id="recent-orders-list" class="recent-chips"></div>
           </div>
 
           <div class="toolbar card">
             <div class="search-wrap">
-              <input id="storage-search" type="search" class="search-input" placeholder="搜索物品/流体中文名、英文 ID 或 Mod 名称..." />
+              <input id="storage-search" type="search" class="search-input" placeholder="搜索中文名 / 拼音首字母（如 zsk）/ 英文 ID / Mod..." />
             </div>
 
             <div class="pill-group" id="kind-group">
@@ -164,14 +176,15 @@
             </div>
 
             <div class="pill-group" id="filter-group">
-              <button class="pill active" data-filter="all">全部条目</button>
+              <button class="pill active" data-filter="all">全部</button>
               <button class="pill" data-filter="stored">仅库存</button>
               <button class="pill" data-filter="craftable">可合成</button>
+              <button class="pill" data-filter="pinned">已置顶</button>
             </div>
 
             <div class="pill-group" id="view-group">
-              <button class="pill active" data-view="table" title="列表视图">列表</button>
-              <button class="pill" data-view="grid" title="网格图标视图">网格</button>
+              <button class="pill active" data-view="terminal" title="仿游戏 ME 终端方格（中键下单）">终端方格</button>
+              <button class="pill" data-view="table" title="详细列表视图">列表</button>
             </div>
 
             <div class="sort-group">
@@ -180,45 +193,81 @@
                 <option value="count:asc">数量：低 → 高</option>
                 <option value="name:asc">名称：A → Z</option>
                 <option value="name:desc">名称：Z → A</option>
+                <option value="flow:desc">进出速率优先</option>
               </select>
             </div>
           </div>
 
-          <div id="storage-table-card" class="card table-card">
+          <div class="terminal-hint-bar">
+            <span>操作提示：<strong>鼠标中键</strong>直接下单合成 · <strong>右键</strong>置顶/看材料树/复制 ID · 支持拼音首字母搜索（如 <code>zsk</code> → 钻石块）</span>
+            <span id="storage-stat-line" class="mono">--</span>
+          </div>
+
+          <!-- AE2 Compact Slot Terminal View -->
+          <div id="terminal-panel" class="card terminal-panel">
+            <div id="terminal-grid" class="terminal-grid"></div>
+          </div>
+
+          <!-- Table View -->
+          <div id="storage-table-card" class="card table-card hidden">
             <div class="table-wrap">
               <table class="data-table">
                 <thead>
                   <tr>
-                    <th style="width: 46%">名称 / ID</th>
+                    <th style="width: 44%">名称 / ID</th>
                     <th style="width: 14%">类型 / 来源</th>
-                    <th style="width: 18%" class="num">库存数量</th>
-                    <th style="width: 22%" class="actions-col">操作</th>
+                    <th style="width: 16%" class="num">库存数量</th>
+                    <th style="width: 12%" class="num">进出速率</th>
+                    <th style="width: 14%" class="actions-col">操作</th>
                   </tr>
                 </thead>
-                <tbody id="storage-tbody">
-                  <tr><td colspan="4" class="muted center pad-lg">正在加载库存...</td></tr>
+                <tbody id="storage-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 2: ME Interface & Pattern Terminal -->
+        <section id="tab-interfaces" class="tab-panel hidden">
+          <div class="toolbar card">
+            <div class="search-wrap">
+              <input id="iface-search" type="search" class="search-input" placeholder="搜索目标机器名称、样板产物或原料（支持拼音）..." />
+            </div>
+            <span id="iface-summary" class="muted small mono">--</span>
+            <button id="btn-reload-ifaces" class="btn btn-primary btn-sm">刷新接口样板</button>
+          </div>
+          <div id="iface-list" class="iface-list"></div>
+        </section>
+
+        <!-- Tab 3: Crafting CPUs + Order History -->
+        <section id="tab-cpus" class="tab-panel hidden">
+          <div id="cpu-grid" class="cpu-grid"></div>
+
+          <div class="card table-card history-section">
+            <div class="section-bar">
+              <h3>最近远程下单记录</h3>
+              <span class="muted small">服务端持久化保留，重启不丢失</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table compact">
+                <thead>
+                  <tr>
+                    <th>时间</th>
+                    <th>产物</th>
+                    <th class="num">数量</th>
+                    <th>CPU</th>
+                    <th>下单玩家</th>
+                  </tr>
+                </thead>
+                <tbody id="orders-tbody">
+                  <tr><td colspan="5" class="muted center pad-lg">暂无下单记录</td></tr>
                 </tbody>
               </table>
             </div>
           </div>
-
-          <div id="storage-grid-card" class="storage-grid hidden"></div>
-
-          <div class="card pagination-card">
-            <span id="page-info" class="muted">--</span>
-            <div class="page-btns">
-              <button id="btn-prev-page" class="btn btn-ghost btn-sm">上一页</button>
-              <button id="btn-next-page" class="btn btn-ghost btn-sm">下一页</button>
-            </div>
-          </div>
         </section>
 
-        <!-- Tab 2: Crafting CPUs -->
-        <section id="tab-cpus" class="tab-panel hidden">
-          <div id="cpu-grid" class="cpu-grid"></div>
-        </section>
-
-        <!-- Tab 3: Live Trends -->
+        <!-- Tab 4: Live Trends -->
         <section id="tab-trends" class="tab-panel hidden">
           <div class="charts-grid">
             <div class="card chart-card">
@@ -267,7 +316,7 @@
           </div>
         </section>
 
-        <!-- Tab 4: Topology & Channels -->
+        <!-- Tab 5: Topology & Channels -->
         <section id="tab-topology" class="tab-panel hidden">
           <div class="topo-header">
             <div class="topo-stats" id="topo-stats"></div>
@@ -291,23 +340,21 @@
                     <th style="width: 18%" class="num">静态功耗</th>
                   </tr>
                 </thead>
-                <tbody id="topo-tbody">
-                  <tr><td colspan="5" class="muted center pad-lg">点击或切换至此页自动扫描网络设备...</td></tr>
-                </tbody>
+                <tbody id="topo-tbody"></tbody>
               </table>
             </div>
           </div>
         </section>
 
-        <!-- Tab 5: Guide -->
+        <!-- Tab 6: Guide -->
         <section id="tab-guide" class="tab-panel hidden">
           <div class="card guide-card">
-            <h3>快速使用说明</h3>
+            <h3>GridDeck v0.3.0 使用与快捷键</h3>
             <ul class="guide-list">
-              <li><strong>接入 AE 网络：</strong>将「AE 网络中枢」贴放在任意 AE2 线缆或控制器旁即可自动上线，支持多套独立 AE 网络同时接入。</li>
-              <li><strong>真实图标同步：</strong>游戏内只要有任意玩家在线，客户端会在后台以极低开销（每帧最多 2 个）自动渲染并缓存 32×32 高清物品/流体图标，永久保存在 <code>config/griddeck-icons/</code>。</li>
-              <li><strong>单人模式切窗提示：</strong>单人测试时请在游戏内按一次 <code>F3 + P</code> 关闭切窗自动暂停，这样切到浏览器下单时游戏会持续运行。</li>
-              <li><strong>朋友联机登录：</strong>上服后把 <code>config/griddeck.cfg</code> 的 <code>bindHost</code> 改为 <code>0.0.0.0</code>、<code>port</code> 改为翼龙预留端口（如 <code>50321</code>）；每位玩家在游戏内输入 <code>/gd code</code> 获取 6 位一次性登录码，或 <code>/gd passwd 密码</code> 设置长期密码。</li>
+              <li><strong>终端手感：</strong>在「AE 终端」或「接口与样板」方格里，对任意可合成物品按<strong>鼠标中键</strong>直接弹出下单窗口；<strong>右键</strong>可置顶常用物品、展开递归材料树或复制 ID。</li>
+              <li><strong>SSE 实时同步：</strong>采用服务端事件推送 + 局部 DOM 更新，游戏内存/取物品、合成任务进度均在半秒内无闪烁同步。</li>
+              <li><strong>单人切窗提示：</strong>单人测试请在游戏内按一次 <code>F3 + P</code> 关闭切窗自动暂停。</li>
+              <li><strong>联机部署：</strong>修改 <code>config/griddeck.cfg</code> 的 <code>bindHost=0.0.0.0</code> 和端口（如翼龙预留端口 <code>50321</code>），玩家在游戏内输入 <code>/gd code</code> 获取一次性登录码或 <code>/gd passwd 密码</code> 设置固定密码。</li>
             </ul>
           </div>
         </section>
@@ -335,13 +382,19 @@
           <button id="btn-run-sim" class="btn btn-primary">计算合成计划</button>
         </div>
 
-        <div class="preset-row" id="craft-presets">
-          <button class="pill" data-amt="1">1</button>
-          <button class="pill" data-amt="16">16</button>
-          <button class="pill" data-amt="64">64</button>
-          <button class="pill" data-amt="256">256</button>
-          <button class="pill" data-amt="1000">1,000</button>
-          <button class="pill" data-amt="10000">10,000</button>
+        <div class="craft-options-row">
+          <div class="preset-row" id="craft-presets">
+            <button class="pill" data-amt="1">1</button>
+            <button class="pill" data-amt="16">16</button>
+            <button class="pill" data-amt="64">64</button>
+            <button class="pill" data-amt="256">256</button>
+            <button class="pill" data-amt="1000">1,000</button>
+            <button class="pill" data-amt="10000">10,000</button>
+          </div>
+          <div class="craft-flags">
+            <label class="chk"><input type="checkbox" id="chk-ignore-missing" /> 忽略缺料</label>
+            <label class="chk"><input type="checkbox" id="chk-lite-mode" /> 轻量快速计算</label>
+          </div>
         </div>
 
         <div class="modal-subtabs">
@@ -401,6 +454,6 @@
     </div>
   </div>
 
-  <script src="/app.js"></script>
+  <script type="module" src="/app.js"></script>
 </body>
 </html>

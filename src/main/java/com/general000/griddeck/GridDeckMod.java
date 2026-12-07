@@ -13,6 +13,7 @@ import org.apache.logging.log4j.Logger;
 import com.general000.griddeck.ae.AeCraftingService;
 import com.general000.griddeck.ae.BridgeRegistry;
 import com.general000.griddeck.ae.MetricsHistoryStore;
+import com.general000.griddeck.ae.OrderHistoryStore;
 import com.general000.griddeck.auth.AuthManager;
 import com.general000.griddeck.block.BlockAeBridge;
 import com.general000.griddeck.block.ItemBlockAeBridge;
@@ -62,6 +63,7 @@ public class GridDeckMod {
         GridDeckConfig.init(event.getSuggestedConfigurationFile());
         AuthManager.init(GridDeckConfig.getConfigDir());
         IconCache.init(GridDeckConfig.getConfigDir());
+        OrderHistoryStore.init(GridDeckConfig.getConfigDir());
         GridDeckNetwork.init();
 
         blockAeBridge = new BlockAeBridge();
