@@ -60,7 +60,6 @@ import appeng.api.util.DimensionalCoord;
 import appeng.api.util.IInterfaceViewable;
 import appeng.me.cache.CraftingGridCache;
 import appeng.me.cluster.implementations.CraftingCPUCluster;
-import appeng.parts.AEBasePart;
 import cpw.mods.fml.common.registry.GameRegistry;
 
 /**
@@ -422,11 +421,7 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
                 g.y = loc.y;
                 g.z = loc.z;
             }
-            if (host instanceof AEBasePart && ((AEBasePart) host).getSide() != null) {
-                g.side = ((AEBasePart) host).getSide().ordinal();
-            } else {
-                g.side = -1;
-            }
+            g.side = extractPartSide(host);
             g.interfaceId = g.dim + ":" + g.x + ":" + g.y + ":" + g.z + ":" + g.side;
             g.rows = iv.rows();
             g.rowSize = iv.rowSize();
@@ -982,6 +977,17 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
             if (c >= 0x4E00 && c <= 0x9FFF) return true;
         }
         return false;
+    }
+
+    private static int extractPartSide(Object host) {
+        if (host == null) return -1;
+        try {
+            Object side = host.getClass().getMethod("getSide").invoke(host);
+            if (side instanceof ForgeDirection) {
+                return ((ForgeDirection) side).ordinal();
+            }
+        } catch (Throwable ignored) {}
+        return -1;
     }
 
     private static String safeString(String s) {

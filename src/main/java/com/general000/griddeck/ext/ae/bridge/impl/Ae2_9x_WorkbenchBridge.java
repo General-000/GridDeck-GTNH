@@ -71,7 +71,6 @@ import appeng.api.storage.data.IAEStackType;
 import appeng.api.storage.data.IItemList;
 import appeng.api.util.DimensionalCoord;
 import appeng.api.util.IInterfaceViewable;
-import appeng.parts.AEBasePart;
 import cpw.mods.fml.common.registry.GameRegistry;
 
 /**
@@ -1150,9 +1149,7 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
             int x = loc != null ? loc.x : 0;
             int y = loc != null ? loc.y : 0;
             int z = loc != null ? loc.z : 0;
-            int side = (host instanceof AEBasePart && ((AEBasePart) host).getSide() != null)
-                ? ((AEBasePart) host).getSide().ordinal()
-                : -1;
+            int side = extractPartSide(host);
             String id = dim + ":" + x + ":" + y + ":" + z + ":" + side;
             if (wanted.equals(id)) {
                 return iv;
@@ -1413,6 +1410,17 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
         } catch (Throwable ignored) {}
         String name = Item.itemRegistry.getNameForObject(item);
         return name != null ? name : "unknown:item";
+    }
+
+    private static int extractPartSide(Object host) {
+        if (host == null) return -1;
+        try {
+            Object side = host.getClass().getMethod("getSide").invoke(host);
+            if (side instanceof net.minecraftforge.common.util.ForgeDirection) {
+                return ((net.minecraftforge.common.util.ForgeDirection) side).ordinal();
+            }
+        } catch (Throwable ignored) {}
+        return -1;
     }
 
     private static String safeString(String s) {
