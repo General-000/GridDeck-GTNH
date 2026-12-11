@@ -3,8 +3,8 @@
     "modid": "griddeck",
     "name": "GridDeck",
     "description": "Extensible Web & Base Command Platform for GTNH 2.9.0+",
-    "version": "${version}",
-    "mcversion": "${mcversion}",
+    "version": "${modVersion}",
+    "mcversion": "${minecraftVersion}",
     "url": "https://github.com/General-000/GridDeck-GTNH",
     "authorList": ["General-000"]
   }
