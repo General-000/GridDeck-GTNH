@@ -138,24 +138,29 @@ flowchart LR
 
 ## 4. 接入 Core P0 的档位参数、规模评级与性能护栏
 
-### 4.1 注册至 `ctx.tiers().registerParams(...)` 的 5 项参数
+### 4.1 注册至 `ctx.tiers().registerParams(...)` 的 4 项参数
 
 | `key` | 中文标签 | 类型 | `L1` | `L2`（默认） | `L3` | 范围 / 选项 | 作用 |
 |---|---|---|---|---|---|---|---|
-| `deltaMs` | 存储刷新周期 (ms) | `INT` | `4000` | `1500` | `500` | `500–10000` | 控制增量/分页推送频次 |
-| `pageSize` | 每页显示数量 | `INT` | `120` | `300` | `600` | `50–1000` | L1 服务端分页与前端渲染批次 |
-| `useServerPagination` | 启用服务端分页检索 | `BOOL` | `true` | `false` | `false` | — | 开启后不下发全量列表，搜索/翻页走 `ext.ae.storage.page` |
+| `deltaMs` | 存储刷新周期 (ms) | `INT` | `4000` | `1500` | `500` | `500–10000` | 控制增量/变更提示推送频次 |
+| `pageSize` | 每页显示数量 | `INT` | `120` | `300` | `600` | `50–1000` | 服务端分页每页条数与前端渲染批次 |
 | `flowRate` | 计算实时进出速率 | `BOOL` | `false` | `true` | `true` | — | 关闭时跳过 20s 滑窗计算省 CPU |
 | `iconPreload` | 图标加载策略 | `ENUM` | `viewport` | `prefetch1` | `eager` | `viewport` / `prefetch1` / `eager` | 控制前端 HTTP 图标预取力度 |
 
+> **同步模式单一判定规则（杜绝分页与增量混用冲突）**：不把分页开关作为独立可覆盖参数，而是由单一规则决定每个会话的 `syncMode`：
+> - 当会话处于 **`L1` 预设** 或目标网络规模被评为 **`MEGA`** 时 → **`paged`（服务端分页模式）**，前端查询/翻页走 `ext.ae.storage.page`，订阅流仅推送轻量变更提示 `{mode: "paged", rev, changed: true}`；
+> - 其余情况（`L2 / L3 / Custom` 且网络规模为 `SMALL / MEDIUM / LARGE`）→ **`delta`（全量快照 + 哈希增量模式）**，首次拉取 `ext.ae.storage.snapshot`，后续订阅流推送 `{mode: "delta", rev, upserts, removals}`。
+
 ### 4.2 自动规模评级（`AeScaleProfiler` → `ctx.reportScale`）
 
-| 规模等级 | 判定条件（任一触发） | 推荐档位 |
+> **判定顺序**：严格按 **`MEGA → LARGE → MEDIUM → SMALL`** 从高到低依次检查，首个满足条件的等级即为结果；`SMALL` 需要「存储种类 < 1,500 **且** 节点 < 150」同时满足。
+
+| 规模等级 | 判定条件 | 推荐档位 |
 |---|---|---|
-| `SMALL` | 存储种类 < 1,500 且 网络节点 < 150 | `L3` |
-| `MEDIUM` | 存储种类 1,500–5,000 或 节点 150–600 | `L2` |
-| `LARGE` | 存储种类 5,000–12,000 或 节点 600–1,500 | `L2` |
-| `MEGA` | 存储种类 > 12,000 或 节点 > 1,500 | `L1` |
+| `MEGA` | 存储种类 > 12,000 **或** 网络节点 > 1,500 | `L1`（自动强制 `paged` 模式） |
+| `LARGE` | 存储种类 > 5,000 **或** 网络节点 > 600 | `L2` |
+| `MEDIUM` | 存储种类 ≥ 1,500 **或** 网络节点 ≥ 150 | `L2` |
+| `SMALL` | 存储种类 < 1,500 **且** 网络节点 < 150 | `L3` |
 
 ### 4.3 性能与主线程安全护栏
 1. **零订阅休眠**：通过 `ctx.onTopicActivity("network:", ...)` 监听，每个 AE 网络在无任何网页会话订阅时完全停扫描（**0 TPS / 0 带宽**）。
@@ -178,12 +183,64 @@ flowchart LR
 |---|---|---|
 | `ext.ae.networks.list` | C → S | 获取所有已注册的 AE 网络中枢（含维度、坐标、名称、在线状态、基础规模） |
 | `ext.ae.networks.rename` | C → S | 重命名指定中枢（持久化到 `TileAeBridge` NBT；受权限校验） |
-| `ext.ae.storage.snapshot` | C → S | 获取指定网络当前完整快照（`L2/L3` 模式使用，返回 `rev`、栈类型列表、items、terminals、overview） |
-| `ext.ae.storage.page` | C → S | 服务端分页检索（`L1` 或超大网络使用，入参：`bridgeId`, `query`, `stackType`, `craftableOnly`, `sortBy`, `sortDir`, `page`, `pageSize`） |
+| `ext.ae.storage.snapshot` | C → S | 获取指定网络当前完整快照（`delta` 模式使用，明确返回体结构见下方 Schema） |
+| `ext.ae.storage.page` | C → S | 服务端分页检索（`paged` 模式使用，入参：`bridgeId`, `query`, `stackType`, `craftableOnly`, `sortBy`, `sortDir`, `page`, `pageSize`） |
 | `ext.ae.terminals.status` | C → S | 查询网络当前已挂载的各类终端（合成/物品/流体/样板/接口/源质/无线）及在线数 |
 | `ext.ae.metrics.history` | C → S | 获取指定网络近 30 分钟功耗与存储趋势序列 |
-| `subscribe` → `ext.ae:network:<bridgeId>:storage` | 订阅 | 服务端按会话 `deltaMs` 推送 `ext.ae.storage.delta`（`L2/L3` 推 `{rev, upserts, removals}`；`L1` 仅推 `{rev, changed: true}` 提示当前页按需刷新） |
-| `subscribe` → `ext.ae:network:<bridgeId>:overview` | 订阅 | 推送 `ext.ae.overview.update`（供电状态、AE/t 功耗、储能、终端变化、规模变化） |
+| `subscribe` → `ext.ae:network:<bridgeId>:storage` | 订阅 | 服务端按会话 `deltaMs` 与 `syncMode` 推送 `ext.ae.storage.delta`（`delta` 推 `{mode:"delta", rev, upserts, removals}`；`paged` 推 `{mode:"paged", rev, changed:true}`） |
+| `subscribe` → `ext.ae:network:<bridgeId>:overview` | 订阅 | 推送 `ext.ae.overview.update`（`AeNetworkSummary` + `terminals` 变更） |
+
+#### 核心返回体 JSON Schema
+
+```json
+// 1. ext.ae.storage.snapshot.result
+{
+  "type": "ext.ae.storage.snapshot.result",
+  "reqId": "r1",
+  "ok": true,
+  "payload": {
+    "rev": 42,
+    "syncMode": "delta",
+    "stackTypes": [
+      { "id": "item", "displayName": "物品", "unit": "" },
+      { "id": "fluid", "displayName": "流体", "unit": "mB" }
+    ],
+    "items": [ /* List<AeStackEntry> */ ],
+    "terminals": [ /* List<AeTerminalInfo> */ ],
+    "overview": { /* AeNetworkSummary */ }
+  }
+}
+
+// 2. ext.ae.storage.page.result (L1 / MEGA 服务端分页)
+{
+  "type": "ext.ae.storage.page.result",
+  "reqId": "r2",
+  "ok": true,
+  "payload": {
+    "rev": 42,
+    "syncMode": "paged",
+    "page": 1,
+    "pageSize": 120,
+    "total": 13580,
+    "stackTypes": [ /* 同上 */ ],
+    "items": [ /* 当前页 List<AeStackEntry> */ ],
+    "terminals": [ /* List<AeTerminalInfo> */ ],
+    "overview": { /* AeNetworkSummary */ }
+  }
+}
+
+// 3. ext.ae.storage.delta (订阅增量推送)
+{
+  "type": "ext.ae.storage.delta",
+  "topic": "ext.ae:network:0:10:64:20:storage",
+  "payload": {
+    "mode": "delta",
+    "rev": 43,
+    "upserts": [ /* 变更或新增的 List<AeStackEntry> */ ],
+    "removals": [ "item:minecraft:cobblestone@0" ]
+  }
+}
+```
 
 ### 5.3 对外公开跨扩展只读契约
 - **`ae.storage.query.v1`**（`ExecutionMode.MAIN_THREAD`）：
@@ -222,7 +279,7 @@ flowchart LR
 - [ ] **E3. 统一多栈读取**：ME 网络同时存入**物品、流体（AE2FC）、源质（如有）**时，网页自动按 `IAEStackType` 分类显示正确名称、数量、单位与真实 32×32 游戏图标。
 - [ ] **E4. 实时增量同步与速率**：游戏内存/取物品后 1–2 秒内网页无闪烁增量更新，并正确显示正/负进出速率；支持拼音首字母检索与置顶。
 - [ ] **E5. 已装终端探测**：游戏内往 ME 网络增减合成终端/流体终端/样板终端/接口终端时，网页顶部终端状态条实时同步数量与在线状态。
-- [ ] **E6. 分级控制与服务端分页**：在顶栏切到 `L1` 或 Custom 开启「服务端分页」后，网络不再推送全量列表，搜索/翻页走 `ext.ae.storage.page` 且带宽显著下降；顶栏正确显示 `AeScaleProfiler` 上报的规模等级与推荐档位。
+- [ ] **E6. 分级控制与服务端分页**：在顶栏切到 `L1`（或模拟 `MEGA` 规模）后，`syncMode` 自动切为 `paged`，网络不再推送全量列表，搜索/翻页走 `ext.ae.storage.page` 且订阅仅推轻量变更提示；顶栏正确显示 `AeScaleProfiler` 按 `MEGA → LARGE → MEDIUM → SMALL` 顺序评定的规模等级与推荐档位。
 - [ ] **E7. 零订阅休眠**：关闭浏览器标签页或切走 AE 面板后，日志/诊断确认该 AE 网络自动停止后台采样（0 后台扫描开销）。
-- [ ] **E8. 跨扩展只读契约**：单元测试/控制台验证 `ae.storage.query.v1` 返回准确存量与可合成标记。
+- [ ] **E8. 跨扩展只读契约（可执行验证）**：在 `ExampleExtension` 中通过 `ctx.contracts().call("ae.storage.query.v1", ...)`（零 `ext.ae` 包引用）执行 3 项断言：① 查询已存入 1,000 个的 `minecraft:iron_ingot`，断言 `found=true`、`count=1000` 且 `craftable` 与游戏内一致；② 查询不存在物品，断言 `found=false`；③ 省略 `bridgeId` 查询，断言返回全部在线网络汇总计数。
 - [ ] **E9. 优雅停机与 GitHub 同步**：单人退档与 `GTNH-2.9.0-Test` 停服无残留线程；GitHub `main`、`README.md`、`CHANGELOG.md` 与 Release `v1.0.0-alpha.2` 同步更新。
