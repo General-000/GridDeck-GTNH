@@ -94,5 +94,6 @@ cd web && npm install && npm run build && cd ..
 
 - [需求与技术方案 v1.4（定稿基线）](docs/GridDeck-需求与技术方案-v1.4.md)
 - [P0 平台实施任务书](docs/GridDeck-Core-P0-任务书.md)
+- [AE-1 只读终端实施任务书](docs/GridDeck-Ext-AE-1-任务书.md)
 - [GTNH 多版本实况与可行性调研报告](docs/GTNH多版本实况与GridDeck可行性调研报告.md)
 - [版本更新日志](CHANGELOG.md)
