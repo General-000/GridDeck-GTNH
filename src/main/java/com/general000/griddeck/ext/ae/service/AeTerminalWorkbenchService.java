@@ -4,6 +4,8 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import com.general000.griddeck.core.spi.GridDeckContext;
@@ -90,13 +92,13 @@ public final class AeTerminalWorkbenchService {
             throw new IllegalStateException("AE2 工作台桥接不可用");
         }
         final boolean reqPhys = settings.isRequirePhysicalTerminal();
-        return ctx.runOnMainThread(() -> {
+        return unwrapGet(ctx.runOnMainThread(() -> {
             AeTerminalAccess access = bridge.inspectTerminalAccessOnMainThread(bridgeId, reqPhys);
             if (!access.craftingUnlocked) {
                 throw new SecurityException("该 AE 网络未接入在线的 ME 合成终端，已拒绝合成操作");
             }
             return bridge.craftWorkbenchOnMainThread(bridgeId, slots, times, ctx.assets());
-        }).get(5, TimeUnit.SECONDS);
+        }), 5);
     }
 
     public List<AeRecipeSummary> searchRecipes(final String bridgeId, final String query, final int limit)
@@ -135,7 +137,7 @@ public final class AeTerminalWorkbenchService {
         final String cleanDest = "interface".equalsIgnoreCase(destination) ? "interface" : "storage";
         final boolean reqPhys = settings.isRequirePhysicalTerminal();
 
-        return ctx.runOnMainThread(() -> {
+        return unwrapGet(ctx.runOnMainThread(() -> {
             AeTerminalAccess access = bridge.inspectTerminalAccessOnMainThread(bridgeId, reqPhys);
             if (!access.patternUnlocked) {
                 throw new SecurityException("该 AE 网络未接入在线的 ME 样板终端，已拒绝编码样板");
@@ -155,7 +157,7 @@ public final class AeTerminalWorkbenchService {
             }
             return bridge.encodePatternOnMainThread(
                 bridgeId, cleanMode, inputs, outputs, substitute, beSubstitute, cleanDest, interfaceId, author, ctx.assets());
-        }).get(5, TimeUnit.SECONDS);
+        }), 5);
     }
 
     public Map<String, Object> removeInterfacePattern(final String bridgeId, final String interfaceId, final int slot,
@@ -167,18 +169,31 @@ public final class AeTerminalWorkbenchService {
             throw new IllegalArgumentException("缺少目标接口 interfaceId");
         }
         final boolean reqPhys = settings.isRequirePhysicalTerminal();
-        AeWorkbenchBridge.RemovePatternOutcome outcome = ctx.runOnMainThread(() -> {
+        AeWorkbenchBridge.RemovePatternOutcome outcome = unwrapGet(ctx.runOnMainThread(() -> {
             AeTerminalAccess access = bridge.inspectTerminalAccessOnMainThread(bridgeId, reqPhys);
             if (!access.interfaceManageUnlocked) {
                 throw new SecurityException("移出或洗白接口样板需要网络中接入在线的 ME 接口终端（或 OP 关闭严格联动）");
             }
             return bridge.removeInterfacePatternOnMainThread(bridgeId, interfaceId.trim(), slot, clearToBlank);
-        }).get(5, TimeUnit.SECONDS);
+        }), 5);
 
         Map<String, Object> m = new LinkedHashMap<String, Object>();
         m.put("removed", Boolean.valueOf(outcome.removed));
         m.put("returnedToStorage", Boolean.valueOf(outcome.returnedToStorage));
         m.put("message", outcome.message);
         return m;
+    }
+
+    private static <T> T unwrapGet(CompletableFuture<T> future, long timeoutSec) throws Exception {
+        try {
+            return future.get(timeoutSec, TimeUnit.SECONDS);
+        } catch (ExecutionException ee) {
+            Throwable cause = ee.getCause();
+            if (cause instanceof SecurityException) throw (SecurityException) cause;
+            if (cause instanceof IllegalArgumentException) throw (IllegalArgumentException) cause;
+            if (cause instanceof IllegalStateException) throw (IllegalStateException) cause;
+            if (cause instanceof Exception) throw (Exception) cause;
+            throw ee;
+        }
     }
 }
