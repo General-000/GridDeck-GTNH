@@ -13,6 +13,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build GridDeck Web SPA
+        working-directory: web
+        run: |
+          npm install
+          npm run build
+
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
@@ -22,24 +33,38 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build Mod JAR
+      - name: Verify Core Boundary, Run Unit Tests & Build Release JAR
         run: |
           chmod +x gradlew
-          ./gradlew build -x spotlessCheck --stacktrace
+          ./gradlew verifyCoreBoundary test build -x spotlessCheck --stacktrace
+          mkdir -p dist-out/release
+          cp build/libs/griddeck-*.jar dist-out/release/
 
-      - name: Verify JAR contents
+      - name: Verify Release JAR Contents (No FaultTest)
         run: |
-          ls -lh build/libs/
+          JAR=$(ls dist-out/release/griddeck-*.jar | grep -vE 'dev|sources|javadoc|api' | head -n 1)
+          echo "Release JAR: $JAR"
+          jar tf "$JAR" | grep -E 'assets/griddeck/web/index.html|com/general000/griddeck/GridDeckMod.class|META-INF/services/com.general000.griddeck.core.spi.GridDeckExtension'
+          if jar tf "$JAR" | grep -q 'ext/faulttest/'; then
+            echo "ERROR: FaultTestExtension leaked into release JAR!"
+            exit 1
+          fi
+
+      - name: Build FaultTest Verification JAR (-PenableFaultTest)
+        run: |
+          ./gradlew verifyCoreBoundary jar reobfJar -PenableFaultTest -x spotlessCheck --stacktrace
+          mkdir -p dist-out/faulttest
           JAR=$(ls build/libs/griddeck-*.jar | grep -vE 'dev|sources|javadoc|api' | head -n 1)
-          echo "Built JAR: $JAR"
-          jar tf "$JAR" | grep -E 'assets/griddeck/web/index.html|assets/griddeck/textures/blocks/ae_bridge_top.png|com/general000/griddeck/GridDeckMod.class'
+          cp "$JAR" "dist-out/faulttest/griddeck-1.0.0-alpha.1-faulttest.jar"
+          jar tf "dist-out/faulttest/griddeck-1.0.0-alpha.1-faulttest.jar" | grep 'ext/faulttest/FaultTestExtension.class'
 
       - name: Upload build-libs
         uses: actions/upload-artifact@v4
         with:
           name: build-libs
           path: |
-            build/libs/griddeck-*.jar
-            !build/libs/*-dev*.jar
-            !build/libs/*-sources*.jar
-            !build/libs/*-javadoc*.jar
+            dist-out/release/griddeck-*.jar
+            !dist-out/release/*-dev*.jar
+            !dist-out/release/*-sources*.jar
+            !dist-out/release/*-javadoc*.jar
+            dist-out/faulttest/griddeck-*-faulttest.jar

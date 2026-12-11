@@ -1,0 +1,73 @@
+package com.general000.griddeck.core.spi;
+
+import java.io.File;
+import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+
+import org.apache.logging.log4j.Logger;
+
+/**
+ * Controlled capability context supplied by GridDeck Core to each enabled extension.
+ * Compatibility contract: all future Core API additions MUST be added as {@code default} methods.
+ */
+public interface GridDeckContext {
+
+    int coreApiVersion();
+
+    String extensionId();
+
+    Logger logger();
+
+    /** Extension-isolated directory: {@code config/griddeck/ext/<id>/}. */
+    File dataDir();
+
+    /** Registers a JSON handler for {@code ext.<id>.<action>}. */
+    void registerHandler(String action, ExtensionMessageHandler handler);
+
+    /** Registers a binary frame handler for inbound frames on Channels belonging to this extension. */
+    void registerBinaryHandler(BinaryMessageHandler handler);
+
+    /** Publishes a JSON text event to all sessions subscribed to {@code ext.<id>:<subTopic>}. */
+    void publishText(String subTopic, String eventAction, Object payload);
+
+    /**
+     * Publishes a binary frame to all sessions subscribed to {@code ext.<id>:<subTopic>}.
+     * Core fills each session's assigned Channel and monotonic Seq automatically.
+     * {@code op} is extension-private (must not be {@code 0x00}).
+     */
+    void publishBinary(String subTopic, byte op, byte[] payload, boolean compress, boolean isLastChunk);
+
+    /** Subscribes to 0->1 and 1->0 subscriber transitions for zero-subscriber hibernation. */
+    void onTopicActivity(String subTopicPrefix, TopicActivityListener listener);
+
+    ContractRegistry contracts();
+
+    TierRegistry tiers();
+
+    /** Reports extension-specific scale classification and metrics for Core forwarding. */
+    void reportScale(String target, ScaleLevel level, TierLevel recommendedTier, Map<String, Object> metrics);
+
+    /** Notifies Core that {@link GridDeckExtension#capabilities()} has changed at runtime. */
+    void notifyCapabilitiesChanged();
+
+    /** Executes a short task on the server main thread (bounded queue, 50ms watchdog). */
+    <T> CompletableFuture<T> runOnMainThread(Callable<T> task);
+
+    /** Schedules a cooperative main-thread sliced job within Core's tick budget and extension quota. */
+    void scheduleTickSliced(String jobId, TickSliceJob job);
+
+    /** Schedules a periodic task on Core's shared daemon async pool (extensions must never spawn raw threads). */
+    void scheduleAsync(String taskId, Runnable task, long periodMs);
+
+    void cancelTask(String taskId);
+
+    SessionQuery sessions();
+
+    AssetRegistry assets();
+
+    /** Helper utility for manual Deflate compression of binary payloads (Netty 4.0.10 has no permessage-deflate). */
+    default byte[] deflate(byte[] raw) {
+        throw new UnsupportedOperationException("deflate not implemented by this context");
+    }
+}

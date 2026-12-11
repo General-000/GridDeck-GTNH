@@ -1,9 +1,1 @@
-itemGroup.griddeck=GridDeck
-tile.griddeck.ae_bridge.name=AE Network Hub
-griddeck.tooltip.ae_bridge=Place next to an AE2 cable or controller to expose the network to the GridDeck WebAE console.
-griddeck.msg.bridge_status=[GridDeck] Network "%s" | Status: %s | Nodes: %d | Items: %d | Fluids: %d | CPUs: %d/%d busy
-griddeck.msg.bridge_web_url=[GridDeck] Web Console URL: %s
-griddeck.msg.bridge_renamed=[GridDeck] Renamed AE Network Hub to: %s
-griddeck.msg.code_generated=[GridDeck] One-time login code: %s (valid 5 min, player: %s)
-griddeck.msg.passwd_updated=[GridDeck] Updated web password for player %s.
-griddeck.msg.reloaded=[GridDeck] Config reloaded, listening on: %s:%d
+tile.griddeck.example_beacon.name=GridDeck Example Beacon

@@ -1,21 +1,19 @@
 package com.general000.griddeck;
 
-import java.util.List;
-
-import com.general000.griddeck.client.ClientIconRenderer;
-import com.general000.griddeck.icon.IconCache;
+import com.general000.griddeck.client.icon.ClientIconRenderer;
+import com.general000.griddeck.core.asset.IconSyncNetwork;
 
 import cpw.mods.fml.common.FMLCommonHandler;
 
 public class ClientProxy extends CommonProxy {
 
     @Override
-    public void preInit() {
-        FMLCommonHandler.instance().bus().register(ClientIconRenderer.INSTANCE);
+    public void onPreInit() {
+        IconSyncNetwork.setClientRequestHandler(items -> ClientIconRenderer.enqueue(items));
     }
 
     @Override
-    public void enqueueClientIconRequests(List<IconCache.IconDescriptor> items) {
-        ClientIconRenderer.enqueue(items);
+    public void onInit() {
+        FMLCommonHandler.instance().bus().register(ClientIconRenderer.INSTANCE);
     }
 }

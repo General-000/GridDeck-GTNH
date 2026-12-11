@@ -1,0 +1,244 @@
+package com.general000.griddeck.client.icon;
+
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
+
+import javax.imageio.ImageIO;
+
+import net.minecraft.block.Block;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.OpenGlHelper;
+import net.minecraft.client.renderer.RenderHelper;
+import net.minecraft.client.renderer.Tessellator;
+import net.minecraft.client.renderer.entity.RenderItem;
+import net.minecraft.client.renderer.texture.TextureMap;
+import net.minecraft.client.shader.Framebuffer;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.util.IIcon;
+import net.minecraftforge.fluids.Fluid;
+import net.minecraftforge.fluids.FluidRegistry;
+
+import org.lwjgl.BufferUtils;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL12;
+
+import com.general000.griddeck.GridDeckMod;
+import com.general000.griddeck.core.asset.AssetCacheService;
+import com.general000.griddeck.core.asset.IconSyncNetwork;
+
+import cpw.mods.fml.common.eventhandler.SubscribeEvent;
+import cpw.mods.fml.common.gameevent.TickEvent;
+import cpw.mods.fml.common.registry.GameRegistry;
+import cpw.mods.fml.relauncher.Side;
+import cpw.mods.fml.relauncher.SideOnly;
+
+/**
+ * Throttled, fault-tolerant 32x32 item/fluid PNG icon renderer using vanilla Framebuffer.
+ * Renders at most 2 icons per frame at RenderTickEvent.END so FPS is unaffected.
+ */
+@SideOnly(Side.CLIENT)
+public final class ClientIconRenderer {
+
+    private static final int ICON_SIZE = 32;
+    private static final int MAX_PER_FRAME = 2;
+
+    public static final ClientIconRenderer INSTANCE = new ClientIconRenderer();
+
+    private static final ConcurrentLinkedQueue<AssetCacheService.IconDescriptor> QUEUE = new ConcurrentLinkedQueue<AssetCacheService.IconDescriptor>();
+    private static final Set<String> SEEN = ConcurrentHashMap.newKeySet();
+
+    private Framebuffer fbo;
+    private ByteBuffer pixelBuf;
+    private RenderItem renderItem;
+
+    private ClientIconRenderer() {}
+
+    public static void enqueue(List<AssetCacheService.IconDescriptor> items) {
+        if (items == null) {
+            return;
+        }
+        for (AssetCacheService.IconDescriptor d : items) {
+            if (d != null && d.key != null && SEEN.add(d.key)) {
+                QUEUE.add(d);
+            }
+        }
+    }
+
+    @SubscribeEvent
+    public void onRenderTick(TickEvent.RenderTickEvent event) {
+        if (event.phase != TickEvent.Phase.END || QUEUE.isEmpty()) {
+            return;
+        }
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc == null || mc.theWorld == null || mc.thePlayer == null || !OpenGlHelper.isFramebufferEnabled()) {
+            return;
+        }
+        int processed = 0;
+        while (processed < MAX_PER_FRAME) {
+            AssetCacheService.IconDescriptor desc = QUEUE.poll();
+            if (desc == null) {
+                break;
+            }
+            processed++;
+            try {
+                byte[] png = renderIconPng(mc, desc);
+                if (png != null && png.length > 0 && png.length <= 16384) {
+                    IconSyncNetwork.CHANNEL.sendToServer(new IconSyncNetwork.PacketUploadIcon(desc.key, png));
+                }
+            } catch (Throwable t) {
+                GridDeckMod.LOG.debug("Skipping icon render for " + desc.key + ": " + t.getMessage());
+            }
+        }
+    }
+
+    private byte[] renderIconPng(Minecraft mc, AssetCacheService.IconDescriptor desc) throws Exception {
+        if (fbo == null) {
+            fbo = new Framebuffer(ICON_SIZE, ICON_SIZE, true);
+            fbo.setFramebufferColor(0.0F, 0.0F, 0.0F, 0.0F);
+        }
+        if (pixelBuf == null) {
+            pixelBuf = BufferUtils.createByteBuffer(ICON_SIZE * ICON_SIZE * 4);
+        }
+        if (renderItem == null) {
+            renderItem = new RenderItem();
+        }
+
+        ItemStack itemStack = null;
+        Fluid fluid = null;
+        if ("fluid".equals(desc.kind)) {
+            fluid = FluidRegistry.getFluid(desc.regName);
+            if (fluid == null) {
+                return null;
+            }
+        } else {
+            itemStack = resolveItemStack(desc.regName, desc.meta);
+            if (itemStack == null) {
+                return null;
+            }
+        }
+
+        GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
+        GL11.glMatrixMode(GL11.GL_PROJECTION);
+        GL11.glPushMatrix();
+        GL11.glMatrixMode(GL11.GL_MODELVIEW);
+        GL11.glPushMatrix();
+        try {
+            fbo.bindFramebuffer(true);
+            GL11.glClearColor(0.0F, 0.0F, 0.0F, 0.0F);
+            GL11.glClear(GL11.GL_COLOR_BUFFER_BIT | GL11.GL_DEPTH_BUFFER_BIT);
+
+            GL11.glMatrixMode(GL11.GL_PROJECTION);
+            GL11.glLoadIdentity();
+            GL11.glOrtho(0.0D, 16.0D, 16.0D, 0.0D, -1000.0D, 3000.0D);
+            GL11.glMatrixMode(GL11.GL_MODELVIEW);
+            GL11.glLoadIdentity();
+            GL11.glTranslatef(0.0F, 0.0F, -200.0F);
+
+            GL11.glEnable(GL11.GL_DEPTH_TEST);
+            GL11.glEnable(GL11.GL_BLEND);
+            GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+            GL11.glEnable(GL12.GL_RESCALE_NORMAL);
+            GL11.glColor4f(1.0F, 1.0F, 1.0F, 1.0F);
+
+            if (itemStack != null) {
+                RenderHelper.enableGUIStandardItemLighting();
+                renderItem.zLevel = 100.0F;
+                renderItem.renderItemAndEffectIntoGUI(mc.fontRenderer, mc.getTextureManager(), itemStack, 0, 0);
+                renderItem.zLevel = 0.0F;
+                RenderHelper.disableStandardItemLighting();
+            } else {
+                renderFluidQuad(mc, fluid);
+            }
+
+            GL11.glFinish();
+            pixelBuf.clear();
+            GL11.glReadPixels(0, 0, ICON_SIZE, ICON_SIZE, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, pixelBuf);
+        } finally {
+            GL11.glMatrixMode(GL11.GL_MODELVIEW);
+            GL11.glPopMatrix();
+            GL11.glMatrixMode(GL11.GL_PROJECTION);
+            GL11.glPopMatrix();
+            GL11.glPopAttrib();
+            mc.getFramebuffer().bindFramebuffer(true);
+        }
+
+        BufferedImage img = new BufferedImage(ICON_SIZE, ICON_SIZE, BufferedImage.TYPE_INT_ARGB);
+        boolean anyVisible = false;
+        for (int y = 0; y < ICON_SIZE; y++) {
+            int srcY = ICON_SIZE - 1 - y;
+            for (int x = 0; x < ICON_SIZE; x++) {
+                int i = (srcY * ICON_SIZE + x) * 4;
+                int r = pixelBuf.get(i) & 0xFF;
+                int g = pixelBuf.get(i + 1) & 0xFF;
+                int b = pixelBuf.get(i + 2) & 0xFF;
+                int a = pixelBuf.get(i + 3) & 0xFF;
+                if (a > 10) {
+                    anyVisible = true;
+                }
+                img.setRGB(x, y, (a << 24) | (r << 16) | (g << 8) | b);
+            }
+        }
+        if (!anyVisible) {
+            return null;
+        }
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        ImageIO.write(img, "PNG", bos);
+        return bos.toByteArray();
+    }
+
+    private static void renderFluidQuad(Minecraft mc, Fluid fluid) {
+        IIcon icon = fluid.getStillIcon();
+        if (icon == null) {
+            icon = fluid.getFlowingIcon();
+        }
+        if (icon == null) {
+            return;
+        }
+        mc.getTextureManager().bindTexture(TextureMap.locationBlocksTexture);
+        int color = fluid.getColor();
+        float r = ((color >> 16) & 0xFF) / 255.0F;
+        float g = ((color >> 8) & 0xFF) / 255.0F;
+        float b = (color & 0xFF) / 255.0F;
+        GL11.glDisable(GL11.GL_LIGHTING);
+        GL11.glColor4f(r, g, b, 1.0F);
+        Tessellator tess = Tessellator.instance;
+        tess.startDrawingQuads();
+        tess.addVertexWithUV(1, 15, 0, icon.getMinU(), icon.getMaxV());
+        tess.addVertexWithUV(15, 15, 0, icon.getMaxU(), icon.getMaxV());
+        tess.addVertexWithUV(15, 1, 0, icon.getMaxU(), icon.getMinV());
+        tess.addVertexWithUV(1, 1, 0, icon.getMinU(), icon.getMinV());
+        tess.draw();
+    }
+
+    private static ItemStack resolveItemStack(String regName, int meta) {
+        if (regName == null || regName.isEmpty()) {
+            return null;
+        }
+        int colon = regName.indexOf(':');
+        Item item = null;
+        if (colon > 0) {
+            String modId = regName.substring(0, colon);
+            String name = regName.substring(colon + 1);
+            item = GameRegistry.findItem(modId, name);
+            if (item == null) {
+                Block block = GameRegistry.findBlock(modId, name);
+                if (block != null) {
+                    item = Item.getItemFromBlock(block);
+                }
+            }
+        }
+        if (item == null) {
+            Object obj = Item.itemRegistry.getObject(regName);
+            if (obj instanceof Item) {
+                item = (Item) obj;
+            }
+        }
+        return item != null ? new ItemStack(item, 1, Math.max(0, meta)) : null;
+    }
+}

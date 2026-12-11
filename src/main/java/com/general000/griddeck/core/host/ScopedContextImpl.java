@@ -1,0 +1,216 @@
+package com.general000.griddeck.core.host;
+
+import java.io.File;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
+import com.general000.griddeck.core.asset.AssetCacheService;
+import com.general000.griddeck.core.config.CoreConfig;
+import com.general000.griddeck.core.contract.ContractBus;
+import com.general000.griddeck.core.net.BinaryFrameCodec;
+import com.general000.griddeck.core.net.ChannelAllocator;
+import com.general000.griddeck.core.scheduler.CoreScheduler;
+import com.general000.griddeck.core.session.ClientSession;
+import com.general000.griddeck.core.session.SessionManager;
+import com.general000.griddeck.core.spi.AssetRegistry;
+import com.general000.griddeck.core.spi.BinaryMessageHandler;
+import com.general000.griddeck.core.spi.ContractRegistry;
+import com.general000.griddeck.core.spi.ExtensionMessageHandler;
+import com.general000.griddeck.core.spi.GridDeckContext;
+import com.general000.griddeck.core.spi.ScaleLevel;
+import com.general000.griddeck.core.spi.SessionQuery;
+import com.general000.griddeck.core.spi.TickSliceJob;
+import com.general000.griddeck.core.spi.TierLevel;
+import com.general000.griddeck.core.spi.TierRegistry;
+import com.general000.griddeck.core.spi.TopicActivityListener;
+import com.general000.griddeck.core.tier.TierGovernor;
+import com.google.gson.Gson;
+
+import io.netty.buffer.ByteBuf;
+
+/**
+ * Namespace-enforced {@link GridDeckContext} granted to a single enabled extension.
+ */
+public final class ScopedContextImpl implements GridDeckContext {
+
+    private static final Gson GSON = new Gson();
+
+    private final int coreApiVersion;
+    private final ExtensionContainer container;
+    private final CoreConfig config;
+    private final CoreScheduler scheduler;
+    private final SessionManager sessionManager;
+    private final ContractBus contractBus;
+    private final TierGovernor tierGovernor;
+    private final AssetCacheService assetCache;
+    private final Runnable capabilitiesChangedCallback;
+    private final Logger extLogger;
+
+    public ScopedContextImpl(int coreApiVersion, ExtensionContainer container, CoreConfig config,
+        CoreScheduler scheduler, SessionManager sessionManager, ContractBus contractBus,
+        TierGovernor tierGovernor, AssetCacheService assetCache, Runnable capabilitiesChangedCallback) {
+        this.coreApiVersion = coreApiVersion;
+        this.container = container;
+        this.config = config;
+        this.scheduler = scheduler;
+        this.sessionManager = sessionManager;
+        this.contractBus = contractBus;
+        this.tierGovernor = tierGovernor;
+        this.assetCache = assetCache;
+        this.capabilitiesChangedCallback = capabilitiesChangedCallback;
+        this.extLogger = LogManager.getLogger("GridDeck:" + container.id);
+    }
+
+    @Override
+    public int coreApiVersion() {
+        return coreApiVersion;
+    }
+
+    @Override
+    public String extensionId() {
+        return container.id;
+    }
+
+    @Override
+    public Logger logger() {
+        return extLogger;
+    }
+
+    @Override
+    public File dataDir() {
+        return config.getExtensionDataDir(container.id);
+    }
+
+    @Override
+    public void registerHandler(String action, ExtensionMessageHandler handler) {
+        if (action == null || action.trim().isEmpty() || handler == null) {
+            throw new IllegalArgumentException("Action and handler are required");
+        }
+        container.putTextHandler(action.trim(), handler);
+    }
+
+    @Override
+    public void registerBinaryHandler(BinaryMessageHandler handler) {
+        container.setBinaryHandler(handler);
+    }
+
+    @Override
+    public void publishText(String subTopic, String eventAction, Object payload) {
+        if (!container.isActive()) {
+            return;
+        }
+        String fullTopic = "ext." + container.id + ":" + subTopic;
+        List<ClientSession> subs = sessionManager.getSubscriberSessions(fullTopic);
+        if (subs.isEmpty()) {
+            return;
+        }
+        Map<String, Object> env = new LinkedHashMap<String, Object>();
+        env.put("type", "ext." + container.id + "." + eventAction);
+        env.put("topic", fullTopic);
+        env.put("payload", payload);
+        String json = GSON.toJson(env);
+        int limit = config.serverLimits.maxBytesPerSecPerSession;
+        for (ClientSession s : subs) {
+            s.sendText(json, true, limit);
+        }
+    }
+
+    @Override
+    public void publishBinary(String subTopic, byte op, byte[] payload, boolean compress, boolean isLastChunk) {
+        if (!container.isActive()) {
+            return;
+        }
+        if (op == BinaryFrameCodec.CORE_CONTROL_OP) {
+            throw new IllegalArgumentException("Binary op 0x00 is reserved for Core control");
+        }
+        String fullTopic = "ext." + container.id + ":" + subTopic;
+        List<ClientSession> subs = sessionManager.getSubscriberSessions(fullTopic);
+        if (subs.isEmpty()) {
+            return;
+        }
+        byte[] body = payload == null ? new byte[0] : payload;
+        int flags = isLastChunk ? BinaryFrameCodec.FLAG_LAST_CHUNK : 0;
+        if (compress && body.length > 0) {
+            body = BinaryFrameCodec.deflate(body);
+            flags |= BinaryFrameCodec.FLAG_DEFLATED;
+        }
+        int limit = config.serverLimits.maxBytesPerSecPerSession;
+        for (ClientSession s : subs) {
+            ChannelAllocator.Binding binding = s.getChannelAllocator().getByTopic(fullTopic);
+            if (binding == null || !container.id.equals(binding.extId)) {
+                continue;
+            }
+            int seq = binding.nextSeq();
+            ByteBuf buf = BinaryFrameCodec.encode(op, binding.channelId, seq, flags, body);
+            s.sendBinary(buf, true, limit);
+        }
+    }
+
+    @Override
+    public void onTopicActivity(String subTopicPrefix, TopicActivityListener listener) {
+        sessionManager.registerTopicActivityListener(container.id, subTopicPrefix, listener);
+    }
+
+    @Override
+    public ContractRegistry contracts() {
+        return contractBus.scoped(container.id);
+    }
+
+    @Override
+    public TierRegistry tiers() {
+        return tierGovernor.scoped(container.id);
+    }
+
+    @Override
+    public void reportScale(String target, ScaleLevel level, TierLevel recommendedTier, Map<String, Object> metrics) {
+        tierGovernor.reportScale(container.id, target, level, recommendedTier, metrics);
+    }
+
+    @Override
+    public void notifyCapabilitiesChanged() {
+        if (capabilitiesChangedCallback != null) {
+            capabilitiesChangedCallback.run();
+        }
+    }
+
+    @Override
+    public <T> CompletableFuture<T> runOnMainThread(Callable<T> task) {
+        return scheduler.runOnMainThread(container.id, "main:" + container.id, task);
+    }
+
+    @Override
+    public void scheduleTickSliced(String jobId, TickSliceJob job) {
+        scheduler.scheduleTickSliced(container.id, jobId, job);
+    }
+
+    @Override
+    public void scheduleAsync(String taskId, Runnable task, long periodMs) {
+        scheduler.scheduleAsync(container.id, taskId, task, periodMs);
+    }
+
+    @Override
+    public void cancelTask(String taskId) {
+        scheduler.cancelTask(container.id, taskId);
+    }
+
+    @Override
+    public SessionQuery sessions() {
+        return sessionManager.scopedQuery(container.id);
+    }
+
+    @Override
+    public AssetRegistry assets() {
+        return assetCache;
+    }
+
+    @Override
+    public byte[] deflate(byte[] raw) {
+        return BinaryFrameCodec.deflate(raw);
+    }
+}

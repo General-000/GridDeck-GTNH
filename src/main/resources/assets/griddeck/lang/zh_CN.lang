@@ -1,9 +1,1 @@
-itemGroup.griddeck=网格中枢 (GridDeck)
-tile.griddeck.ae_bridge.name=AE 网络中枢
-griddeck.tooltip.ae_bridge=贴在 AE2 线缆或控制器旁自动接入网络，供网页端控制台实时查看与下单。
-griddeck.msg.bridge_status=[GridDeck] 网络 "%s" | 状态: %s | 节点: %d | 物品种数: %d | 流体种数: %d | CPU: %d/%d 忙碌
-griddeck.msg.bridge_web_url=[GridDeck] 网页控制台地址: %s
-griddeck.msg.bridge_renamed=[GridDeck] 已将该网络中枢重命名为: %s
-griddeck.msg.code_generated=[GridDeck] 一次性登录码: %s（5 分钟内有效，玩家名: %s）
-griddeck.msg.passwd_updated=[GridDeck] 已更新玩家 %s 的网页登录密码。
-griddeck.msg.reloaded=[GridDeck] 配置已重载，当前监听: %s:%d
+tile.griddeck.example_beacon.name=GridDeck 示例信标方块
