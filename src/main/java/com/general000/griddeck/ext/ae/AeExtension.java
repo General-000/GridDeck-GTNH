@@ -3,6 +3,7 @@ package com.general000.griddeck.ext.ae;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -14,10 +15,12 @@ import com.general000.griddeck.core.spi.GridDeckExtension;
 import com.general000.griddeck.core.spi.ParamDescriptor;
 import com.general000.griddeck.core.spi.RegistrationContext;
 import com.general000.griddeck.ext.ae.bridge.AeBridge;
+import com.general000.griddeck.ext.ae.bridge.AeCraftBridge;
 import com.general000.griddeck.ext.ae.bridge.block.BlockAeBridge;
 import com.general000.griddeck.ext.ae.bridge.block.ItemBlockAeBridge;
 import com.general000.griddeck.ext.ae.bridge.block.TileAeBridge;
 import com.general000.griddeck.ext.ae.bridge.compat.AeApiProbe;
+import com.general000.griddeck.ext.ae.service.AeCraftCoordinator;
 import com.general000.griddeck.ext.ae.service.AeNetworkManager;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -25,13 +28,15 @@ import com.google.gson.JsonObject;
 import cpw.mods.fml.common.Loader;
 
 /**
- * GridDeck AE Terminal Extension (AE-1: Read-Only).
+ * GridDeck AE Terminal Extension (AE-1 Read-Only + AE-2 Crafting, CPU Control, ME Interfaces & {@code ae.craft.v1}).
  * Plugs into GridDeck Core strictly via SPI with zero modifications to {@code core/}.
  */
 public final class AeExtension implements GridDeckExtension {
 
     private AeBridge bridge;
+    private AeCraftBridge craftBridge;
     private AeNetworkManager manager;
+    private AeCraftCoordinator craftCoordinator;
 
     @Override
     public String id() {
@@ -40,12 +45,12 @@ public final class AeExtension implements GridDeckExtension {
 
     @Override
     public String displayName() {
-        return "AE Terminal (只读)";
+        return "AE Terminal";
     }
 
     @Override
     public String version() {
-        return "1.0.0-alpha.2";
+        return "1.0.0-alpha.4";
     }
 
     @Override
@@ -61,8 +66,11 @@ public final class AeExtension implements GridDeckExtension {
     @Override
     public void onEnable(GridDeckContext ctx) {
         this.bridge = AeApiProbe.createBridge(ctx.logger());
+        this.craftBridge = AeApiProbe.createCraftBridge(ctx.logger());
         this.manager = new AeNetworkManager(ctx, bridge);
         this.manager.attachActivityListeners();
+        this.craftCoordinator = new AeCraftCoordinator(ctx, craftBridge);
+        this.craftCoordinator.attachActivityListeners();
 
         // 4 orthogonal tier parameters (syncMode is governed strictly by L1 / MEGA rule)
         ctx.tiers().registerParams(Arrays.asList(
@@ -82,7 +90,7 @@ public final class AeExtension implements GridDeckExtension {
                 .options(Arrays.asList("viewport", "prefetch1", "eager"))
                 .build()));
 
-        // Text RPC handlers
+        // ---- AE-1 Read-Only Text RPC handlers ----
         ctx.registerHandler("networks.list", (sid, user, op, payload) -> {
             Map<String, Object> m = new LinkedHashMap<String, Object>();
             m.put("available", Boolean.valueOf(bridge.isAvailable()));
@@ -116,11 +124,11 @@ public final class AeExtension implements GridDeckExtension {
             if (bridgeId == null) throw new IllegalArgumentException("缺少 bridgeId");
             String query = str(obj, "query");
             String stackType = str(obj, "stackType");
-            boolean craftableOnly = obj.has("craftableOnly") && obj.get("craftableOnly").getAsBoolean();
+            boolean craftableOnly = bool(obj, "craftableOnly", false);
             String sortBy = str(obj, "sortBy");
             String sortDir = str(obj, "sortDir");
-            int page = obj.has("page") ? obj.get("page").getAsInt() : 1;
-            int pageSize = obj.has("pageSize") ? obj.get("pageSize").getAsInt() : 0;
+            int page = intVal(obj, "page", 1);
+            int pageSize = intVal(obj, "pageSize", 0);
             return manager.handlePageRequest(sid, bridgeId, query, stackType, craftableOnly, sortBy, sortDir, page, pageSize);
         });
 
@@ -142,7 +150,85 @@ public final class AeExtension implements GridDeckExtension {
             return m;
         });
 
-        // Public read-only cross-extension contract: ae.storage.query.v1 (MAIN_THREAD)
+        // ---- AE-2 Crafting, CPU Control, ME Interfaces, Craft Tree & Order History handlers ----
+        ctx.registerHandler("craft.simulate", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            String bridgeId = str(obj, "bridgeId");
+            String key = str(obj, "key");
+            long amount = longVal(obj, "amount", 1L);
+            boolean ignoreMissing = bool(obj, "ignoreMissing", false);
+            boolean liteMode = bool(obj, "liteMode", false);
+            if (bridgeId == null || key == null) throw new IllegalArgumentException("缺少 bridgeId 或 key");
+            return craftCoordinator.simulateBlocking(bridgeId, key, amount, ignoreMissing, liteMode);
+        });
+
+        ctx.registerHandler("craft.submit", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            String bridgeId = str(obj, "bridgeId");
+            String simId = str(obj, "simId");
+            int cpuIndex = intVal(obj, "cpuIndex", -1);
+            if (simId == null) throw new IllegalArgumentException("缺少 simId");
+            return craftCoordinator.submitBlocking(bridgeId, simId, cpuIndex, user, "web");
+        });
+
+        ctx.registerHandler("craft.tree", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            String bridgeId = str(obj, "bridgeId");
+            String key = str(obj, "key");
+            long amount = longVal(obj, "amount", 1L);
+            int maxDepth = intVal(obj, "maxDepth", 8);
+            if (bridgeId == null || key == null) throw new IllegalArgumentException("缺少 bridgeId 或 key");
+            return craftCoordinator.buildCraftTree(bridgeId, key, amount, maxDepth);
+        });
+
+        ctx.registerHandler("cpu.status", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            String bridgeId = str(obj, "bridgeId");
+            if (bridgeId == null) throw new IllegalArgumentException("缺少 bridgeId");
+            Map<String, Object> m = new LinkedHashMap<String, Object>();
+            m.put("cpus", craftCoordinator.listCpus(bridgeId));
+            return m;
+        });
+
+        ctx.registerHandler("cpu.cancel", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            String bridgeId = str(obj, "bridgeId");
+            int cpuIndex = intVal(obj, "cpuIndex", -1);
+            if (bridgeId == null || cpuIndex < 0) throw new IllegalArgumentException("缺少 bridgeId 或有效 cpuIndex");
+            Map<String, Object> m = new LinkedHashMap<String, Object>();
+            m.put("cancelled", Boolean.valueOf(craftCoordinator.cancelCpu(bridgeId, cpuIndex)));
+            return m;
+        });
+
+        ctx.registerHandler("cpu.suspend", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            String bridgeId = str(obj, "bridgeId");
+            int cpuIndex = intVal(obj, "cpuIndex", -1);
+            if (bridgeId == null || cpuIndex < 0) throw new IllegalArgumentException("缺少 bridgeId 或有效 cpuIndex");
+            Map<String, Object> m = new LinkedHashMap<String, Object>();
+            m.put("suspended", Boolean.valueOf(craftCoordinator.toggleSuspendCpu(bridgeId, cpuIndex)));
+            return m;
+        });
+
+        ctx.registerHandler("interfaces.list", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            String bridgeId = str(obj, "bridgeId");
+            if (bridgeId == null) throw new IllegalArgumentException("缺少 bridgeId");
+            String query = str(obj, "query");
+            return craftCoordinator.listInterfaces(bridgeId, query);
+        });
+
+        ctx.registerHandler("orders.history", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            String bridgeId = str(obj, "bridgeId");
+            int limit = intVal(obj, "limit", 50);
+            Map<String, Object> m = new LinkedHashMap<String, Object>();
+            m.put("orders", craftCoordinator.getOrderHistory(bridgeId, limit));
+            return m;
+        });
+
+        // ---- Public Cross-Extension Contracts ----
+        // 1. Read-only contract: ae.storage.query.v1 (MAIN_THREAD)
         ctx.contracts().provide("storage.query", 1, ExecutionMode.MAIN_THREAD, payload -> {
             String bridgeId = null;
             String key = null;
@@ -156,14 +242,22 @@ public final class AeExtension implements GridDeckExtension {
             }
             return CompletableFuture.completedFuture(ContractResult.ok(manager.queryStorageOnMainThread(bridgeId, key)));
         });
+
+        // 2. Write contract: ae.craft.v1 (ASYNC, Scheme A: 15s internal timeout managed in AeCraftCoordinator)
+        ctx.contracts().provide("craft", 1, ExecutionMode.ASYNC, payload -> craftCoordinator.handleCraftContract(payload));
     }
 
     @Override
     public void onDisable() {
+        if (craftCoordinator != null) {
+            craftCoordinator.shutdown();
+            craftCoordinator = null;
+        }
         if (manager != null) {
             manager.shutdown();
             manager = null;
         }
+        craftBridge = null;
         bridge = null;
     }
 
@@ -174,7 +268,14 @@ public final class AeExtension implements GridDeckExtension {
 
     @Override
     public Set<String> capabilities() {
-        return bridge != null ? bridge.probedCapabilities() : Collections.<String>emptySet();
+        Set<String> caps = new LinkedHashSet<String>();
+        if (bridge != null) {
+            caps.addAll(bridge.probedCapabilities());
+        }
+        if (craftBridge != null) {
+            caps.addAll(craftBridge.probedCapabilities());
+        }
+        return caps;
     }
 
     private static JsonObject asObj(JsonElement el) {
@@ -183,5 +284,17 @@ public final class AeExtension implements GridDeckExtension {
 
     private static String str(JsonObject obj, String key) {
         return obj.has(key) && !obj.get(key).isJsonNull() ? obj.get(key).getAsString() : null;
+    }
+
+    private static boolean bool(JsonObject obj, String key, boolean def) {
+        return obj.has(key) && !obj.get(key).isJsonNull() ? obj.get(key).getAsBoolean() : def;
+    }
+
+    private static int intVal(JsonObject obj, String key, int def) {
+        return obj.has(key) && !obj.get(key).isJsonNull() ? obj.get(key).getAsInt() : def;
+    }
+
+    private static long longVal(JsonObject obj, String key, long def) {
+        return obj.has(key) && !obj.get(key).isJsonNull() ? obj.get(key).getAsLong() : def;
     }
 }

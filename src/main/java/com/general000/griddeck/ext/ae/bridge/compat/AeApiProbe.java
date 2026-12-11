@@ -3,13 +3,16 @@ package com.general000.griddeck.ext.ae.bridge.compat;
 import org.apache.logging.log4j.Logger;
 
 import com.general000.griddeck.ext.ae.bridge.AeBridge;
+import com.general000.griddeck.ext.ae.bridge.AeCraftBridge;
 import com.general000.griddeck.ext.ae.bridge.impl.Ae2_9x_Bridge;
+import com.general000.griddeck.ext.ae.bridge.impl.Ae2_9x_CraftBridge;
 
 import cpw.mods.fml.common.Loader;
 
 /**
- * Runtime API probe verifying GTNH 2.9.x / 2.10 modern IAEStack methods before activating {@link Ae2_9x_Bridge}.
- * Falls back cleanly to {@link FallbackAeBridge} if AE2 is missing or incompatible.
+ * Runtime API probe verifying GTNH 2.9.x / 2.10 modern {@code IAEStack}, crafting, CPU control,
+ * and {@code IInterfaceViewable} methods before activating {@link Ae2_9x_Bridge} / {@link Ae2_9x_CraftBridge}.
+ * Falls back cleanly to fallback bridges if AE2 is missing or incompatible.
  */
 public final class AeApiProbe {
 
@@ -33,6 +36,55 @@ public final class AeApiProbe {
         } catch (Throwable t) {
             log.warn("[ext.ae] AE2 API probe failed ({}); falling back to FallbackAeBridge.", t.getMessage());
             return new FallbackAeBridge();
+        }
+    }
+
+    public static AeCraftBridge createCraftBridge(Logger log) {
+        if (!Loader.isModLoaded("appliedenergistics2")) {
+            return new FallbackAeCraftBridge();
+        }
+        try {
+            // Core modern crafting grid methods (present & non-deprecated in both 2.9.0 and 2.10)
+            Class<?> cgCls = Class.forName("appeng.api.networking.crafting.ICraftingGrid");
+            Class<?> worldCls = Class.forName("net.minecraft.world.World");
+            Class<?> gridCls = Class.forName("appeng.api.networking.IGrid");
+            Class<?> srcCls = Class.forName("appeng.api.networking.security.BaseActionSource");
+            Class<?> stackCls = Class.forName("appeng.api.storage.data.IAEStack");
+            Class<?> cbCls = Class.forName("appeng.api.networking.crafting.ICraftingCallback");
+            cgCls.getMethod("beginCraftingJob", worldCls, gridCls, srcCls, stackCls, cbCls);
+            cgCls.getMethod("getCpus");
+            cgCls.getMethod("getCraftingMultiPatterns");
+
+            boolean hasIgnoreMissing = false;
+            try {
+                Class<?> cacheCls = Class.forName("appeng.me.cache.CraftingGridCache");
+                Class<?> modeCls = Class.forName("appeng.api.config.CraftingMode");
+                cacheCls.getMethod("beginCraftingJob", worldCls, gridCls, srcCls, stackCls, modeCls, boolean.class, cbCls);
+                hasIgnoreMissing = true;
+            } catch (Throwable ignored) {}
+
+            boolean hasCpuControl = false;
+            try {
+                Class<?> clusterCls = Class.forName("appeng.me.cluster.implementations.CraftingCPUCluster");
+                clusterCls.getMethod("cancel");
+                clusterCls.getMethod("setSuspended", boolean.class);
+                hasCpuControl = true;
+            } catch (Throwable ignored) {}
+
+            boolean hasInterfaces = false;
+            try {
+                Class<?> ivCls = Class.forName("appeng.api.util.IInterfaceViewable");
+                ivCls.getMethod("getPatterns");
+                ivCls.getMethod("getName");
+                hasInterfaces = true;
+            } catch (Throwable ignored) {}
+
+            log.info("[ext.ae] Probed AE2 crafting bridge (ignoreMissing/lite={}, cpuControl={}, interfaces={}).",
+                Boolean.valueOf(hasIgnoreMissing), Boolean.valueOf(hasCpuControl), Boolean.valueOf(hasInterfaces));
+            return new Ae2_9x_CraftBridge(hasIgnoreMissing, hasCpuControl, hasInterfaces);
+        } catch (Throwable t) {
+            log.warn("[ext.ae] AE2 crafting API probe failed ({}); falling back to FallbackAeCraftBridge.", t.getMessage());
+            return new FallbackAeCraftBridge();
         }
     }
 }

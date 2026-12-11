@@ -21,7 +21,11 @@ interface Props {
   viewMode: 'grid' | 'list';
   pinnedKeys: Set<string>;
   iconPreload: string;
+  canCraft: boolean;
+  canTree: boolean;
   onTogglePin: (key: string) => void;
+  onOpenCraft: (item: AeStackEntry) => void;
+  onOpenTree: (item: AeStackEntry) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -49,20 +53,26 @@ function SlotIcon({ iconKey, name, stackType, eager }: { iconKey: string; name: 
   );
 }
 
-export function AeSlotGrid({ items, viewMode, pinnedKeys, iconPreload, onTogglePin, onNotify }: Props) {
+export function AeSlotGrid({ items, viewMode, pinnedKeys, iconPreload, canCraft, canTree, onTogglePin, onOpenCraft, onOpenTree, onNotify }: Props) {
   const [hovered, setHovered] = useState<{ item: AeStackEntry; x: number; y: number } | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ item: AeStackEntry; x: number; y: number } | null>(null);
   const eager = iconPreload === 'eager';
 
   function openCtx(e: MouseEvent, item: AeStackEntry) {
     e.preventDefault();
-    setCtxMenu({ item, x: Math.min(e.clientX, window.innerWidth - 210), y: Math.min(e.clientY, window.innerHeight - 160) });
+    setCtxMenu({ item, x: Math.min(e.clientX, window.innerWidth - 210), y: Math.min(e.clientY, window.innerHeight - 190) });
   }
 
   function handleMouseDown(e: MouseEvent, item: AeStackEntry) {
     if (e.button === 1) {
       e.preventDefault();
-      onNotify(`「${item.displayName}」远程中键合成下单将在 AE-2 解锁（当前 AE-1 为只读阶段）`);
+      if (!canCraft) {
+        onNotify('当前服务端未启用 AE 远程合成能力');
+      } else if (!item.craftable) {
+        onNotify(`「${item.displayName}」暂无合成样板，无法下单`);
+      } else {
+        onOpenCraft(item);
+      }
     }
   }
 
@@ -130,7 +140,15 @@ export function AeSlotGrid({ items, viewMode, pinnedKeys, iconPreload, onToggleP
                       {flowText || '—'}
                     </td>
                     <td>
-                      <button class="btn" onClick={() => onTogglePin(item.key)}>{pinned ? '取消置顶' : '置顶 ★'}</button>
+                      <div class="row" style="gap:4px">
+                        {item.craftable && canCraft && (
+                          <button class="btn primary" onClick={() => onOpenCraft(item)}>下单</button>
+                        )}
+                        {item.craftable && canTree && (
+                          <button class="btn" onClick={() => onOpenTree(item)}>材料树</button>
+                        )}
+                        <button class="btn" onClick={() => onTogglePin(item.key)}>{pinned ? '取消置顶' : '置顶 ★'}</button>
+                      </div>
                     </td>
                   </tr>
                 );
@@ -182,9 +200,30 @@ export function AeSlotGrid({ items, viewMode, pinnedKeys, iconPreload, onToggleP
           >
             复制完整标识
           </button>
-          <button class="nav-item" disabled title="将在 AE-2 解锁">
-            下单合成（AE-2 解锁）
+          <button
+            class="nav-item"
+            disabled={!ctxMenu.item.craftable || !canCraft}
+            onClick={() => {
+              const it = ctxMenu.item;
+              setCtxMenu(null);
+              onOpenCraft(it);
+            }}
+          >
+            {ctxMenu.item.craftable ? '下单合成（或中键）' : '下单合成（无样板）'}
           </button>
+          {canTree && (
+            <button
+              class="nav-item"
+              disabled={!ctxMenu.item.craftable}
+              onClick={() => {
+                const it = ctxMenu.item;
+                setCtxMenu(null);
+                onOpenTree(it);
+              }}
+            >
+              查看递归材料树
+            </button>
+          )}
         </div>
       )}
     </div>

@@ -2,6 +2,28 @@
 
 All notable changes to **GridDeck（网格中枢）** are documented in this file.
 
+## [1.0.0-alpha.4] - 2026-12-12 (AE-2 Crafting, CPU Control, ME Interfaces, Craft Tree & `ae.craft.v1`)
+
+### Added
+- **`ext.ae` AE-2 Complete Crafting & Interface Suite** with **zero lines modified in `core/`**:
+  - **Strict `ext/ae/bridge/` Cage (`AeCraftBridge` / `Ae2_9x_CraftBridge` / `FallbackAeCraftBridge` / upgraded `AeApiProbe`)**:
+    - Exclusively uses GTNH 2.9.x & 2.10 non-deprecated modern APIs (`ICraftingGrid.beginCraftingJob(..., IAEStack<?>, ICraftingCallback)`, `submitJob`, `getCpus`, `getCraftingMultiPatterns`, `ICraftingCPU.getFinalMultiOutput`, `ICraftingPatternDetails.getCondensedAEInputs/Outputs`, `IInterfaceViewable`).
+    - Runtime probes GTNH 2.9.0 `CraftingGridCache` (`CraftingMode.IGNORE_MISSING` & `liteMode`) and `CraftingCPUCluster` (`cancel()` / `setSuspended()`), degrading smoothly if absent.
+    - Resolves `AeInterfaceGroup` target machine names via `IInterfaceViewable.getName()` + `getDisplayRep()` localization + adjacent machine fallback (`ME 接口 → 目标机器`).
+  - **Pure-Java Coordination & Persistence (`ext/ae/service/`)**:
+    - `AeCraftCoordinator`: bounded 64-entry LRU simulation cache (60s TTL, single-use consumption anti-double-submit), 15s internal async timeout cancelling underlying AE2 `Future` (Scheme A), zero-subscriber hibernating CPU live push (`network:<bridgeId>:cpus`), and public `ae.craft.v1` (`ExecutionMode.ASYNC`) cross-extension contract with `maxBytes` guard.
+    - `AeOrderHistoryStore`: JSON persistence to `config/griddeck/ext/ae/order-history.json` (up to 200 records).
+    - `AeCraftTreeBuilder`: recursive dependency tree with cycle detection (`A → B → A`) and hard depth cap (`maxDepth = 8`).
+  - **Lazy-Loaded Frontend UI (`AeTerminalPanel` chunk — 12.1 KB gzipped, main shell unchanged at 13.7 KB)**:
+    - Sub-tabs: **存储终端** | **ME 接口与样板** | **合成 CPU** | **下单历史**.
+    - `AeCraftModal`: middle-click / right-click quick order, quantity presets (`1..10K`), `IGNORE_MISSING` & `LiteMode` switches, real-time plan breakdown (stored/toCraft/missing), and CPU selector.
+    - `AeCpuPanel`: real-time progress cards with two-click anti-misclick Pause/Resume & Cancel controls and auto-unsubscribe hibernation.
+    - `AeInterfacePanel`: machine-grouped pattern explorer with Chinese/Pinyin search and middle-click direct ordering.
+    - `AeCraftTreeModal` & `AeOrderHistoryPanel` with one-click reorder.
+  - **Verification**:
+    - Added `AeCraftUnitTest` (65-entry LRU eviction, single-use consumption, timeout cancellation, order history reload, cycle & depth truncation, `ae.craft.v1` contract).
+    - Added `ext.example.test_ae_craft` C8 verification caller in `ExampleExtension` (zero `ext.ae` imports).
+
 ## [1.0.0-alpha.3] - 2026-12-11 (Dedicated Server Chinese Localization & Pinyin Search Fix)
 
 ### Fixed & Added

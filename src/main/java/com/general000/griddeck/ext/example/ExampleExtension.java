@@ -165,6 +165,25 @@ public final class ExampleExtension implements GridDeckExtension {
             return contractResultToMap(r);
         });
 
+        // C8 verification caller: invokes ae.craft.v1 (ASYNC) strictly through Core ContractBus with 25s fallback timeout
+        ctx.registerHandler("test_ae_craft", (sessionId, username, op, payload) -> {
+            JsonObject obj = (payload != null && payload.isJsonObject()) ? payload.getAsJsonObject() : new JsonObject();
+            Map<String, Object> req = new LinkedHashMap<String, Object>();
+            req.put("action", obj.has("action") && !obj.get("action").isJsonNull() ? obj.get("action").getAsString() : "request");
+            if (obj.has("bridgeId") && !obj.get("bridgeId").isJsonNull()) {
+                req.put("bridgeId", obj.get("bridgeId").getAsString());
+            }
+            if (obj.has("key") && !obj.get("key").isJsonNull()) {
+                req.put("key", obj.get("key").getAsString());
+            }
+            req.put("amount", Long.valueOf(obj.has("amount") && !obj.get("amount").isJsonNull() ? obj.get("amount").getAsLong() : 1L));
+            req.put("ignoreMissing", Boolean.valueOf(obj.has("ignoreMissing") && obj.get("ignoreMissing").getAsBoolean()));
+            req.put("liteMode", Boolean.valueOf(obj.has("liteMode") && obj.get("liteMode").getAsBoolean()));
+            req.put("requester", "example");
+            ContractResult r = ctx.contracts().call("ae.craft.v1", req, 25_000L).get(26, TimeUnit.SECONDS);
+            return contractResultToMap(r);
+        });
+
         // 5. Register inbound binary handler
         ctx.registerBinaryHandler((sessionId, subTopic, op, seq, flags, payload) -> {
             String text = new String(payload, StandardCharsets.UTF_8);

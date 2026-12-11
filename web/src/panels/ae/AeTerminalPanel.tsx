@@ -4,6 +4,11 @@ import { PanelProps } from '../../core/panelRegistry';
 import { AeSlotGrid, AeStackEntry } from './AeSlotGrid';
 import { AeTerminalBar, AeTerminalInfo } from './AeTerminalBar';
 import { AeMetricsMiniChart, AeMetricsPoint } from './AeMetricsMiniChart';
+import { AeCraftModal, CraftTarget } from './AeCraftModal';
+import { AeCpuPanel } from './AeCpuPanel';
+import { AeInterfacePanel } from './AeInterfacePanel';
+import { AeCraftTreeModal } from './AeCraftTreeModal';
+import { AeOrderHistoryPanel } from './AeOrderHistoryPanel';
 import { matchesSearch } from './pinyin';
 
 interface AeNetworkSummary {
@@ -32,10 +37,24 @@ interface AeStackTypeInfo {
 
 const PIN_KEY = 'griddeck_ae_pins';
 
-export default function AeTerminalPanel({ tierPreset, effectiveParams }: PanelProps) {
+type AeSubTab = 'storage' | 'interfaces' | 'cpus' | 'history';
+
+export default function AeTerminalPanel({ hello, tierPreset, effectiveParams }: PanelProps) {
   const [available, setAvailable] = useState(true);
   const [networks, setNetworks] = useState<AeNetworkSummary[]>([]);
   const [bridgeId, setBridgeId] = useState('');
+  const [subTab, setSubTab] = useState<AeSubTab>('storage');
+  const [craftTarget, setCraftTarget] = useState<CraftTarget | null>(null);
+  const [treeTarget, setTreeTarget] = useState<CraftTarget | null>(null);
+
+  const caps = hello.capabilities || [];
+  const canCraft = caps.includes('ext.ae.craft.simulate');
+  const supportsIgnoreMissing = caps.includes('ext.ae.craft.ignore_missing');
+  const canCpuRead = caps.includes('ext.ae.cpu.read');
+  const canCpuControl = caps.includes('ext.ae.cpu.control');
+  const canInterfaces = caps.includes('ext.ae.interfaces.read');
+  const canTree = caps.includes('ext.ae.craft.tree');
+  const canHistory = caps.includes('ext.ae.orders.history');
   const [overview, setOverview] = useState<AeNetworkSummary | null>(null);
   const [stackTypes, setStackTypes] = useState<AeStackTypeInfo[]>([]);
   const [terminals, setTerminals] = useState<AeTerminalInfo[]>([]);
@@ -241,12 +260,24 @@ export default function AeTerminalPanel({ tierPreset, effectiveParams }: PanelPr
     );
   }
 
+  function entryToCraftTarget(item: AeStackEntry): CraftTarget {
+    return {
+      key: item.key,
+      displayName: item.displayName,
+      enName: item.enName,
+      iconKey: item.iconKey,
+      stackType: item.stackType,
+      unit: item.unit,
+      initialAmount: 1
+    };
+  }
+
   return (
     <div>
       <div class="card">
         <div class="row" style="justify-content:space-between;margin-bottom:10px">
           <div class="row">
-            <h3 style="margin:0">AE 终端（只读 · AE-1）</h3>
+            <h3 style="margin:0">AE 终端（AE-2）</h3>
             <select value={bridgeId} onChange={(e) => setBridgeId((e.target as HTMLSelectElement).value)}>
               {networks.length === 0 && <option value="">未发现 AE 网络中枢</option>}
               {networks.map((n) => (
@@ -273,9 +304,30 @@ export default function AeTerminalPanel({ tierPreset, effectiveParams }: PanelPr
           </div>
         </div>
 
-        <div class="row" style="justify-content:space-between">
+        <div class="row" style="justify-content:space-between;margin-bottom:10px">
           <AeTerminalBar terminals={terminals} />
           <AeMetricsMiniChart points={metrics} />
+        </div>
+
+        <div class="row" style="border-top:1px solid var(--border);padding-top:10px">
+          <button class={`btn ${subTab === 'storage' ? 'active' : ''}`} onClick={() => setSubTab('storage')}>
+            存储终端
+          </button>
+          {canInterfaces && (
+            <button class={`btn ${subTab === 'interfaces' ? 'active' : ''}`} onClick={() => setSubTab('interfaces')}>
+              ME 接口与样板
+            </button>
+          )}
+          {canCpuRead && (
+            <button class={`btn ${subTab === 'cpus' ? 'active' : ''}`} onClick={() => setSubTab('cpus')}>
+              合成 CPU
+            </button>
+          )}
+          {canHistory && (
+            <button class={`btn ${subTab === 'history' ? 'active' : ''}`} onClick={() => setSubTab('history')}>
+              下单历史
+            </button>
+          )}
         </div>
       </div>
 
@@ -293,67 +345,119 @@ export default function AeTerminalPanel({ tierPreset, effectiveParams }: PanelPr
         </div>
       ) : (
         <>
-          <div class="card">
-            <div class="row" style="justify-content:space-between;margin-bottom:10px">
-              <div class="row">
-                <input
-                  type="text"
-                  style="width:240px"
-                  placeholder="搜索中英文/拼音首字母 (如 fzzp / iron)…"
-                  value={query}
-                  onInput={(e) => { setQuery((e.target as HTMLInputElement).value); setPage(1); }}
-                  onCompositionEnd={(e) => { setQuery((e.target as HTMLInputElement).value); setPage(1); }}
-                />
-                <button class={`btn ${stackFilter === 'all' ? 'active' : ''}`} onClick={() => { setStackFilter('all'); setPage(1); }}>全部</button>
-                {stackTypes.map((st) => (
-                  <button
-                    key={st.id}
-                    class={`btn ${stackFilter === st.id ? 'active' : ''}`}
-                    onClick={() => { setStackFilter(st.id); setPage(1); }}
-                  >
-                    {st.displayName}
+          {subTab === 'storage' && (
+            <div class="card">
+              <div class="row" style="justify-content:space-between;margin-bottom:10px">
+                <div class="row">
+                  <input
+                    type="text"
+                    style="width:240px"
+                    placeholder="搜索中英文/拼音首字母 (如 fzzp / iron)…"
+                    value={query}
+                    onInput={(e) => { setQuery((e.target as HTMLInputElement).value); setPage(1); }}
+                    onCompositionEnd={(e) => { setQuery((e.target as HTMLInputElement).value); setPage(1); }}
+                  />
+                  <button class={`btn ${stackFilter === 'all' ? 'active' : ''}`} onClick={() => { setStackFilter('all'); setPage(1); }}>全部</button>
+                  {stackTypes.map((st) => (
+                    <button
+                      key={st.id}
+                      class={`btn ${stackFilter === st.id ? 'active' : ''}`}
+                      onClick={() => { setStackFilter(st.id); setPage(1); }}
+                    >
+                      {st.displayName}
+                    </button>
+                  ))}
+                  <button class={`btn ${craftableOnly ? 'active' : ''}`} onClick={() => { setCraftableOnly(!craftableOnly); setPage(1); }}>
+                    仅可合成 +
                   </button>
-                ))}
-                <button class={`btn ${craftableOnly ? 'active' : ''}`} onClick={() => { setCraftableOnly(!craftableOnly); setPage(1); }}>
-                  仅可合成 +
-                </button>
+                </div>
+
+                <div class="row">
+                  <select value={sortBy} onChange={(e) => setSortBy((e.target as HTMLSelectElement).value as 'count' | 'name' | 'flow')}>
+                    <option value="count">按数量</option>
+                    <option value="name">按名称</option>
+                    <option value="flow">按速率</option>
+                  </select>
+                  <button class="btn" onClick={() => setSortDir(sortDir === 'desc' ? 'asc' : 'desc')}>
+                    {sortDir === 'desc' ? '降序 ↓' : '升序 ↑'}
+                  </button>
+                  <button class="btn" onClick={() => setViewMode(viewMode === 'grid' ? 'list' : 'grid')}>
+                    {viewMode === 'grid' ? '切换列表' : '切换方格'}
+                  </button>
+                </div>
               </div>
 
-              <div class="row">
-                <select value={sortBy} onChange={(e) => setSortBy((e.target as HTMLSelectElement).value as 'count' | 'name' | 'flow')}>
-                  <option value="count">按数量</option>
-                  <option value="name">按名称</option>
-                  <option value="flow">按速率</option>
-                </select>
-                <button class="btn" onClick={() => setSortDir(sortDir === 'desc' ? 'asc' : 'desc')}>
-                  {sortDir === 'desc' ? '降序 ↓' : '升序 ↑'}
-                </button>
-                <button class="btn" onClick={() => setViewMode(viewMode === 'grid' ? 'list' : 'grid')}>
-                  {viewMode === 'grid' ? '切换列表' : '切换方格'}
-                </button>
-              </div>
+              {loading && <div class="muted" style="margin-bottom:8px">同步 ME 存储中…</div>}
+
+              <AeSlotGrid
+                items={displayedItems}
+                viewMode={viewMode}
+                pinnedKeys={pinnedKeys}
+                iconPreload={iconPreload}
+                canCraft={canCraft}
+                canTree={canTree}
+                onTogglePin={togglePin}
+                onOpenCraft={(item) => setCraftTarget(entryToCraftTarget(item))}
+                onOpenTree={(item) => setTreeTarget(entryToCraftTarget(item))}
+                onNotify={(m) => setNotice(m)}
+              />
+
+              {syncMode === 'paged' && pagedTotal > pageSize && (
+                <div class="row" style="justify-content:center;margin-top:12px">
+                  <button class="btn" disabled={page <= 1} onClick={() => setPage(page - 1)}>上一页</button>
+                  <span class="muted">第 {page} / {Math.ceil(pagedTotal / pageSize)} 页（共 {pagedTotal} 项）</span>
+                  <button class="btn" disabled={page * pageSize >= pagedTotal} onClick={() => setPage(page + 1)}>下一页</button>
+                </div>
+              )}
             </div>
+          )}
 
-            {loading && <div class="muted" style="margin-bottom:8px">同步 ME 存储中…</div>}
-
-            <AeSlotGrid
-              items={displayedItems}
-              viewMode={viewMode}
-              pinnedKeys={pinnedKeys}
-              iconPreload={iconPreload}
-              onTogglePin={togglePin}
+          {subTab === 'interfaces' && bridgeId && (
+            <AeInterfacePanel
+              bridgeId={bridgeId}
+              canCraft={canCraft}
+              onOpenCraft={(t) => setCraftTarget(t)}
+              onOpenTree={(t) => setTreeTarget(t)}
               onNotify={(m) => setNotice(m)}
             />
+          )}
 
-            {syncMode === 'paged' && pagedTotal > pageSize && (
-              <div class="row" style="justify-content:center;margin-top:12px">
-                <button class="btn" disabled={page <= 1} onClick={() => setPage(page - 1)}>上一页</button>
-                <span class="muted">第 {page} / {Math.ceil(pagedTotal / pageSize)} 页（共 {pagedTotal} 项）</span>
-                <button class="btn" disabled={page * pageSize >= pagedTotal} onClick={() => setPage(page + 1)}>下一页</button>
-              </div>
-            )}
-          </div>
+          {subTab === 'cpus' && bridgeId && (
+            <AeCpuPanel
+              bridgeId={bridgeId}
+              canControl={canCpuControl}
+              onNotify={(m) => setNotice(m)}
+            />
+          )}
+
+          {subTab === 'history' && bridgeId && (
+            <AeOrderHistoryPanel
+              bridgeId={bridgeId}
+              canCraft={canCraft}
+              onReorder={(t) => setCraftTarget(t)}
+              onNotify={(m) => setNotice(m)}
+            />
+          )}
         </>
+      )}
+
+      {craftTarget && bridgeId && (
+        <AeCraftModal
+          bridgeId={bridgeId}
+          target={craftTarget}
+          supportsIgnoreMissing={supportsIgnoreMissing}
+          onClose={() => setCraftTarget(null)}
+          onSubmitted={(m) => setNotice(m)}
+        />
+      )}
+
+      {treeTarget && bridgeId && (
+        <AeCraftTreeModal
+          bridgeId={bridgeId}
+          target={treeTarget}
+          onClose={() => setTreeTarget(null)}
+          onOpenCraft={(t) => setCraftTarget(t)}
+        />
       )}
     </div>
   );

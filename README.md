@@ -11,7 +11,7 @@
 
 | 分支 / 标签 | 说明 |
 |---|---|
-| `main`（当前 `1.0.0-alpha.3`） | 新一代 **GridDeck Core 微内核平台 + `ext.ae`（AE-1 只读终端 + 独立服中文名同步）** |
+| `main`（当前 `1.0.0-alpha.4`） | 新一代 **GridDeck Core 微内核平台 + `ext.ae`（AE-1 只读终端 + AE-2 合成、CPU 操控、ME 接口样板与 `ae.craft.v1`）** |
 | `legacy/v0.3` / 标签 `v0.3.0` | 早期单体型 WebAE 原型归档（完整保留，可随时切回或下载 Release JAR） |
 
 ---
@@ -41,7 +41,7 @@
 |---|---|---|
 | **P0 平台主体** | ✅ 已完成 (`v1.0.0-alpha.1`) | GridDeck Core 微内核、稳定保障、分级框架、前端壳、示例扩展与 CI 门禁 |
 | **AE-1** | ✅ 已完成 (`v1.0.0-alpha.3`) | `ext.ae` 只读终端：AE 网络中枢方块、现代 `IAEStack` 统一物品/流体/源质、紧凑方格、独立服中文名同步与中英拼音搜索、已装终端检测、规模自动分级、零订阅休眠、对外只读契约 `ae.storage.query.v1` |
-| **AE-2** | 🔜 下一站（任务书已就绪） | `ext.ae` 合成与接口：中键下单（`ICraftingCallback` + 忽略缺料/轻量模式）、ME 接口样板、递归材料树、CPU 操控、下单历史、公开 `ae.craft.v1` |
+| **AE-2** | ✅ 已完成 (`v1.0.0-alpha.4`) | `ext.ae` 合成与接口：中键下单（`ICraftingCallback` + `IGNORE_MISSING`/`liteMode`）、ME 接口样板总览、递归材料树、CPU 监控与暂停/取消、下单历史持久化、公开 `ae.craft.v1`（Core 零改动） |
 | **RTS-1** | ⏳ 规划中 | `ext.rts` 只读 3D 沙盘：可升级范围节点（T1 16 / T2 32 / T3 64）、按需区块票据、表面体素二进制流、GT5U `MetaTileID` 识别、Three.js 渲染、公开 `rts.anchor.v1` |
 | **RTS-2** | ⏳ 规划中 | `ext.rts` 工厂调度：框选 GT 机器批量查状态与软锤启停、通过 `ae.craft.v1` 一键补货 |
 | **VEH-1 / 2** | ⏳ 规划中 | `ext.vehicle` 独立载具扩展：飞行/悬停无人机（移动小半径锚点、框选编队/跟随视角）→ 陆地载具 |

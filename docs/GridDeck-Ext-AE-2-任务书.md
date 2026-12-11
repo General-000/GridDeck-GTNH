@@ -128,7 +128,10 @@ flowchart LR
 | `subscribe` → `ext.ae:network:<bridgeId>:cpus` | 订阅 | 仅在用户停留在「合成 CPU」子页时订阅，每 1.5s 推送 `ext.ae.cpu.update`（切走自动退订，零订阅休眠） |
 
 ### 4.3 对外公开跨扩展写契约：`ae.craft.v1`（`ExecutionMode.ASYNC`）
-- **为什么必须是 `ExecutionMode.ASYNC`**：AE2 合成计算（`ICraftingCallback`）跨多个游戏 tick，异步执行绝不阻塞主线程，且受 Core `ContractBus` 超时定时器硬保护。
+- **为什么必须是 `ExecutionMode.ASYNC` 与超时分工（已拍板：方案 A，Core 零改动）**：
+  - AE2 合成计算（`ICraftingCallback`）跨多个游戏 tick，异步执行绝不阻塞主线程；
+  - **15 秒硬超时由 `AeCraftCoordinator` 自身管理**：内部挂接 `ScheduledFuture`（15 秒），超时主动调用 `aeFuture.cancel(true)` 释放 AE2 计算线程并返回 `ContractResult.error("timeout", ...)`；
+  - **调用方兜底超时**：调用 `ctx.contracts().call("ae.craft.v1", payload, 25_000L)` 时须传入 `25000–30000ms` 作为外层 `ContractBus` 兜底（防止 handler 极端无响应），不得传默认 `0`（否则会落到 Core 100ms 默认值）。
 - **契约调用协议**：
   - 入参：
     ```json
@@ -146,7 +149,7 @@ flowchart LR
   - 返回：`ContractResult.ok({ submitted, simId, bridgeId, cpuName, byteTotal, missingCount, orderId, message })`；若缺料且 `ignoreMissing=false` 或无空闲 CPU，返回 `ContractResult.error("busy" | "invalid_payload", reason)`。
 
 ### 4.4 安全与防误操作护栏
-1. **单次模拟缓存防泄漏**：`AeCraftCoordinator` 维护有界 `simId` 缓存（TTL 60 秒、最多 64 条），提交一次即消费失效（防重复下单），超时自动淘汰。
+1. **单次模拟缓存防泄漏（LRU 淘汰）**：`AeCraftCoordinator` 维护有界 `simId` 缓存（TTL 60 秒、上限 64 条，满额按 **LRU 淘汰最久未访问条目**而非拒绝新请求），提交一次即消费失效（防重复下单），超时自动淘汰。
 2. **输入硬边界校验**：`amount` 限制 `1 ~ 10_000_000`；异步计算超时上限 15 秒（超时主动 `aeFuture.cancel(true)` 并返回 `timeout`，前端提示检查单人 `F3+P` 或降低数量/开启 `liteMode`）。
 3. **跨线程零崩溃**：所有 AE2 API 调用均通过 `ctx.runOnMainThread(...)` 发起，回调中立即在安全时机把 `ICraftingJob` 转为纯 Java DTO，绝不在 Netty 线程触碰 `IGrid`。
 4. **中文名复用**：模拟计划 `plan`、CPU 产物、接口样板产物/原料、材料树全部自动走 Core `AssetRegistry.getLocalizedName(...)`（未命中即触发客户端同步），确保在独立服上**全程显示中文名 + 真实 32×32 图标**。
@@ -174,5 +177,5 @@ flowchart LR
 - [ ] **C5. ME 接口与样板视图**：切换至「ME 接口与样板」子页能按目标机器分组看到所有 ME 接口/样板总线中的样板（中文名 + 真实图标），支持中文/拼音检索，**中键点击样板**直接弹出下单框。
 - [ ] **C6. 递归材料树与环路保护**：右键可合成物品选「查看材料树」正确展开多层原料与缺料标注；单元测试验证循环配方（A→B→A）与超深配方不会栈溢出。
 - [ ] **C7. 持久化下单历史与复单**：下单后在「下单历史」子页可见记录，重启测试服后历史仍保留在 `config/griddeck/ext/ae/order-history.json`，点击「再次下单」可直接唤起模拟框。
-- [ ] **C8. 跨扩展异步契约 `ae.craft.v1`**：通过 `ExampleExtension` 经 `ctx.contracts().call("ae.craft.v1", ...)`（零 `ext.ae` 导入）实机成功发起模拟/下单，验证不阻塞主线程且记入下单历史。
+- [ ] **C8. 跨扩展异步契约 `ae.craft.v1`**：`ExampleExtension` 经 `ctx.contracts().call("ae.craft.v1", payload, 25_000L)`（零 `ext.ae` 导入）发起 `action: "request"`，联合验证：① `ContractResult.ok` 且 `submitted = true`；② 游戏内对应 CPU 进入 `busy`（或产出入库）；③ `order-history.json` 出现 `requester = "example"` 的记录且不阻塞主线程。
 - [ ] **C9. 优雅停机与 GitHub 同步**：`stop` 关服零残留线程、端口秒释放；GitHub `main`、`README.md`、`CHANGELOG.md`、`docs/` 与 Release `v1.0.0-alpha.4` 同步到位。

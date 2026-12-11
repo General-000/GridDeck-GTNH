@@ -211,3 +211,71 @@ th { background: #0c1424; color: var(--cyan); }
   gap: 3px;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65);
 }
+
+/* AE-2 Crafting Modal, CPU Grid, Interfaces & Craft Tree */
+.ae-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 140;
+  background: rgba(5, 9, 18, 0.76);
+  backdrop-filter: blur(3px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+}
+.ae-modal {
+  width: 100%;
+  max-width: 720px;
+  max-height: 88vh;
+  overflow-y: auto;
+  background: var(--panel);
+  border: 1px solid var(--cyan);
+  border-radius: 14px;
+  padding: 18px 20px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+}
+.ae-plan-scroll {
+  max-height: 360px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.ae-cpu-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 12px;
+}
+.ae-cpu-card {
+  background: #0d1526;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 13px 14px;
+}
+.ae-cpu-card.busy { border-color: rgba(34, 211, 238, 0.55); }
+.ae-cpu-card.suspended { border-color: rgba(251, 191, 36, 0.6); }
+.ae-progress-track {
+  height: 7px;
+  border-radius: 999px;
+  background: #1b2842;
+  overflow: hidden;
+}
+.ae-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--cyan), var(--indigo));
+  transition: width 0.25s ease;
+}
+.ae-iface-group {
+  background: #0d1526;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+.ae-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 4px 2px;
+  font-size: 13px;
+}
