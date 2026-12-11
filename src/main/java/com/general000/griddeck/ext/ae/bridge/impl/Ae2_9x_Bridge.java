@@ -33,6 +33,10 @@ import appeng.api.networking.IGridHost;
 import appeng.api.networking.IGridNode;
 import appeng.api.networking.energy.IEnergyGrid;
 import appeng.api.networking.storage.IStorageGrid;
+import appeng.api.parts.ICraftingTerminal;
+import appeng.api.parts.IInterfaceTerminal;
+import appeng.api.parts.IPatternTerminal;
+import appeng.api.parts.IPatternTerminalEx;
 import appeng.api.storage.IMEMonitor;
 import appeng.api.storage.data.AEStackTypeRegistry;
 import appeng.api.storage.data.IAEFluidStack;
@@ -285,7 +289,7 @@ public final class Ae2_9x_Bridge implements AeBridge {
                 }
             } catch (Throwable ignored) {}
 
-            String[] classified = classifyTerminal(clsName, disp.toLowerCase(Locale.ROOT));
+            String[] classified = classifyTerminal(host, clsName, disp.toLowerCase(Locale.ROOT));
             if (classified == null) continue;
 
             String type = classified[0];
@@ -308,17 +312,23 @@ public final class Ae2_9x_Bridge implements AeBridge {
         return list;
     }
 
-    private static String[] classifyTerminal(String cls, String dispLower) {
+    private static String[] classifyTerminal(IGridHost host, String cls, String dispLower) {
         if (cls.contains("securityterminal") || cls.contains("tilesecurity")) return null;
-        if (cls.contains("essentia") && cls.contains("terminal")) return new String[] { "essentia", "ME 源质终端" };
-        if (cls.contains("interfaceterminal") || dispLower.contains("接口终端") || dispLower.contains("interface terminal"))
-            return new String[] { "interface", "ME 接口终端" };
-        if (cls.contains("patternterminal") || dispLower.contains("样板终端") || dispLower.contains("pattern terminal"))
+        if (host instanceof IPatternTerminalEx || (cls.contains("patternterminal") && cls.contains("ex")))
+            return new String[] { "pattern_ex", "ME 扩展样板终端" };
+        if (host instanceof IPatternTerminal || cls.contains("patternterminal") || dispLower.contains("样板终端") || dispLower.contains("pattern terminal")) {
+            if (cls.contains("fluid")) {
+                return new String[] { "pattern_ex", "ME 流体样板终端" };
+            }
             return new String[] { "pattern", "ME 样板终端" };
+        }
+        if (host instanceof IInterfaceTerminal || cls.contains("interfaceterminal") || dispLower.contains("接口终端") || dispLower.contains("interface terminal"))
+            return new String[] { "interface", "ME 接口终端" };
+        if (host instanceof ICraftingTerminal || cls.contains("craftingterminal") || dispLower.contains("合成终端") || dispLower.contains("crafting terminal"))
+            return new String[] { "crafting", "ME 合成终端" };
+        if (cls.contains("essentia") && cls.contains("terminal")) return new String[] { "essentia", "ME 源质终端" };
         if (cls.contains("fluidterminal") || (cls.contains("fluid") && cls.contains("terminal")) || dispLower.contains("流体终端"))
             return new String[] { "fluid", "ME 流体终端" };
-        if (cls.contains("craftingterminal") || dispLower.contains("合成终端") || dispLower.contains("crafting terminal"))
-            return new String[] { "crafting", "ME 合成终端" };
         if (cls.contains("partterminal") || (cls.contains("terminal") && !cls.contains("security"))
             || dispLower.contains("me终端") || dispLower.contains("me 终端"))
             return new String[] { "item", "ME 物品终端" };

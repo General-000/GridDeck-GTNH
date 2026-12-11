@@ -9,6 +9,8 @@ import { AeCpuPanel } from './AeCpuPanel';
 import { AeInterfacePanel } from './AeInterfacePanel';
 import { AeCraftTreeModal } from './AeCraftTreeModal';
 import { AeOrderHistoryPanel } from './AeOrderHistoryPanel';
+import { AeCraftingTermPanel, AeTerminalAccess, GridSlotItem } from './AeCraftingTermPanel';
+import { AePatternTermPanel, PatternDraft } from './AePatternTermPanel';
 import { matchesSearch } from './pinyin';
 
 interface AeNetworkSummary {
@@ -37,7 +39,7 @@ interface AeStackTypeInfo {
 
 const PIN_KEY = 'griddeck_ae_pins';
 
-type AeSubTab = 'storage' | 'interfaces' | 'cpus' | 'history';
+type AeSubTab = 'storage' | 'crafting' | 'pattern' | 'interfaces' | 'cpus' | 'history';
 
 export default function AeTerminalPanel({ hello, tierPreset, effectiveParams }: PanelProps) {
   const [available, setAvailable] = useState(true);
@@ -46,8 +48,11 @@ export default function AeTerminalPanel({ hello, tierPreset, effectiveParams }: 
   const [subTab, setSubTab] = useState<AeSubTab>('storage');
   const [craftTarget, setCraftTarget] = useState<CraftTarget | null>(null);
   const [treeTarget, setTreeTarget] = useState<CraftTarget | null>(null);
+  const [terminalAccess, setTerminalAccess] = useState<AeTerminalAccess | null>(null);
+  const [patternDraft, setPatternDraft] = useState<PatternDraft | null>(null);
 
   const caps = hello.capabilities || [];
+  const isOp = Boolean(hello.user?.op);
   const canCraft = caps.includes('ext.ae.craft.simulate');
   const supportsIgnoreMissing = caps.includes('ext.ae.craft.ignore_missing');
   const canCpuRead = caps.includes('ext.ae.cpu.read');
@@ -55,6 +60,9 @@ export default function AeTerminalPanel({ hello, tierPreset, effectiveParams }: 
   const canInterfaces = caps.includes('ext.ae.interfaces.read');
   const canTree = caps.includes('ext.ae.craft.tree');
   const canHistory = caps.includes('ext.ae.orders.history');
+  const canWorkbench = caps.includes('ext.ae.workbench.craft');
+  const canPattern = caps.includes('ext.ae.pattern.encode');
+  const supportsUltimate = caps.includes('ext.ae.pattern.ultimate');
   const [overview, setOverview] = useState<AeNetworkSummary | null>(null);
   const [stackTypes, setStackTypes] = useState<AeStackTypeInfo[]>([]);
   const [terminals, setTerminals] = useState<AeTerminalInfo[]>([]);
@@ -110,6 +118,7 @@ export default function AeTerminalPanel({ hello, tierPreset, effectiveParams }: 
       setOverview((p.overview as AeNetworkSummary) || null);
       setStackTypes((p.stackTypes as AeStackTypeInfo[]) || []);
       setTerminals((p.terminals as AeTerminalInfo[]) || []);
+      if (p.terminalAccess) setTerminalAccess(p.terminalAccess as AeTerminalAccess);
       if (p.syncMode === 'paged') {
         setSyncMode('paged');
         setPagedItems((p.items as AeStackEntry[]) || []);
@@ -142,6 +151,7 @@ export default function AeTerminalPanel({ hello, tierPreset, effectiveParams }: 
       setOverview((p.overview as AeNetworkSummary) || null);
       setStackTypes((p.stackTypes as AeStackTypeInfo[]) || []);
       setTerminals((p.terminals as AeTerminalInfo[]) || []);
+      if (p.terminalAccess) setTerminalAccess(p.terminalAccess as AeTerminalAccess);
       setPagedItems((p.items as AeStackEntry[]) || []);
       setPagedTotal(Number(p.total || 0));
     } catch (e) {
@@ -260,6 +270,43 @@ export default function AeTerminalPanel({ hello, tierPreset, effectiveParams }: 
     );
   }
 
+  async function refreshTerminalAccess(id = bridgeId) {
+    if (!id) return;
+    try {
+      const res = await socket.request('ext.ae.terminals.status', { payload: { bridgeId: id } });
+      const p = (res.payload || {}) as { terminals?: AeTerminalInfo[]; terminalAccess?: AeTerminalAccess };
+      if (p.terminals) setTerminals(p.terminals);
+      if (p.terminalAccess) setTerminalAccess(p.terminalAccess);
+    } catch {
+      // ignore
+    }
+  }
+
+  async function togglePhysicalTerminalRequirement(nextRequire: boolean) {
+    try {
+      await socket.request('ext.ae.settings.set', { payload: { requirePhysicalTerminal: nextRequire } });
+      await refreshTerminalAccess();
+      setNotice(nextRequire ? '已启用「严格联动游戏内实体终端」' : 'OP 已覆盖：全局开放合成终端与样板终端');
+    } catch (e) {
+      setNotice((e as Error).message);
+    }
+  }
+
+  function handleSendWorkbenchToPattern(slots: Array<GridSlotItem | null>) {
+    setPatternDraft({ mode: 'crafting', craftGrid: slots });
+    setSubTab('pattern');
+  }
+
+  function handleLoadPatternToEditor(draft: PatternDraft) {
+    setPatternDraft(draft);
+    setSubTab('pattern');
+  }
+
+  const allItemsList = useMemo(() => {
+    if (syncMode === 'paged') return pagedItems;
+    return Array.from(itemsMap.values()).sort((a, b) => b.count - a.count);
+  }, [syncMode, pagedItems, itemsMap]);
+
   function entryToCraftTarget(item: AeStackEntry): CraftTarget {
     return {
       key: item.key,
@@ -277,7 +324,7 @@ export default function AeTerminalPanel({ hello, tierPreset, effectiveParams }: 
       <div class="card">
         <div class="row" style="justify-content:space-between;margin-bottom:10px">
           <div class="row">
-            <h3 style="margin:0">AE 终端（AE-2）</h3>
+            <h3 style="margin:0">AE 终端（AE-3）</h3>
             <select value={bridgeId} onChange={(e) => setBridgeId((e.target as HTMLSelectElement).value)}>
               {networks.length === 0 && <option value="">未发现 AE 网络中枢</option>}
               {networks.map((n) => (
@@ -309,23 +356,46 @@ export default function AeTerminalPanel({ hello, tierPreset, effectiveParams }: 
           <AeMetricsMiniChart points={metrics} />
         </div>
 
-        <div class="row" style="border-top:1px solid var(--border);padding-top:10px">
-          <button class={`btn ${subTab === 'storage' ? 'active' : ''}`} onClick={() => setSubTab('storage')}>
-            存储终端
-          </button>
-          {canInterfaces && (
-            <button class={`btn ${subTab === 'interfaces' ? 'active' : ''}`} onClick={() => setSubTab('interfaces')}>
-              ME 接口与样板
+        <div class="row" style="border-top:1px solid var(--border);padding-top:10px;justify-content:space-between">
+          <div class="row">
+            <button class={`btn ${subTab === 'storage' ? 'active' : ''}`} onClick={() => setSubTab('storage')}>
+              存储终端
             </button>
-          )}
-          {canCpuRead && (
-            <button class={`btn ${subTab === 'cpus' ? 'active' : ''}`} onClick={() => setSubTab('cpus')}>
-              合成 CPU
-            </button>
-          )}
-          {canHistory && (
-            <button class={`btn ${subTab === 'history' ? 'active' : ''}`} onClick={() => setSubTab('history')}>
-              下单历史
+            {canWorkbench && (
+              <button class={`btn ${subTab === 'crafting' ? 'active' : ''}`} onClick={() => setSubTab('crafting')}>
+                {terminalAccess && !terminalAccess.craftingUnlocked ? '🔒 ' : ''}合成终端 (3×3)
+              </button>
+            )}
+            {canPattern && (
+              <button class={`btn ${subTab === 'pattern' ? 'active' : ''}`} onClick={() => setSubTab('pattern')}>
+                {terminalAccess && !terminalAccess.patternUnlocked ? '🔒 ' : ''}样板终端
+              </button>
+            )}
+            {canInterfaces && (
+              <button class={`btn ${subTab === 'interfaces' ? 'active' : ''}`} onClick={() => setSubTab('interfaces')}>
+                ME 接口与样板
+              </button>
+            )}
+            {canCpuRead && (
+              <button class={`btn ${subTab === 'cpus' ? 'active' : ''}`} onClick={() => setSubTab('cpus')}>
+                合成 CPU
+              </button>
+            )}
+            {canHistory && (
+              <button class={`btn ${subTab === 'history' ? 'active' : ''}`} onClick={() => setSubTab('history')}>
+                下单历史
+              </button>
+            )}
+          </div>
+
+          {isOp && terminalAccess && (
+            <button
+              class={`btn ${terminalAccess.requirePhysicalTerminal ? '' : 'active'}`}
+              style="font-size:12px"
+              onClick={() => togglePhysicalTerminalRequirement(!terminalAccess.requirePhysicalTerminal)}
+              title="切换是否必须游戏内接驳在线的 ME 合成/样板/接口终端才解锁对应网页功能"
+            >
+              {terminalAccess.requirePhysicalTerminal ? '终端联动：严格' : '终端联动：OP 覆盖开放'}
             </button>
           )}
         </div>
@@ -412,12 +482,43 @@ export default function AeTerminalPanel({ hello, tierPreset, effectiveParams }: 
             </div>
           )}
 
+          {subTab === 'crafting' && bridgeId && (
+            <AeCraftingTermPanel
+              bridgeId={bridgeId}
+              items={allItemsList}
+              access={terminalAccess}
+              isOp={isOp}
+              onToggleOverride={togglePhysicalTerminalRequirement}
+              onSendToPattern={handleSendWorkbenchToPattern}
+              onNotify={(m) => setNotice(m)}
+            />
+          )}
+
+          {subTab === 'pattern' && bridgeId && (
+            <AePatternTermPanel
+              bridgeId={bridgeId}
+              items={allItemsList}
+              access={terminalAccess}
+              isOp={isOp}
+              supportsUltimate={supportsUltimate}
+              initialDraft={patternDraft}
+              onDraftConsumed={() => setPatternDraft(null)}
+              onToggleOverride={togglePhysicalTerminalRequirement}
+              onRefreshAccess={() => refreshTerminalAccess()}
+              onNotify={(m) => setNotice(m)}
+            />
+          )}
+
           {subTab === 'interfaces' && bridgeId && (
             <AeInterfacePanel
               bridgeId={bridgeId}
               canCraft={canCraft}
+              canManage={Boolean(terminalAccess?.interfaceManageUnlocked)}
+              canPatternEdit={canPattern && Boolean(terminalAccess?.patternUnlocked)}
               onOpenCraft={(t) => setCraftTarget(t)}
               onOpenTree={(t) => setTreeTarget(t)}
+              onLoadPatternToEditor={handleLoadPatternToEditor}
+              onRefreshAccess={() => refreshTerminalAccess()}
               onNotify={(m) => setNotice(m)}
             />
           )}

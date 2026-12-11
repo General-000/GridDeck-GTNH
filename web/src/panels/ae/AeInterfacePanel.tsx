@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { socket } from '../../core/GridDeckSocket';
 import { CraftTarget } from './AeCraftModal';
+import { PatternDraft } from './AePatternTermPanel';
 import { matchesSearch } from './pinyin';
 import { formatCompactCount } from './format';
 
@@ -22,32 +23,51 @@ interface AePatternInfo {
 }
 
 interface AeInterfaceGroup {
+  interfaceId: string;
   name: string;
   rawName: string;
   dim: number;
   x: number;
   y: number;
   z: number;
+  side: number;
   rows: number;
   rowSize: number;
   priority: number;
+  freeSlots: number;
   patterns: AePatternInfo[];
 }
 
 interface Props {
   bridgeId: string;
   canCraft: boolean;
+  canManage: boolean;
+  canPatternEdit: boolean;
   onOpenCraft: (target: CraftTarget) => void;
   onOpenTree: (target: CraftTarget) => void;
+  onLoadPatternToEditor: (draft: PatternDraft) => void;
+  onRefreshAccess: () => void;
   onNotify: (msg: string) => void;
 }
 
-export function AeInterfacePanel({ bridgeId, canCraft, onOpenCraft, onOpenTree, onNotify }: Props) {
+export function AeInterfacePanel({
+  bridgeId,
+  canCraft,
+  canManage,
+  canPatternEdit,
+  onOpenCraft,
+  onOpenTree,
+  onLoadPatternToEditor,
+  onRefreshAccess,
+  onNotify
+}: Props) {
   const [groups, setGroups] = useState<AeInterfaceGroup[]>([]);
   const [totalPatterns, setTotalPatterns] = useState(0);
   const [query, setQuery] = useState('');
+  const [showEmpty, setShowEmpty] = useState(false);
   const [loading, setLoading] = useState(false);
   const [hovered, setHovered] = useState<{ pattern: AePatternInfo; group: string; x: number; y: number } | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ group: AeInterfaceGroup; pattern: AePatternInfo; x: number; y: number } | null>(null);
 
   async function refresh() {
     if (!bridgeId) return;
@@ -70,10 +90,10 @@ export function AeInterfacePanel({ bridgeId, canCraft, onOpenCraft, onOpenTree, 
 
   const filtered = useMemo(() => {
     const q = query.trim();
-    if (!q) return groups;
     const out: AeInterfaceGroup[] = [];
     for (const g of groups) {
-      if (matchesSearch(q, g.name, g.rawName)) {
+      if (!showEmpty && g.patterns.length === 0) continue;
+      if (!q || matchesSearch(q, g.name, g.rawName)) {
         out.push(g);
         continue;
       }
@@ -91,7 +111,7 @@ export function AeInterfacePanel({ bridgeId, canCraft, onOpenCraft, onOpenTree, 
       }
     }
     return out;
-  }, [groups, query]);
+  }, [groups, query, showEmpty]);
 
   function toCraftTarget(ref: PatternStackRef): CraftTarget {
     return {
@@ -105,18 +125,60 @@ export function AeInterfacePanel({ bridgeId, canCraft, onOpenCraft, onOpenTree, 
     };
   }
 
+  async function handleRemove(group: AeInterfaceGroup, pat: AePatternInfo, clearToBlank: boolean) {
+    setCtxMenu(null);
+    try {
+      const res = await socket.request('ext.ae.interfaces.remove_pattern', {
+        payload: { bridgeId, interfaceId: group.interfaceId, slot: pat.slot, clearToBlank }
+      }, 8000);
+      const p = (res.payload || {}) as { removed?: boolean; message?: string };
+      onNotify(p.message || (p.removed ? '已移出样板' : '移出失败'));
+      onRefreshAccess();
+      refresh();
+    } catch (e) {
+      onNotify((e as Error).message);
+    }
+  }
+
+  function handleLoadToEditor(pat: AePatternInfo) {
+    setCtxMenu(null);
+    if (pat.craftable) {
+      // Load condensed inputs into processing or crafting draft cleanly
+      onLoadPatternToEditor({
+        mode: 'processing',
+        procInputs: pat.inputs.map((r) => ({ ...r, count: Math.max(1, r.count) })),
+        procOutputs: pat.outputs.map((r) => ({ ...r, count: Math.max(1, r.count) }))
+      });
+    } else {
+      onLoadPatternToEditor({
+        mode: 'processing',
+        procInputs: pat.inputs.map((r) => ({ ...r, count: Math.max(1, r.count) })),
+        procOutputs: pat.outputs.map((r) => ({ ...r, count: Math.max(1, r.count) }))
+      });
+    }
+  }
+
   return (
-    <div class="card">
+    <div class="card" onClick={() => ctxMenu && setCtxMenu(null)}>
       <div class="row" style="justify-content:space-between;margin-bottom:12px">
         <div class="row">
           <h3 style="margin:0">ME 接口与样板总览</h3>
           <span class="badge b-info">{groups.length} 组接口</span>
           <span class="badge">{totalPatterns} 张样板</span>
+          {canManage ? (
+            <span class="badge b-ok">接口管理已解锁</span>
+          ) : (
+            <span class="badge">只读（接入 ME 接口终端解锁移出/直塞）</span>
+          )}
         </div>
         <div class="row">
+          <label class="row" style="gap:4px;font-size:12.5px;cursor:pointer">
+            <input type="checkbox" checked={showEmpty} onChange={(e) => setShowEmpty((e.target as HTMLInputElement).checked)} />
+            <span>显示空接口</span>
+          </label>
           <input
             type="text"
-            style="width:260px"
+            style="width:240px"
             placeholder="搜索机器名 / 产物 / 原料 (支持拼音)…"
             value={query}
             onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
@@ -127,7 +189,7 @@ export function AeInterfacePanel({ bridgeId, canCraft, onOpenCraft, onOpenTree, 
       </div>
 
       <div class="muted" style="font-size:12.5px;margin-bottom:10px">
-        提示：在任意样板上<strong>鼠标中键</strong>直接弹出下单框，<strong>右键</strong>查看递归材料树。
+        提示：样板上<strong>左键 / 中键</strong>直接弹出下单框，<strong>右键</strong>打开操作菜单（查看材料树 / 载入样板终端编辑 / 移出或洗白回 ME）。
       </div>
 
       {filtered.length === 0 ? (
@@ -137,7 +199,7 @@ export function AeInterfacePanel({ bridgeId, canCraft, onOpenCraft, onOpenTree, 
       ) : (
         <div style="display:flex;flex-direction:column;gap:12px">
           {filtered.map((g, gi) => (
-            <div key={`${g.dim}:${g.x}:${g.y}:${g.z}:${gi}`} class="ae-iface-group">
+            <div key={`${g.interfaceId || gi}`} class="ae-iface-group">
               <div class="row" style="justify-content:space-between;margin-bottom:8px">
                 <div class="row">
                   <strong>{g.name}</strong>
@@ -146,56 +208,67 @@ export function AeInterfacePanel({ bridgeId, canCraft, onOpenCraft, onOpenTree, 
                 <div class="row">
                   <span class="badge">优先级 {g.priority}</span>
                   <span class="badge b-info">{g.patterns.length} 样板</span>
+                  <span class={`badge ${g.freeSlots > 0 ? 'b-ok' : 'b-warn'}`}>空槽 {g.freeSlots}</span>
                 </div>
               </div>
 
-              <div class="ae-slot-grid">
-                {g.patterns.map((pat) => {
-                  const primary = pat.outputs[0];
-                  if (!primary) return null;
-                  return (
-                    <div
-                      key={`${pat.slot}:${primary.key}`}
-                      class="ae-slot"
-                      onMouseEnter={(e) => setHovered({ pattern: pat, group: g.name, x: e.clientX, y: e.clientY })}
-                      onMouseMove={(e) => setHovered({ pattern: pat, group: g.name, x: e.clientX, y: e.clientY })}
-                      onMouseLeave={() => setHovered(null)}
-                      onMouseDown={(e) => {
-                        if (e.button === 1) {
+              {g.patterns.length === 0 ? (
+                <div class="muted" style="font-size:12px;padding:6px 0">暂无样板（可在「样板终端」编码后一键直塞此接口）</div>
+              ) : (
+                <div class="ae-slot-grid">
+                  {g.patterns.map((pat) => {
+                    const primary = pat.outputs[0];
+                    if (!primary) return null;
+                    return (
+                      <div
+                        key={`${pat.slot}:${primary.key}`}
+                        class="ae-slot"
+                        onMouseEnter={(e) => setHovered({ pattern: pat, group: g.name, x: e.clientX, y: e.clientY })}
+                        onMouseMove={(e) => setHovered({ pattern: pat, group: g.name, x: e.clientX, y: e.clientY })}
+                        onMouseLeave={() => setHovered(null)}
+                        onMouseDown={(e) => {
+                          if (e.button === 1) {
+                            e.preventDefault();
+                            if (canCraft) onOpenCraft(toCraftTarget(primary));
+                          }
+                        }}
+                        onClick={() => { if (canCraft) onOpenCraft(toCraftTarget(primary)); }}
+                        onContextMenu={(e) => {
                           e.preventDefault();
-                          if (canCraft) onOpenCraft(toCraftTarget(primary));
-                        }
-                      }}
-                      onClick={() => { if (canCraft) onOpenCraft(toCraftTarget(primary)); }}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        onOpenTree(toCraftTarget(primary));
-                      }}
-                    >
-                      {primary.iconKey ? (
-                        <img
-                          class="ae-icon-img"
-                          src={`/api/assets/icons?key=${encodeURIComponent(primary.iconKey)}`}
-                          alt={primary.displayName}
-                          loading="lazy"
-                        />
-                      ) : (
-                        <div class="ae-icon-fallback" style="background:#1e293b">{primary.displayName.slice(0, 2)}</div>
-                      )}
-                      <span class="ae-badge-craft" title={pat.craftable ? '工作台合成样板' : '处理样板'}>
-                        {pat.craftable ? '合' : '处'}
-                      </span>
-                      <span class="ae-slot-count">{formatCompactCount(primary.count, primary.unit)}</span>
-                    </div>
-                  );
-                })}
-              </div>
+                          setHovered(null);
+                          setCtxMenu({
+                            group: g,
+                            pattern: pat,
+                            x: Math.min(e.clientX, window.innerWidth - 220),
+                            y: Math.min(e.clientY, window.innerHeight - 210)
+                          });
+                        }}
+                      >
+                        {primary.iconKey ? (
+                          <img
+                            class="ae-icon-img"
+                            src={`/api/assets/icons?key=${encodeURIComponent(primary.iconKey)}`}
+                            alt={primary.displayName}
+                            loading="lazy"
+                          />
+                        ) : (
+                          <div class="ae-icon-fallback" style="background:#1e293b">{primary.displayName.slice(0, 2)}</div>
+                        )}
+                        <span class="ae-badge-craft" title={pat.craftable ? '工作台合成样板' : '处理样板'}>
+                          {pat.craftable ? '合' : '处'}
+                        </span>
+                        <span class="ae-slot-count">{formatCompactCount(primary.count, primary.unit)}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           ))}
         </div>
       )}
 
-      {hovered && (
+      {hovered && !ctxMenu && (
         <div
           class="ae-tooltip"
           style={`left:${Math.min(hovered.x + 14, window.innerWidth - 300)}px;top:${Math.min(hovered.y + 14, window.innerHeight - 200)}px;max-width:300px`}
@@ -211,6 +284,58 @@ export function AeInterfacePanel({ bridgeId, canCraft, onOpenCraft, onOpenTree, 
             原料：{hovered.pattern.inputs.slice(0, 6).map((i) => `${i.displayName}×${i.count}`).join('，')}
             {hovered.pattern.inputs.length > 6 ? ` 等 ${hovered.pattern.inputs.length} 项` : ''}
           </div>
+        </div>
+      )}
+
+      {ctxMenu && (
+        <div class="ae-ctx-menu" style={`left:${ctxMenu.x}px;top:${ctxMenu.y}px`} onClick={(e) => e.stopPropagation()}>
+          <div class="muted" style="padding:4px 8px;border-bottom:1px solid var(--border);margin-bottom:4px">
+            {ctxMenu.pattern.outputs[0]?.displayName} (槽位 #{ctxMenu.pattern.slot})
+          </div>
+          {canCraft && ctxMenu.pattern.outputs[0] && (
+            <button
+              class="nav-item"
+              onClick={() => {
+                const t = toCraftTarget(ctxMenu.pattern.outputs[0]);
+                setCtxMenu(null);
+                onOpenCraft(t);
+              }}
+            >
+              下单合成
+            </button>
+          )}
+          {ctxMenu.pattern.outputs[0] && (
+            <button
+              class="nav-item"
+              onClick={() => {
+                const t = toCraftTarget(ctxMenu.pattern.outputs[0]);
+                setCtxMenu(null);
+                onOpenTree(t);
+              }}
+            >
+              查看递归材料树
+            </button>
+          )}
+          {canPatternEdit && (
+            <button class="nav-item" onClick={() => handleLoadToEditor(ctxMenu.pattern)}>
+              载入样板终端编辑
+            </button>
+          )}
+          <button
+            class="nav-item"
+            disabled={!canManage}
+            onClick={() => handleRemove(ctxMenu.group, ctxMenu.pattern, false)}
+          >
+            {canManage ? '移出样板回 ME 存储' : '移出样板（需 ME 接口终端）'}
+          </button>
+          <button
+            class="nav-item"
+            style={canManage ? 'color:var(--amber)' : ''}
+            disabled={!canManage}
+            onClick={() => handleRemove(ctxMenu.group, ctxMenu.pattern, true)}
+          >
+            {canManage ? '洗白为空白样板回 ME' : '洗白样板（需 ME 接口终端）'}
+          </button>
         </div>
       )}
     </div>

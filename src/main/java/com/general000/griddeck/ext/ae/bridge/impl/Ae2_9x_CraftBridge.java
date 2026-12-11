@@ -60,6 +60,7 @@ import appeng.api.util.DimensionalCoord;
 import appeng.api.util.IInterfaceViewable;
 import appeng.me.cache.CraftingGridCache;
 import appeng.me.cluster.implementations.CraftingCPUCluster;
+import appeng.parts.AEBasePart;
 import cpw.mods.fml.common.registry.GameRegistry;
 
 /**
@@ -421,6 +422,12 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
                 g.y = loc.y;
                 g.z = loc.z;
             }
+            if (host instanceof AEBasePart && ((AEBasePart) host).getSide() != null) {
+                g.side = ((AEBasePart) host).getSide().ordinal();
+            } else {
+                g.side = -1;
+            }
+            g.interfaceId = g.dim + ":" + g.x + ":" + g.y + ":" + g.z + ":" + g.side;
             g.rows = iv.rows();
             g.rowSize = iv.rowSize();
             try {
@@ -428,9 +435,14 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
             } catch (Throwable ignored) {}
 
             int size = inv.getSizeInventory();
+            int freeSlots = 0;
             for (int slot = 0; slot < size; slot++) {
                 ItemStack is = inv.getStackInSlot(slot);
-                if (is == null || !(is.getItem() instanceof ICraftingPatternItem)) continue;
+                if (is == null) {
+                    freeSlots++;
+                    continue;
+                }
+                if (!(is.getItem() instanceof ICraftingPatternItem)) continue;
                 ICraftingPatternDetails details = null;
                 try {
                     details = ((ICraftingPatternItem) is.getItem()).getPatternForItem(is, world);
@@ -459,7 +471,8 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
                     g.patterns.add(pi);
                 }
             }
-            if (!g.patterns.isEmpty()) {
+            g.freeSlots = freeSlots;
+            if (!g.patterns.isEmpty() || g.freeSlots > 0) {
                 groups.add(g);
             }
         }

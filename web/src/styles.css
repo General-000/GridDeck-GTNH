@@ -279,3 +279,50 @@ th { background: #0c1424; color: var(--cyan); }
   padding: 4px 2px;
   font-size: 13px;
 }
+
+/* AE-3 Web Crafting Terminal & Pattern Terminal */
+.ae-split-layout {
+  display: grid;
+  grid-template-columns: minmax(290px, 1fr) minmax(360px, 1.15fr);
+  gap: 14px;
+  align-items: start;
+}
+@media (max-width: 860px) {
+  .ae-split-layout { grid-template-columns: 1fr; }
+}
+.ae-craft-3x3 {
+  display: grid;
+  grid-template-columns: repeat(3, 64px);
+  gap: 6px;
+}
+.ae-slot.selected {
+  border-color: var(--cyan);
+  box-shadow: 0 0 0 2px rgba(34, 211, 238, 0.35);
+}
+.ae-recipe-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  background: #0d1526;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.ae-proc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 170px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px;
+  background: #0b1220;
+}
+.ae-proc-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}

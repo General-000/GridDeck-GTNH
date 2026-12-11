@@ -4,8 +4,10 @@ import org.apache.logging.log4j.Logger;
 
 import com.general000.griddeck.ext.ae.bridge.AeBridge;
 import com.general000.griddeck.ext.ae.bridge.AeCraftBridge;
+import com.general000.griddeck.ext.ae.bridge.AeWorkbenchBridge;
 import com.general000.griddeck.ext.ae.bridge.impl.Ae2_9x_Bridge;
 import com.general000.griddeck.ext.ae.bridge.impl.Ae2_9x_CraftBridge;
+import com.general000.griddeck.ext.ae.bridge.impl.Ae2_9x_WorkbenchBridge;
 
 import cpw.mods.fml.common.Loader;
 
@@ -85,6 +87,39 @@ public final class AeApiProbe {
         } catch (Throwable t) {
             log.warn("[ext.ae] AE2 crafting API probe failed ({}); falling back to FallbackAeCraftBridge.", t.getMessage());
             return new FallbackAeCraftBridge();
+        }
+    }
+
+    public static AeWorkbenchBridge createWorkbenchBridge(Logger log) {
+        if (!Loader.isModLoaded("appliedenergistics2")) {
+            return new FallbackAeWorkbenchBridge();
+        }
+        try {
+            Class<?> itemsCls = Class.forName("appeng.api.definitions.IItems");
+            itemsCls.getMethod("encodedPattern");
+            Class<?> matsCls = Class.forName("appeng.api.definitions.IMaterials");
+            matsCls.getMethod("blankPattern");
+
+            boolean hasUltimatePattern = false;
+            try {
+                itemsCls.getMethod("encodedUltimatePattern");
+                hasUltimatePattern = true;
+            } catch (Throwable ignored) {}
+
+            boolean hasInterfaces = false;
+            try {
+                Class<?> ivCls = Class.forName("appeng.api.util.IInterfaceViewable");
+                ivCls.getMethod("getPatterns");
+                hasInterfaces = true;
+            } catch (Throwable ignored) {}
+
+            log.info("[ext.ae] Probed AE2 workbench/pattern bridge (ultimatePattern={}, interfaces={}).",
+                Boolean.valueOf(hasUltimatePattern), Boolean.valueOf(hasInterfaces));
+            return new Ae2_9x_WorkbenchBridge(hasUltimatePattern, hasInterfaces, log);
+        } catch (Throwable t) {
+            log.warn("[ext.ae] AE2 workbench/pattern probe failed ({}); falling back to FallbackAeWorkbenchBridge.",
+                t.getMessage());
+            return new FallbackAeWorkbenchBridge();
         }
     }
 }

@@ -2,6 +2,24 @@
 
 All notable changes to **GridDeck（网格中枢）** are documented in this file.
 
+## [1.0.0-alpha.5] - 2026-12-12 (AE-3 Web 3×3 Crafting Terminal, Web Pattern Terminal & Physical Terminal Gating)
+
+### Added
+- **`ext.ae` AE-3 Interactive Web Terminals** with **zero lines modified in `core/`**:
+  - **Physical Terminal Gating (`AeTerminalAccess` & `AeSettingsStore`)**:
+    - Upgraded `Ae2_9x_Bridge` and `Ae2_9x_WorkbenchBridge` to probe online (`isActive && meetsChannelRequirements`) physical terminals via strong AE2 interfaces (`ICraftingTerminal`, `IPatternTerminal`, `IPatternTerminalEx`, `IInterfaceTerminal`, plus `ae2fc` Fluid Pattern Terminals).
+    - Persists `requirePhysicalTerminal` (default `true`) to `config/griddeck/ext/ae/settings.json`; OP can toggle override from Web UI (`ext.ae.settings.set`).
+  - **Web 3×3 Crafting Terminal (`AeCraftingTermPanel` + `AeWorkbenchTransaction`)**:
+    - Model A (read-only preview never locks items; atomic SIMULATE + MODULATE on craft, single-batch cap `1..64`).
+    - Explicit **MODULATE mid-flight failure rollback** returning already-deducted ingredients to ME, multi-slot duplicate-ingredient merging, full-storage SIMULATE guard, and Forge `hasContainerItem`/`getContainerItem` handling (empty buckets + GT tool durability).
+    - Built-in crafting recipe search (`CraftingManager`) with Web NEI `+` one-click 3×3 autofill prioritizing highest-stock ME OreDict matches.
+  - **Web Pattern Terminal (`AePatternTermPanel` + `Ae2_9x_WorkbenchBridge`)**:
+    - Supports both **Crafting Pattern (`encodedPattern`)** and **Multi-slot Item + Fluid Processing Pattern (`encodedUltimatePattern` via `IAEStack.toNBTGeneric()`)**, self-validated via `ICraftingPatternItem.getPatternForItem` before deducting 1 Blank Pattern from ME.
+    - Dual-source picker (**ME stock** + **server-safe global Item/Fluid catalog** with 10m TTL cache and OP `ext.ae.catalog.reload`).
+    - One-click direct insertion into ME Interface / Pattern Bus empty slots via stable `interfaceId` (`dim:x:y:z:side`, resolving multi-side `PartInterface` on the same cable), plus ME Interface pattern load-to-editor, remove-to-ME, and clear-to-blank-pattern actions.
+  - **Verification**:
+    - Added `AeWorkbenchUnitTest` covering mid-MODULATE rollback, multi-slot merge, full-ME rejection, container vs GT tool return semantics, physical terminal gating & OP override, and batch bounds.
+
 ## [1.0.0-alpha.4] - 2026-12-12 (AE-2 Crafting, CPU Control, ME Interfaces, Craft Tree & `ae.craft.v1`)
 
 ### Added
