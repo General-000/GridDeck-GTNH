@@ -1,11 +1,30 @@
+import { ComponentType } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { socket } from './core/GridDeckSocket';
-import { getPanel, PanelErrorBoundary, registerPanel } from './core/panelRegistry';
+import { getPanel, PanelErrorBoundary, PanelProps, registerPanel } from './core/panelRegistry';
 import { HelloMessage, isProtocolCompatible, ScaleReportMessage, TierPreset } from './core/protocol';
 import { LoginView } from './shell/LoginView';
 import { CustomTierDrawer } from './shell/CustomTierDrawer';
 import { PlatformStatusPanel } from './shell/PlatformStatusPanel';
 import { ExamplePanel } from './panels/example/ExamplePanel';
+
+function LazyPanel({ loader, props }: { loader: () => Promise<{ default: ComponentType<PanelProps> }>; props: PanelProps }) {
+  const [Comp, setComp] = useState<ComponentType<PanelProps> | null>(null);
+  useEffect(() => {
+    let alive = true;
+    loader().then((m) => { if (alive) setComp(() => m.default); });
+    return () => { alive = false; };
+  }, []);
+  if (!Comp) return <div class="card muted">正在按需加载扩展面板…</div>;
+  return <Comp {...props} />;
+}
+
+registerPanel({
+  key: 'ae.terminal',
+  title: 'AE 终端',
+  extId: 'ae',
+  render: (props) => <LazyPanel loader={() => import('./panels/ae/AeTerminalPanel')} props={props} />
+});
 
 registerPanel({
   key: 'example.demo',
@@ -198,7 +217,7 @@ export function App() {
             <PlatformStatusPanel />
           ) : activePanel && getPanel(activePanel) ? (
             <PanelErrorBoundary panelKey={activePanel}>
-              {getPanel(activePanel)!.render({ hello })}
+              {getPanel(activePanel)!.render({ hello, tierPreset, effectiveParams })}
             </PanelErrorBoundary>
           ) : (
             <div class="card">

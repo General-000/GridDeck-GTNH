@@ -151,6 +151,20 @@ public final class ExampleExtension implements GridDeckExtension {
             return contractResultToMap(r);
         });
 
+        // E8 verification caller: invokes ae.storage.query.v1 strictly through Core ContractBus (zero ext.ae import)
+        ctx.registerHandler("test_ae_query", (sessionId, username, op, payload) -> {
+            JsonObject obj = (payload != null && payload.isJsonObject()) ? payload.getAsJsonObject() : new JsonObject();
+            Map<String, Object> req = new LinkedHashMap<String, Object>();
+            if (obj.has("bridgeId") && !obj.get("bridgeId").isJsonNull()) {
+                req.put("bridgeId", obj.get("bridgeId").getAsString());
+            }
+            if (obj.has("key") && !obj.get("key").isJsonNull()) {
+                req.put("key", obj.get("key").getAsString());
+            }
+            ContractResult r = ctx.contracts().call("ae.storage.query.v1", req, 2000L).get(3, TimeUnit.SECONDS);
+            return contractResultToMap(r);
+        });
+
         // 5. Register inbound binary handler
         ctx.registerBinaryHandler((sessionId, subTopic, op, seq, flags, payload) -> {
             String text = new String(payload, StandardCharsets.UTF_8);

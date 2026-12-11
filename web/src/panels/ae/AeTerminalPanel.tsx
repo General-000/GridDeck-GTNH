@@ -1,0 +1,359 @@
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { socket } from '../../core/GridDeckSocket';
+import { PanelProps } from '../../core/panelRegistry';
+import { AeSlotGrid, AeStackEntry } from './AeSlotGrid';
+import { AeTerminalBar, AeTerminalInfo } from './AeTerminalBar';
+import { AeMetricsMiniChart, AeMetricsPoint } from './AeMetricsMiniChart';
+import { matchesSearch } from './pinyin';
+
+interface AeNetworkSummary {
+  bridgeId: string;
+  name: string;
+  dim: number;
+  x: number;
+  y: number;
+  z: number;
+  active: boolean;
+  powered: boolean;
+  avgPowerUsage: number;
+  storedPower: number;
+  maxStoredPower: number;
+  nodeCount: number;
+  entryCount: number;
+  scale: string;
+  recommendedTier: string;
+}
+
+interface AeStackTypeInfo {
+  id: string;
+  displayName: string;
+  unit: string;
+}
+
+const PIN_KEY = 'griddeck_ae_pins';
+
+export default function AeTerminalPanel({ tierPreset, effectiveParams }: PanelProps) {
+  const [available, setAvailable] = useState(true);
+  const [networks, setNetworks] = useState<AeNetworkSummary[]>([]);
+  const [bridgeId, setBridgeId] = useState('');
+  const [overview, setOverview] = useState<AeNetworkSummary | null>(null);
+  const [stackTypes, setStackTypes] = useState<AeStackTypeInfo[]>([]);
+  const [terminals, setTerminals] = useState<AeTerminalInfo[]>([]);
+  const [metrics, setMetrics] = useState<AeMetricsPoint[]>([]);
+  const [syncMode, setSyncMode] = useState<'delta' | 'paged'>('delta');
+
+  const [itemsMap, setItemsMap] = useState<Map<string, AeStackEntry>>(() => new Map());
+  const [pagedItems, setPagedItems] = useState<AeStackEntry[]>([]);
+  const [pagedTotal, setPagedTotal] = useState(0);
+  const [page, setPage] = useState(1);
+
+  const [query, setQuery] = useState('');
+  const [stackFilter, setStackFilter] = useState('all');
+  const [craftableOnly, setCraftableOnly] = useState(false);
+  const [sortBy, setSortBy] = useState<'count' | 'name' | 'flow'>('count');
+  const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc');
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
+  const [notice, setNotice] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  const [pinnedKeys, setPinnedKeys] = useState<Set<string>>(() => {
+    try {
+      const raw = localStorage.getItem(PIN_KEY);
+      return new Set<string>(raw ? JSON.parse(raw) : []);
+    } catch {
+      return new Set<string>();
+    }
+  });
+
+  const aeParams = (effectiveParams?.ae || {}) as Record<string, unknown>;
+  const pageSize = Number(aeParams.pageSize || 300);
+  const iconPreload = String(aeParams.iconPreload || 'prefetch1');
+  const wantPaged = tierPreset === 'L1' || overview?.scale === 'mega';
+
+  const pageFetchRef = useRef<number | null>(null);
+
+  async function loadNetworks() {
+    const res = await socket.request('ext.ae.networks.list');
+    const p = (res.payload || {}) as { available?: boolean; networks?: AeNetworkSummary[] };
+    setAvailable(p.available !== false);
+    const list = p.networks || [];
+    setNetworks(list);
+    if (list.length > 0) {
+      setBridgeId((cur) => (cur && list.some((n) => n.bridgeId === cur) ? cur : list[0].bridgeId));
+    }
+  }
+
+  async function loadSnapshot(id: string) {
+    setLoading(true);
+    try {
+      const res = await socket.request('ext.ae.storage.snapshot', { payload: { bridgeId: id } });
+      const p = (res.payload || {}) as Record<string, unknown>;
+      setOverview((p.overview as AeNetworkSummary) || null);
+      setStackTypes((p.stackTypes as AeStackTypeInfo[]) || []);
+      setTerminals((p.terminals as AeTerminalInfo[]) || []);
+      if (p.syncMode === 'paged') {
+        setSyncMode('paged');
+        setPagedItems((p.items as AeStackEntry[]) || []);
+        setPagedTotal(Number(p.total || 0));
+      } else {
+        setSyncMode('delta');
+        const next = new Map<string, AeStackEntry>();
+        for (const it of (p.items as AeStackEntry[]) || []) {
+          next.set(it.key, it);
+        }
+        setItemsMap(next);
+      }
+      const mh = await socket.request('ext.ae.metrics.history', { payload: { bridgeId: id } });
+      setMetrics(((mh.payload as Record<string, unknown>)?.points as AeMetricsPoint[]) || []);
+    } catch (e) {
+      setNotice((e as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function loadPage(id: string, targetPage = page) {
+    setLoading(true);
+    try {
+      const res = await socket.request('ext.ae.storage.page', {
+        payload: { bridgeId: id, query, stackType: stackFilter, craftableOnly, sortBy, sortDir, page: targetPage, pageSize }
+      });
+      const p = (res.payload || {}) as Record<string, unknown>;
+      setSyncMode('paged');
+      setOverview((p.overview as AeNetworkSummary) || null);
+      setStackTypes((p.stackTypes as AeStackTypeInfo[]) || []);
+      setTerminals((p.terminals as AeTerminalInfo[]) || []);
+      setPagedItems((p.items as AeStackEntry[]) || []);
+      setPagedTotal(Number(p.total || 0));
+    } catch (e) {
+      setNotice((e as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    loadNetworks().catch((e) => setNotice((e as Error).message));
+  }, []);
+
+  // Subscribe & auto-unsubscribe on bridge change or unmount (zero-subscriber hibernation!)
+  useEffect(() => {
+    if (!bridgeId) return;
+    const storageTopic = `ext.ae:network:${bridgeId}:storage`;
+    const overviewTopic = `ext.ae:network:${bridgeId}:overview`;
+
+    if (wantPaged) {
+      loadPage(bridgeId, 1);
+    } else {
+      loadSnapshot(bridgeId);
+    }
+
+    socket.request('subscribe', { topic: storageTopic }).catch(() => {});
+    socket.request('subscribe', { topic: overviewTopic }).catch(() => {});
+
+    const off = socket.onText((msg) => {
+      if (msg.type === 'ext.ae.storage.delta' && msg.topic === storageTopic) {
+        const p = (msg.payload || {}) as Record<string, unknown>;
+        if (p.mode === 'paged') {
+          if (pageFetchRef.current) window.clearTimeout(pageFetchRef.current);
+          pageFetchRef.current = window.setTimeout(() => loadPage(bridgeId), 250);
+        } else if (p.mode === 'delta') {
+          const upserts = (p.upserts as AeStackEntry[]) || [];
+          const removals = (p.removals as string[]) || [];
+          setItemsMap((prev) => {
+            const next = new Map(prev);
+            for (const rem of removals) next.delete(rem);
+            for (const u of upserts) next.set(u.key, u);
+            return next;
+          });
+        }
+      } else if (msg.type === 'ext.ae.overview.update' && msg.topic === overviewTopic) {
+        const p = (msg.payload || {}) as Record<string, unknown>;
+        if (p.overview) setOverview(p.overview as AeNetworkSummary);
+        if (p.terminals) setTerminals(p.terminals as AeTerminalInfo[]);
+      }
+    });
+
+    return () => {
+      off();
+      if (pageFetchRef.current) window.clearTimeout(pageFetchRef.current);
+      socket.request('unsubscribe', { topic: storageTopic }).catch(() => {});
+      socket.request('unsubscribe', { topic: overviewTopic }).catch(() => {});
+    };
+  }, [bridgeId, wantPaged]);
+
+  // Refetch server page when filters change in paged mode
+  useEffect(() => {
+    if (!bridgeId || syncMode !== 'paged') return;
+    const t = window.setTimeout(() => loadPage(bridgeId, page), 220);
+    return () => window.clearTimeout(t);
+  }, [query, stackFilter, craftableOnly, sortBy, sortDir, page, pageSize]);
+
+  function togglePin(key: string) {
+    setPinnedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key); else next.add(key);
+      try { localStorage.setItem(PIN_KEY, JSON.stringify(Array.from(next))); } catch {}
+      return next;
+    });
+  }
+
+  async function renameCurrent() {
+    if (!bridgeId || !overview) return;
+    const next = window.prompt('输入新的 AE 网络名称：', overview.name);
+    if (!next || !next.trim()) return;
+    await socket.request('ext.ae.networks.rename', { payload: { bridgeId, name: next.trim() } });
+    await loadNetworks();
+    setOverview((o) => (o ? { ...o, name: next.trim() } : o));
+  }
+
+  const displayedItems = useMemo(() => {
+    if (syncMode === 'paged') {
+      return pagedItems;
+    }
+    const list: AeStackEntry[] = [];
+    itemsMap.forEach((it) => {
+      if (stackFilter !== 'all' && it.stackType !== stackFilter) return;
+      if (craftableOnly && !it.craftable) return;
+      if (!matchesSearch(query, it.displayName, it.modId, it.regName, it.key)) return;
+      list.push(it);
+    });
+    const dir = sortDir === 'asc' ? 1 : -1;
+    list.sort((a, b) => {
+      const pa = pinnedKeys.has(a.key) ? 1 : 0;
+      const pb = pinnedKeys.has(b.key) ? 1 : 0;
+      if (pa !== pb) return pb - pa;
+      let c = 0;
+      if (sortBy === 'name') c = a.displayName.localeCompare(b.displayName, 'zh-CN');
+      else if (sortBy === 'flow') c = Math.abs(a.flowPerSec) - Math.abs(b.flowPerSec);
+      else c = a.count - b.count;
+      return c !== 0 ? c * dir : a.displayName.localeCompare(b.displayName, 'zh-CN');
+    });
+    return list.slice(0, pageSize);
+  }, [syncMode, pagedItems, itemsMap, stackFilter, craftableOnly, query, sortBy, sortDir, pinnedKeys, pageSize]);
+
+  if (!available) {
+    return (
+      <div class="card">
+        <h3>AE 终端（ext.ae）未就绪</h3>
+        <p class="muted">服务端未检测到 Applied Energistics 2 或 API 探针已降级。</p>
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <div class="card">
+        <div class="row" style="justify-content:space-between;margin-bottom:10px">
+          <div class="row">
+            <h3 style="margin:0">AE 终端（只读 · AE-1）</h3>
+            <select value={bridgeId} onChange={(e) => setBridgeId((e.target as HTMLSelectElement).value)}>
+              {networks.length === 0 && <option value="">未发现 AE 网络中枢</option>}
+              {networks.map((n) => (
+                <option key={n.bridgeId} value={n.bridgeId}>
+                  {n.name} ({n.active ? '在线' : '离线'})
+                </option>
+              ))}
+            </select>
+            <button class="btn" onClick={loadNetworks}>刷新网络</button>
+            {bridgeId && <button class="btn" onClick={renameCurrent}>重命名</button>}
+          </div>
+
+          <div class="row">
+            <span class={`badge ${syncMode === 'paged' ? 'b-warn' : 'b-ok'}`}>
+              {syncMode === 'paged' ? 'L1/MEGA 服务端分页' : '增量 Delta 实时'}
+            </span>
+            {overview && (
+              <>
+                <span class="badge b-info">{overview.avgPowerUsage} AE/t</span>
+                <span class="badge">节点 {overview.nodeCount}</span>
+                <span class="badge">种类 {overview.entryCount}</span>
+              </>
+            )}
+          </div>
+        </div>
+
+        <div class="row" style="justify-content:space-between">
+          <AeTerminalBar terminals={terminals} />
+          <AeMetricsMiniChart points={metrics} />
+        </div>
+      </div>
+
+      {notice && (
+        <div class="card" style="border-color:var(--cyan);display:flex;justify-content:space-between;align-items:center">
+          <span>{notice}</span>
+          <button class="btn" onClick={() => setNotice('')}>关闭</button>
+        </div>
+      )}
+
+      {networks.length === 0 ? (
+        <div class="card">
+          <p>游戏内尚未放置 <strong>AE 网络中枢（GridDeck）</strong> 方块。</p>
+          <p class="muted">请在游戏内紧贴任意 ME 线缆或 ME 控制器放置 <code>griddeck:ae_bridge</code>，然后点上方「刷新网络」。</p>
+        </div>
+      ) : (
+        <>
+          <div class="card">
+            <div class="row" style="justify-content:space-between;margin-bottom:10px">
+              <div class="row">
+                <input
+                  type="text"
+                  style="width:240px"
+                  placeholder="搜索物品/流体/拼音首字母 (如 zsk)…"
+                  value={query}
+                  onInput={(e) => { setQuery((e.target as HTMLInputElement).value); setPage(1); }}
+                />
+                <button class={`btn ${stackFilter === 'all' ? 'active' : ''}`} onClick={() => { setStackFilter('all'); setPage(1); }}>全部</button>
+                {stackTypes.map((st) => (
+                  <button
+                    key={st.id}
+                    class={`btn ${stackFilter === st.id ? 'active' : ''}`}
+                    onClick={() => { setStackFilter(st.id); setPage(1); }}
+                  >
+                    {st.displayName}
+                  </button>
+                ))}
+                <button class={`btn ${craftableOnly ? 'active' : ''}`} onClick={() => { setCraftableOnly(!craftableOnly); setPage(1); }}>
+                  仅可合成 +
+                </button>
+              </div>
+
+              <div class="row">
+                <select value={sortBy} onChange={(e) => setSortBy((e.target as HTMLSelectElement).value as 'count' | 'name' | 'flow')}>
+                  <option value="count">按数量</option>
+                  <option value="name">按名称</option>
+                  <option value="flow">按速率</option>
+                </select>
+                <button class="btn" onClick={() => setSortDir(sortDir === 'desc' ? 'asc' : 'desc')}>
+                  {sortDir === 'desc' ? '降序 ↓' : '升序 ↑'}
+                </button>
+                <button class="btn" onClick={() => setViewMode(viewMode === 'grid' ? 'list' : 'grid')}>
+                  {viewMode === 'grid' ? '切换列表' : '切换方格'}
+                </button>
+              </div>
+            </div>
+
+            {loading && <div class="muted" style="margin-bottom:8px">同步 ME 存储中…</div>}
+
+            <AeSlotGrid
+              items={displayedItems}
+              viewMode={viewMode}
+              pinnedKeys={pinnedKeys}
+              iconPreload={iconPreload}
+              onTogglePin={togglePin}
+              onNotify={(m) => setNotice(m)}
+            />
+
+            {syncMode === 'paged' && pagedTotal > pageSize && (
+              <div class="row" style="justify-content:center;margin-top:12px">
+                <button class="btn" disabled={page <= 1} onClick={() => setPage(page - 1)}>上一页</button>
+                <span class="muted">第 {page} / {Math.ceil(pagedTotal / pageSize)} 页（共 {pagedTotal} 项）</span>
+                <button class="btn" disabled={page * pageSize >= pagedTotal} onClick={() => setPage(page + 1)}>下一页</button>
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

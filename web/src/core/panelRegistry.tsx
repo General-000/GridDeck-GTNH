@@ -1,8 +1,10 @@
 import { Component, ComponentChildren, VNode } from 'preact';
-import { HelloMessage } from './protocol';
+import { HelloMessage, TierPreset } from './protocol';
 
 export interface PanelProps {
   hello: HelloMessage;
+  tierPreset: TierPreset;
+  effectiveParams: Record<string, Record<string, unknown>>;
 }
 
 export interface PanelDefinition {

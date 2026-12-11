@@ -1,5 +1,7 @@
 dependencies {
-    // P0 Core Platform has zero third-party gameplay mod dependencies.
-    // Future extensions (P1+ ext.ae / ext.rts) must use compileOnly { transitive = false }.
+    // ext.ae compile-only dependency (strictly caged inside ext/ae/bridge/ by verifyCoreBoundary)
+    compileOnly("com.github.GTNewHorizons:Applied-Energistics-2-Unofficial:rv3-beta-1095-GTNH:dev") {
+        transitive = false
+    }
     testImplementation("junit:junit:4.13.2")
 }

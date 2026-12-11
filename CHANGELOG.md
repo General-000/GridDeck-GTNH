@@ -2,6 +2,19 @@
 
 All notable changes to **GridDeck（网格中枢）** are documented in this file.
 
+## [1.0.0-alpha.2] - 2026-12-11 (AE-1 Read-Only Terminal Extension)
+
+### Added
+- **`ext.ae` — GridDeck AE Terminal (Read-Only)** with **zero modifications to `core/`**:
+  - Strictly isolated AE2 bridge cage (`ext/ae/bridge/` enforced by Gradle `verifyCoreBoundary`) using non-deprecated GTNH 2.9.x & 2.10 forward-compatible APIs (`AEStackTypeRegistry.getSortedTypes()`, `IStorageMonitorable.getMEMonitor(type)`, `IMEMonitor.getStorageList()`, `IEnergyGrid`).
+  - `BlockAeBridge` + `TileAeBridge` registered via Core `RegistrationContext` (safely retained in world saves when `ext.ae` is disabled or tripped).
+  - `AeApiProbe` + `FallbackAeBridge` soft-dependency guard when AE2 is absent or incompatible.
+  - Pure-Java services: `AeScaleProfiler` (`MEGA -> LARGE -> MEDIUM -> SMALL`), `AeDeltaEngine`, `AeQueryService` (L1/MEGA server pagination), `AeFlowRateTracker` (20s sliding window), `AeMetricsHistory` (30m rolling power/entry chart), and `AeNetworkManager` (zero-subscriber hibernation).
+  - 4 orthogonal tier parameters (`deltaMs`, `pageSize`, `flowRate`, `iconPreload`) + conflict-free single `syncMode` (`paged` for `L1`/`MEGA`, `delta` otherwise).
+  - Public read-only cross-extension contract `ae.storage.query.v1` (`MAIN_THREAD`).
+  - Lazy-loaded frontend chunk `AeTerminalPanel` (6.4 KB gzipped): 64×64 compact AE2 slot grid + list view, real 32×32 PNG icons, Chinese pinyin initials search, attached terminals bar, 30m SVG sparkline, pin `★`, and right-click context menu.
+- Unit tests (`AeServicesTest`) verifying scale order, delta diff, server pagination, flow rates, and `ae.storage.query.v1` E8 assertions.
+
 ## [1.0.0-alpha.1] - 2026-12-11 (P0 Core Platform)
 
 ### Added

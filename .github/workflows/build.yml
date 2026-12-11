@@ -55,8 +55,9 @@ jobs:
           ./gradlew verifyCoreBoundary jar reobfJar -PenableFaultTest -x spotlessCheck --stacktrace
           mkdir -p dist-out/faulttest
           JAR=$(ls build/libs/griddeck-*.jar | grep -vE 'dev|sources|javadoc|api' | head -n 1)
-          cp "$JAR" "dist-out/faulttest/griddeck-1.0.0-alpha.1-faulttest.jar"
-          jar tf "dist-out/faulttest/griddeck-1.0.0-alpha.1-faulttest.jar" | grep 'ext/faulttest/FaultTestExtension.class'
+          FT_JAR="dist-out/faulttest/$(basename "$JAR" .jar)-faulttest.jar"
+          cp "$JAR" "$FT_JAR"
+          jar tf "$FT_JAR" | grep 'ext/faulttest/FaultTestExtension.class'
 
       - name: Upload build-libs
         uses: actions/upload-artifact@v4
