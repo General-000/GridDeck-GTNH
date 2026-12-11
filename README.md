@@ -42,6 +42,7 @@
 | **P0 平台主体** | ✅ 已完成 (`v1.0.0-alpha.1`) | GridDeck Core 微内核、稳定保障、分级框架、前端壳、示例扩展与 CI 门禁 |
 | **AE-1** | ✅ 已完成 (`v1.0.0-alpha.3`) | `ext.ae` 只读终端：AE 网络中枢方块、现代 `IAEStack` 统一物品/流体/源质、紧凑方格、独立服中文名同步与中英拼音搜索、已装终端检测、规模自动分级、零订阅休眠、对外只读契约 `ae.storage.query.v1` |
 | **AE-2** | ✅ 已完成 (`v1.0.0-alpha.4`) | `ext.ae` 合成与接口：中键下单（`ICraftingCallback` + `IGNORE_MISSING`/`liteMode`）、ME 接口样板总览、递归材料树、CPU 监控与暂停/取消、下单历史持久化、公开 `ae.craft.v1`（Core 零改动） |
+| **AE-3** | 🔜 下一站（任务书已就绪） | `ext.ae` 网页合成与样板终端：实体终端严格联动解锁（含 OP 覆盖）、网页 3×3 工作台合成（含配方库一键填入、GT 工具耐久与容器返还）、网页写工作台/多槽流体样板并一键直塞 ME 接口、接口样板载入重编与移出 |
 | **RTS-1** | ⏳ 规划中 | `ext.rts` 只读 3D 沙盘：可升级范围节点（T1 16 / T2 32 / T3 64）、按需区块票据、表面体素二进制流、GT5U `MetaTileID` 识别、Three.js 渲染、公开 `rts.anchor.v1` |
 | **RTS-2** | ⏳ 规划中 | `ext.rts` 工厂调度：框选 GT 机器批量查状态与软锤启停、通过 `ae.craft.v1` 一键补货 |
 | **VEH-1 / 2** | ⏳ 规划中 | `ext.vehicle` 独立载具扩展：飞行/悬停无人机（移动小半径锚点、框选编队/跟随视角）→ 陆地载具 |
@@ -96,5 +97,6 @@ cd web && npm install && npm run build && cd ..
 - [P0 平台实施任务书](docs/GridDeck-Core-P0-任务书.md)
 - [AE-1 只读终端实施任务书](docs/GridDeck-Ext-AE-1-任务书.md)
 - [AE-2 合成与接口实施任务书](docs/GridDeck-Ext-AE-2-任务书.md)
+- [AE-3 网页合成与样板终端实施任务书](docs/GridDeck-Ext-AE-3-任务书.md)
 - [GTNH 多版本实况与可行性调研报告](docs/GTNH多版本实况与GridDeck可行性调研报告.md)
 - [版本更新日志](CHANGELOG.md)
