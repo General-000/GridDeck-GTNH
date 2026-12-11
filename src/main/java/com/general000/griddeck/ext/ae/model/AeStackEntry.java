@@ -11,6 +11,7 @@ public final class AeStackEntry {
     public String stackType;
     public String unit;
     public String displayName;
+    public String enName;
     public String modId;
     public String regName;
     public int meta;
@@ -30,6 +31,7 @@ public final class AeStackEntry {
         c.stackType = this.stackType;
         c.unit = this.unit;
         c.displayName = this.displayName;
+        c.enName = this.enName;
         c.modId = this.modId;
         c.regName = this.regName;
         c.meta = this.meta;

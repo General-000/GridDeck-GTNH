@@ -6,6 +6,7 @@ export interface AeStackEntry {
   stackType: string;
   unit: string;
   displayName: string;
+  enName?: string;
   modId: string;
   regName: string;
   meta: number;
@@ -145,6 +146,9 @@ export function AeSlotGrid({ items, viewMode, pinnedKeys, iconPreload, onToggleP
           style={`left:${Math.min(hovered.x + 14, window.innerWidth - 290)}px;top:${Math.min(hovered.y + 14, window.innerHeight - 135)}px`}
         >
           <div style="font-weight:700;color:#fff">{hovered.item.displayName}</div>
+          {hovered.item.enName && hovered.item.enName !== hovered.item.displayName && (
+            <div class="muted" style="font-size:11.5px">{hovered.item.enName}</div>
+          )}
           <div style="color:var(--cyan);font-size:12.5px">
             数量：{formatExactCount(hovered.item.count, hovered.item.unit)}
             {hovered.item.craftable ? ' · 可合成 (+)' : ''}

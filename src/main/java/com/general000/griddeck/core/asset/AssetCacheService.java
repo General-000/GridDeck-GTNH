@@ -3,9 +3,12 @@ package com.general000.griddeck.core.asset;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -14,6 +17,9 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import org.apache.logging.log4j.Logger;
 
 import com.general000.griddeck.core.spi.AssetRegistry;
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.reflect.TypeToken;
 
 /**
  * Server-side 32x32 PNG icon cache persisted under {@code config/griddeck-icons/} with ETag support.
@@ -47,12 +53,20 @@ public final class AssetCacheService implements AssetRegistry {
         }
     }
 
+    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+
     private final Logger log;
     private final Map<String, CachedIcon> memoryCache = new ConcurrentHashMap<String, CachedIcon>();
     private final Map<String, IconDescriptor> descriptors = new ConcurrentHashMap<String, IconDescriptor>();
     private final Map<String, Long> requestedAt = new ConcurrentHashMap<String, Long>();
     private final ConcurrentLinkedQueue<IconDescriptor> pendingQueue = new ConcurrentLinkedQueue<IconDescriptor>();
+
+    private final Map<String, String> localizedNames = new ConcurrentHashMap<String, String>();
+    private final Map<String, Long> nameRequestedAt = new ConcurrentHashMap<String, Long>();
+    private final ConcurrentLinkedQueue<IconDescriptor> pendingNameQueue = new ConcurrentLinkedQueue<IconDescriptor>();
+
     private File cacheDir;
+    private File namesFile;
 
     public AssetCacheService(Logger log) {
         this.log = log;
@@ -62,6 +76,90 @@ public final class AssetCacheService implements AssetRegistry {
         this.cacheDir = new File(configDir, "griddeck-icons");
         if (!this.cacheDir.exists()) {
             this.cacheDir.mkdirs();
+        }
+        this.namesFile = new File(configDir, "griddeck-names.json");
+        loadNames();
+    }
+
+    @Override
+    public String getLocalizedName(String key) {
+        return key == null ? null : localizedNames.get(key);
+    }
+
+    @Override
+    public void requestLocalizedName(String key, String kind, String regName, int meta) {
+        if (key == null || key.isEmpty() || regName == null || regName.isEmpty()) {
+            return;
+        }
+        if (localizedNames.containsKey(key)) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        Long prev = nameRequestedAt.get(key);
+        if (prev == null || (now - prev.longValue()) > RETRY_COOLDOWN_MS) {
+            nameRequestedAt.put(key, Long.valueOf(now));
+            pendingNameQueue.add(new IconDescriptor(key, kind, regName, meta));
+        }
+    }
+
+    public List<IconDescriptor> pollPendingNames(int maxBatch) {
+        List<IconDescriptor> out = new ArrayList<IconDescriptor>(maxBatch);
+        while (out.size() < maxBatch) {
+            IconDescriptor d = pendingNameQueue.poll();
+            if (d == null) break;
+            if (!localizedNames.containsKey(d.key)) {
+                out.add(d);
+            }
+        }
+        return out;
+    }
+
+    public synchronized void storeLocalizedNames(Map<String, String> incoming) {
+        if (incoming == null || incoming.isEmpty()) {
+            return;
+        }
+        boolean changed = false;
+        for (Map.Entry<String, String> e : incoming.entrySet()) {
+            String k = e.getKey();
+            String v = e.getValue();
+            if (k != null && !k.isEmpty() && v != null && !v.trim().isEmpty()) {
+                String clean = v.trim();
+                String prev = localizedNames.put(k, clean);
+                if (!clean.equals(prev)) {
+                    changed = true;
+                }
+            }
+        }
+        if (changed) {
+            saveNames();
+        }
+    }
+
+    private void loadNames() {
+        localizedNames.clear();
+        if (namesFile == null || !namesFile.isFile()) {
+            return;
+        }
+        try (InputStreamReader r = new InputStreamReader(new FileInputStream(namesFile), StandardCharsets.UTF_8)) {
+            Map<String, String> loaded = GSON.fromJson(r, new TypeToken<Map<String, String>>() {}.getType());
+            if (loaded != null) {
+                localizedNames.putAll(loaded);
+            }
+        } catch (Exception e) {
+            log.debug("Failed to load griddeck-names.json", e);
+        }
+    }
+
+    private synchronized void saveNames() {
+        if (namesFile == null) return;
+        try {
+            File parent = namesFile.getParentFile();
+            if (parent != null && !parent.exists()) parent.mkdirs();
+            try (OutputStreamWriter w = new OutputStreamWriter(new FileOutputStream(namesFile), StandardCharsets.UTF_8)) {
+                GSON.toJson(new HashMap<String, String>(localizedNames), w);
+            }
+        } catch (Exception e) {
+            log.debug("Failed to save griddeck-names.json", e);
         }
     }
 

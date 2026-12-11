@@ -10,6 +10,7 @@ public class ClientProxy extends CommonProxy {
     @Override
     public void onPreInit() {
         IconSyncNetwork.setClientRequestHandler(items -> ClientIconRenderer.enqueue(items));
+        IconSyncNetwork.setClientNameHandler(items -> ClientIconRenderer.resolveAndUploadNames(items));
     }
 
     @Override

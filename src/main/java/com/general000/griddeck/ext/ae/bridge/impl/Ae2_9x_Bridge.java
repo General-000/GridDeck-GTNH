@@ -228,11 +228,15 @@ public final class Ae2_9x_Bridge implements AeBridge {
 
         e.regName = regName;
         e.meta = meta;
+        e.enName = displayName;
         e.displayName = displayName;
         try {
             e.modId = stack.getModId() != null ? stack.getModId() : "";
         } catch (Throwable ignored) {
             e.modId = "";
+        }
+        if ((e.modId == null || e.modId.isEmpty()) && regName != null && regName.indexOf(':') > 0) {
+            e.modId = regName.substring(0, regName.indexOf(':'));
         }
 
         String nbtSuffix = "";
@@ -248,6 +252,12 @@ public final class Ae2_9x_Bridge implements AeBridge {
         }
         if (assetRegistry != null && regName != null && !regName.isEmpty()) {
             assetRegistry.registerIconDescriptor(e.iconKey, iconKind, regName, meta);
+            String localized = assetRegistry.getLocalizedName(e.iconKey);
+            if (localized != null && !localized.isEmpty()) {
+                e.displayName = localized;
+            } else {
+                assetRegistry.requestLocalizedName(e.iconKey, iconKind, regName, meta);
+            }
         }
         return e;
     }

@@ -11,7 +11,7 @@
 
 | 分支 / 标签 | 说明 |
 |---|---|
-| `main`（当前 `1.0.0-alpha.2`） | 新一代 **GridDeck Core 微内核平台 + `ext.ae`（AE-1 只读终端）** |
+| `main`（当前 `1.0.0-alpha.3`） | 新一代 **GridDeck Core 微内核平台 + `ext.ae`（AE-1 只读终端 + 独立服中文名同步）** |
 | `legacy/v0.3` / 标签 `v0.3.0` | 早期单体型 WebAE 原型归档（完整保留，可随时切回或下载 Release JAR） |
 
 ---

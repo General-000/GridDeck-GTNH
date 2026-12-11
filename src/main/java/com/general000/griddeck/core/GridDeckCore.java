@@ -159,6 +159,10 @@ public final class GridDeckCore {
         if (!batch.isEmpty()) {
             IconSyncNetwork.CHANNEL.sendTo(new IconSyncNetwork.PacketRequestIcons(batch), players.get(0));
         }
+        List<AssetCacheService.IconDescriptor> nameBatch = assetCache.pollPendingNames(64);
+        if (!nameBatch.isEmpty()) {
+            IconSyncNetwork.CHANNEL.sendTo(new IconSyncNetwork.PacketRequestNames(nameBatch), players.get(0));
+        }
     }
 
     public String getModVersion() {

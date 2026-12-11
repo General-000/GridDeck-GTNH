@@ -3,10 +3,13 @@ package com.general000.griddeck.client.icon;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.regex.Pattern;
 
 import javax.imageio.ImageIO;
 
@@ -47,11 +50,60 @@ public final class ClientIconRenderer {
 
     private static final int ICON_SIZE = 32;
     private static final int MAX_PER_FRAME = 2;
+    private static final Pattern MC_COLOR = Pattern.compile("\u00A7[0-9A-FK-ORa-fk-or]");
 
     public static final ClientIconRenderer INSTANCE = new ClientIconRenderer();
 
     private static final ConcurrentLinkedQueue<AssetCacheService.IconDescriptor> QUEUE = new ConcurrentLinkedQueue<AssetCacheService.IconDescriptor>();
+    private static final ConcurrentLinkedQueue<AssetCacheService.IconDescriptor> NAME_QUEUE = new ConcurrentLinkedQueue<AssetCacheService.IconDescriptor>();
     private static final Set<String> SEEN = ConcurrentHashMap.newKeySet();
+
+    public static void resolveAndUploadNames(List<AssetCacheService.IconDescriptor> items) {
+        if (items == null || items.isEmpty()) {
+            return;
+        }
+        for (AssetCacheService.IconDescriptor desc : items) {
+            if (desc != null && desc.key != null) {
+                NAME_QUEUE.add(desc);
+            }
+        }
+    }
+
+    private void drainPendingNames() {
+        if (NAME_QUEUE.isEmpty()) {
+            return;
+        }
+        Map<String, String> resolved = new LinkedHashMap<String, String>();
+        int count = 0;
+        while (count < 64) {
+            AssetCacheService.IconDescriptor desc = NAME_QUEUE.poll();
+            if (desc == null) break;
+            count++;
+            try {
+                String name = null;
+                if ("fluid".equals(desc.kind)) {
+                    Fluid f = FluidRegistry.getFluid(desc.regName);
+                    if (f != null) {
+                        name = f.getLocalizedName(new net.minecraftforge.fluids.FluidStack(f, 1000));
+                    }
+                } else {
+                    ItemStack stack = resolveItemStack(desc.regName, desc.meta);
+                    if (stack != null) {
+                        name = stack.getDisplayName();
+                    }
+                }
+                if (name != null) {
+                    String clean = MC_COLOR.matcher(name).replaceAll("").trim();
+                    if (!clean.isEmpty()) {
+                        resolved.put(desc.key, clean);
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        if (!resolved.isEmpty()) {
+            IconSyncNetwork.CHANNEL.sendToServer(new IconSyncNetwork.PacketUploadNames(resolved));
+        }
+    }
 
     private Framebuffer fbo;
     private ByteBuffer pixelBuf;
@@ -72,11 +124,15 @@ public final class ClientIconRenderer {
 
     @SubscribeEvent
     public void onRenderTick(TickEvent.RenderTickEvent event) {
-        if (event.phase != TickEvent.Phase.END || QUEUE.isEmpty()) {
+        if (event.phase != TickEvent.Phase.END) {
             return;
         }
         Minecraft mc = Minecraft.getMinecraft();
-        if (mc == null || mc.theWorld == null || mc.thePlayer == null || !OpenGlHelper.isFramebufferEnabled()) {
+        if (mc == null || mc.theWorld == null || mc.thePlayer == null) {
+            return;
+        }
+        drainPendingNames();
+        if (QUEUE.isEmpty() || !OpenGlHelper.isFramebufferEnabled()) {
             return;
         }
         int processed = 0;

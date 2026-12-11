@@ -2,6 +2,14 @@
 
 All notable changes to **GridDeck（网格中枢）** are documented in this file.
 
+## [1.0.0-alpha.3] - 2026-12-11 (Dedicated Server Chinese Localization & Pinyin Search Fix)
+
+### Fixed & Added
+- **Client → Server Localized Display Name Sync (`config/griddeck-names.json`)**:
+  - Solved Minecraft 1.7.10 Dedicated Server `en_US`-only localization limitation where all item/fluid names were English and broke Chinese / Pinyin search on dedicated servers.
+  - Added additive `default` methods `getLocalizedName` / `requestLocalizedName` on `AssetRegistry` + lightweight non-GL client sync packets (`PacketRequestNames` / `PacketUploadNames`, up to 64 names/batch) resolved on the client thread.
+  - `AeStackEntry` now carries both localized `displayName` (Chinese) and `enName` (English) plus fallback `modId` derived from `regName`; frontend search simultaneously matches Chinese, Pinyin initials, English, Mod ID, and registry ID, with IME `onCompositionEnd` support.
+
 ## [1.0.0-alpha.2] - 2026-12-11 (AE-1 Read-Only Terminal Extension)
 
 ### Added

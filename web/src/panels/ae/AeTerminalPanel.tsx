@@ -215,7 +215,7 @@ export default function AeTerminalPanel({ tierPreset, effectiveParams }: PanelPr
     itemsMap.forEach((it) => {
       if (stackFilter !== 'all' && it.stackType !== stackFilter) return;
       if (craftableOnly && !it.craftable) return;
-      if (!matchesSearch(query, it.displayName, it.modId, it.regName, it.key)) return;
+      if (!matchesSearch(query, it.displayName, it.enName, it.modId, it.regName, it.key)) return;
       list.push(it);
     });
     const dir = sortDir === 'asc' ? 1 : -1;
@@ -299,9 +299,10 @@ export default function AeTerminalPanel({ tierPreset, effectiveParams }: PanelPr
                 <input
                   type="text"
                   style="width:240px"
-                  placeholder="搜索物品/流体/拼音首字母 (如 zsk)…"
+                  placeholder="搜索中英文/拼音首字母 (如 fzzp / iron)…"
                   value={query}
                   onInput={(e) => { setQuery((e.target as HTMLInputElement).value); setPage(1); }}
+                  onCompositionEnd={(e) => { setQuery((e.target as HTMLInputElement).value); setPage(1); }}
                 />
                 <button class={`btn ${stackFilter === 'all' ? 'active' : ''}`} onClick={() => { setStackFilter('all'); setPage(1); }}>全部</button>
                 {stackTypes.map((st) => (

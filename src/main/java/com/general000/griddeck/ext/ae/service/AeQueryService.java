@@ -79,7 +79,7 @@ public final class AeQueryService {
     }
 
     private static boolean matchesTokens(AeStackEntry e, String[] tokens) {
-        String hay = (safe(e.displayName) + " " + safe(e.modId) + " " + safe(e.regName) + " " + safe(e.key))
+        String hay = (safe(e.displayName) + " " + safe(e.enName) + " " + safe(e.modId) + " " + safe(e.regName) + " " + safe(e.key))
             .toLowerCase(Locale.ROOT);
         for (String t : tokens) {
             if (!t.isEmpty() && !hay.contains(t)) {
