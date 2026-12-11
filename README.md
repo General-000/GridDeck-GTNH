@@ -1,11 +1,98 @@
-# GridDeck (网格中枢) for GT New Horizons 2.9.0
+# GridDeck（网格中枢）
 
-Clean, lightweight, zero-Mixin WebAE console and monitoring suite designed specifically for **GT New Horizons 2.9.0** (Minecraft 1.7.10, AE2 `rv3-beta-1095-GTNH`).
+面向 **GT New Horizons 2.9.0+**（Minecraft 1.7.10 · Forge `10.13.4.1614` · Java 25 / lwjgl3ify）的**可扩展网页与基地指挥控制平台**。
 
-## Phase 1 Features (v0.1.0)
-- **Plug-and-Play AE Network Hub (`AE 网络中枢`)**: Place adjacent to any AE2 cable or controller—no manual coordinates or binding tools needed.
-- **Bundled WebAE Console**: Single JAR (< 1 MB), embedded JDK HTTP server, zero external CDN dependencies.
-- **Live AE2 Overview**: Network status, AE power usage/storage, item & fluid cell byte/type usage, and crafting CPU overview.
-- **Storage & Pattern Explorer**: Instant search (Chinese/English/Mod/ID), item/fluid/craftable filters, sorting, and pagination.
-- **Remote Crafting & CPU Control**: Real AE2 crafting simulation (shows required bytes, stored vs. to-craft vs. missing breakdown, and compatible CPUs), one-click submission, pause/resume, and job cancellation.
-- **Flexible Auth**: Seamless localhost access (`127.0.0.1:8090`) for singleplayer testing; `/gd code` (6-digit one-time code) and `/gd passwd <password>` (PBKDF2-HMAC-SHA256) ready for public Pterodactyl server ports.
+> **核心定位**：**主体只是平台，功能全部是扩展。主体负责让所有扩展兼容、稳定地跑起来。**  
+> 零 Mixin · 轻量双端单包 JAR · 单端口 HTTP + WebSocket（Text JSON + Binary 12B 双帧复用）
+
+---
+
+## 分支与版本说明
+
+| 分支 / 标签 | 说明 |
+|---|---|
+| `main`（当前 `1.0.0-alpha.1`） | 新一代 **GridDeck Core 微内核平台**（P0 已完成，后续扩展在此演进） |
+| `legacy/v0.3` / 标签 `v0.3.0` | 早期单体型 WebAE 原型归档（完整保留，可随时切回或下载 Release JAR） |
+
+---
+
+## 当前已完成：P0 平台主体（`1.0.0-alpha.1`）
+
+- **单端口双帧通信（Netty `4.0.10.Final`）**：
+  - HTTP/1.1 托管预压缩 `.gz` SPA 静态资源、带 `ETag` 的 32×32 PNG 图标缓存、`/api/auth/*`（`HttpOnly Cookie`）、`/api/health`（非 OP 自动脱敏）；
+  - 单条 WebSocket `/ws` 同时承载文本 JSON 帧与 12 字节头二进制帧（支持手动 Deflate 压缩、每会话独立 Channel 分配与断连回收）；
+  - 全守护线程 + `FMLServerStoppedEvent` 同步停机，退档/停服零残留线程、端口秒释放。
+- **扩展宿主与十项稳定保障**：
+  - `ServiceLoader` 发现、版本协商（`minCoreApi`）、`preInit` 方块注册保留（禁用或熔断扩展绝不丢存档方块）；
+  - 完整状态机（`DISCOVERED` / `REJECTED` / `REGISTERED` / `WAITING_DEP` 自动依赖恢复 / `DISABLED` / `ENABLED` / `DEGRADED` / `TRIPPED`）；
+  - 异常舱壁隔离、60 秒 10 次异常自动熔断与冷却重试、2ms 全局 / 1ms 单扩展每 tick 预算、50ms 主线程慢任务看门狗；
+  - 跨扩展零耦合契约总线（异步 `CompletableFuture` 主接口 + `MAIN_THREAD / ASYNC` 双模式 + 嵌套调用防死锁检测）；
+  - 编译期包边界硬校验（Gradle `verifyCoreBoundary` 拦截 `core/` 与跨扩展违规引用）。
+- **核心级分级与限流框架（`L1 / L2 / L3 / Custom`）**：
+  - 核心零业务硬编码，各扩展自主注册 `INT / FLOAT / BOOL / STRING / ENUM / MULTI_SELECT` 参数，前端动态生成 Custom 面板；
+  - 服主硬上限（`serverLimits`）自动钳制，支持零订阅休眠与慢客户端背压保护。
+- **内置前端壳（`web/`）**：Vite + Preact + TypeScript，构建产物 Gzip < 15 KB、零外部 CDN，内置 `PanelErrorBoundary` 面板错误隔离与 OP 专享平台状态管理页。
+
+---
+
+## 路线图
+
+| 阶段 | 状态 | 内容 |
+|---|---|---|
+| **P0 平台主体** | ✅ 已完成 (`v1.0.0-alpha.1`) | GridDeck Core 微内核、稳定保障、分级框架、前端壳、示例扩展与 CI 门禁 |
+| **AE-1** | 🔜 下一站 | `ext.ae` 只读终端：AE 网络中枢方块、现代 `IAEStack` 统一物品/流体/源质、紧凑方格、拼音搜索、已装终端检测、规模自动分级 |
+| **AE-2** | ⏳ 规划中 | `ext.ae` 合成与接口：中键下单（`ICraftingCallback` + 忽略缺料/轻量模式）、ME 接口样板、递归材料树、CPU 操控、公开 `ae.craft.v1` |
+| **RTS-1** | ⏳ 规划中 | `ext.rts` 只读 3D 沙盘：可升级范围节点（T1 16 / T2 32 / T3 64）、按需区块票据、表面体素二进制流、GT5U `MetaTileID` 识别、Three.js 渲染、公开 `rts.anchor.v1` |
+| **RTS-2** | ⏳ 规划中 | `ext.rts` 工厂调度：框选 GT 机器批量查状态与软锤启停、通过 `ae.craft.v1` 一键补货 |
+| **VEH-1 / 2** | ⏳ 规划中 | `ext.vehicle` 独立载具扩展：飞行/悬停无人机（移动小半径锚点、框选编队/跟随视角）→ 陆地载具 |
+| **P5+ 生态** | ⏳ 规划中 | `ext.gt` 无线电网、`ext.screen` 光影友好拼接大屏、`ext.alerts` 规则告警、外置 JAR 加载器 |
+
+---
+
+## 游戏内命令（`/gd` / `/griddeck`）
+
+| 命令 | 权限 | 说明 |
+|---|---|---|
+| `/gd code` | 所有玩家 | 生成 5 分钟有效 6 位一次性网页登录码（控制台可用 `/gd code <玩家名>`） |
+| `/gd passwd <密码>` | 所有玩家 | 设置长期网页密码（PBKDF2-HMAC-SHA256 存储） |
+| `/gd ext list` | OP | 查看所有已发现扩展的状态、版本与运行时覆盖标记 |
+| `/gd ext enable <id> [persist]` | OP | 启用扩展（默认仅内存生效，加 `persist` 写入 `config/griddeck.cfg`） |
+| `/gd ext disable <id> [persist]` | OP | 关闭扩展（方块注册保留，不破坏存档） |
+| `/gd ext reset <id>` | OP | 重置熔断/故障计数并重新启用 |
+| `/gd ext reload` | OP | 重新评估所有 `WAITING_DEP` 扩展 |
+
+---
+
+## 项目目录与构建
+
+```text
+GridDeck-GTNH/
+├── docs/                            # 需求基线 (v1.4)、P0 任务书、GTNH 多版本调研报告
+├── web/                             # GridDeck Web SPA 源码（Vite + Preact + TS）
+├── src/main/java/.../core/          # 平台主体微内核（verifyCoreBoundary 强制零业务依赖）
+├── src/main/java/.../ext/           # 内置业务扩展（通过 GridDeckExtension SPI 接入）
+├── src/faulttest/                   # 故障注入测试扩展（仅 -PenableFaultTest 编译）
+└── src/test/                        # SPI 契约测试与核心单元测试
+```
+
+### 本地 / CI 构建命令
+
+```bash
+# 1. 构建前端 SPA 并预生成 .gz
+cd web && npm install && npm run build && cd ..
+
+# 2. 边界校验 + 单元测试 + 打正式包（不含 FaultTestExtension）
+./gradlew verifyCoreBoundary test build -x spotlessCheck
+
+# 3. 可选：构建包含故障注入扩展的验收测试包
+./gradlew verifyCoreBoundary jar reobfJar -PenableFaultTest -x spotlessCheck
+```
+
+---
+
+## 相关文档
+
+- [需求与技术方案 v1.4（定稿基线）](docs/GridDeck-需求与技术方案-v1.4.md)
+- [P0 平台实施任务书](docs/GridDeck-Core-P0-任务书.md)
+- [GTNH 多版本实况与可行性调研报告](docs/GTNH多版本实况与GridDeck可行性调研报告.md)
+- [版本更新日志](CHANGELOG.md)

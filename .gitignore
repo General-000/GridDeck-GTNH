@@ -8,5 +8,6 @@ out/
 *.iws
 web/node_modules/
 web/dist/
+src/main/resources/assets/griddeck/web/
 .DS_Store
 Thumbs.db
