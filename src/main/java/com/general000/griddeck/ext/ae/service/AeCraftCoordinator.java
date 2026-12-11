@@ -424,10 +424,11 @@ public final class AeCraftCoordinator {
                     return CompletableFuture.completedFuture(ContractResult.error(code, sim.error));
                 }
 
-                long missingCount = 0L;
+                long missingAcc = 0L;
                 for (AeCraftPlanItem item : sim.plan) {
-                    if (item.missing > 0L) missingCount++;
+                    if (item.missing > 0L) missingAcc++;
                 }
+                final long missingCount = missingAcc;
 
                 if ("simulate".equals(action)) {
                     Map<String, Object> data = new LinkedHashMap<String, Object>();
