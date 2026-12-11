@@ -429,7 +429,8 @@ public class AeCraftUnitTest {
         @Override
         public SessionQuery sessions() {
             return new SessionQuery() {
-                @Override public boolean isOnline(String sessionId) { return false; }
+                @Override public int activeSessionCount() { return 0; }
+                @Override public boolean isSessionConnected(String sessionId) { return false; }
                 @Override public String getUsername(String sessionId) { return "test"; }
                 @Override public boolean isOp(String sessionId) { return true; }
                 @Override public Collection<String> getSubscribers(String subTopic) { return Collections.emptyList(); }
@@ -438,7 +439,10 @@ public class AeCraftUnitTest {
 
         @Override
         public AssetRegistry assets() {
-            return (iconKey, kind, regName, meta) -> {};
+            return new AssetRegistry() {
+                @Override public void registerIconDescriptor(String iconKey, String kind, String regName, int meta) {}
+                @Override public boolean hasCachedIcon(String key) { return false; }
+            };
         }
     }
 
