@@ -65,6 +65,11 @@ public final class VehicleFleetCoordinator {
     }
 
     public synchronized void onServerStopping() {
+        started = false;
+        if (scheduler != null) {
+            scheduler.shutdownNow();
+            scheduler = null;
+        }
         anchorSync.unregisterAll();
         worldBridge.onServerStopping();
     }
