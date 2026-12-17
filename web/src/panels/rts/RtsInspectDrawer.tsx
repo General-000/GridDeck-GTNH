@@ -29,8 +29,8 @@ const MAINT_TOOLS: Array<[string, string]> = [
   ['wrench', '扳手'],
   ['screwdriver', '螺丝刀'],
   ['soft_mallet', '软锤'],
-  ['hard_hammer', '锤子'],
-  ['soldering', '烙铁'],
+  ['hard_hammer', '锻造锤'],
+  ['soldering', '电烙铁'],
   ['crowbar', '撬棍']
 ];
 

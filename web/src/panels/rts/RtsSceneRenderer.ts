@@ -193,6 +193,7 @@ export class RtsSceneRenderer {
   private readonly keysDown = new Set<string>();
 
   private rafId = 0;
+  private resizeRafId = 0;
   private disposed = false;
   private resizeObserver: ResizeObserver | null = null;
   private lastFrameTs = performance.now();
@@ -720,13 +721,8 @@ export class RtsSceneRenderer {
 
     const buildInstanced = (indices: number[], mat: THREE.Material): { mesh: THREE.InstancedMesh | null; coords: Int32Array } => {
       if (indices.length === 0) return { mesh: null, coords: new Int32Array(0) };
-      // Clone lightweight InstancedBufferGeometry sharing the base cube vertices while carrying per-instance aTileSlots
-      const instGeo = new THREE.InstancedBufferGeometry();
-      instGeo.index = this.sharedBoxGeo.index;
-      instGeo.attributes.position = this.sharedBoxGeo.attributes.position;
-      instGeo.attributes.normal = this.sharedBoxGeo.attributes.normal;
-      instGeo.attributes.uv = this.sharedBoxGeo.attributes.uv;
-
+      // Clone independent base cube attributes (only 24 verts / ~768B) so chunk disposal NEVER deletes shared WebGL buffers!
+      const instGeo = this.sharedBoxGeo.clone();
       const tileSlots = new Float32Array(indices.length * 3);
       instGeo.setAttribute('aTileSlots', new THREE.InstancedBufferAttribute(tileSlots, 3));
 
@@ -1094,7 +1090,13 @@ export class RtsSceneRenderer {
     dom.addEventListener('webglcontextrestored', this.onWebGLContextRestored);
 
     if (typeof ResizeObserver !== 'undefined') {
-      this.resizeObserver = new ResizeObserver(() => this.handleResize());
+      this.resizeObserver = new ResizeObserver(() => {
+        if (this.resizeRafId || this.disposed) return;
+        this.resizeRafId = window.requestAnimationFrame(() => {
+          this.resizeRafId = 0;
+          this.handleResize();
+        });
+      });
       this.resizeObserver.observe(this.container);
     }
     window.addEventListener('resize', this.handleResize);
@@ -1165,6 +1167,10 @@ export class RtsSceneRenderer {
     if (this.rafId) {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = 0;
+    }
+    if (this.resizeRafId) {
+      window.cancelAnimationFrame(this.resizeRafId);
+      this.resizeRafId = 0;
     }
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();

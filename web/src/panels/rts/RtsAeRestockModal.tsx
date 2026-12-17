@@ -17,6 +17,7 @@ interface AeNetworkOption {
 interface AeQueryResult {
   bridgeId?: string;
   found?: boolean;
+  count?: number;
   stored?: number;
   craftable?: boolean;
   displayName?: string;
@@ -148,7 +149,7 @@ export function RtsAeRestockModal({ anchorId, sourceLabel, onClose, onOrderSucce
 
         {queryInfo && (
           <div class="rts-note-box" style="margin-bottom:12px">
-            <div>库存：<strong>{(queryInfo.stored ?? 0).toLocaleString()}</strong> · 可自动合成：<strong>{queryInfo.craftable ? '是' : '否'}</strong></div>
+            <div>库存：<strong>{(queryInfo.count ?? queryInfo.stored ?? 0).toLocaleString()}</strong> · 可自动合成：<strong>{queryInfo.craftable ? '是' : '否'}</strong></div>
             {queryInfo.displayName && <div class="muted" style="font-size:12px">{queryInfo.displayName}</div>}
           </div>
         )}

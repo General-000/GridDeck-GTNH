@@ -711,7 +711,7 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
           </button>
           <button
             class={`btn ${visualMode === 'textures' ? 'active' : ''}`}
-            title="快捷键 V 切换客户端真实方块贴图 / 工业战术简模"
+            title={`快捷键 V 切换客户端真实方块贴图 / 工业战术简模（已同步 ${stats.loadedTextures} 种贴图）`}
             onClick={() => {
               setUserVisualOverride(true);
               const next: VisualMode = visualMode === 'textures' ? 'tactical' : 'textures';
@@ -719,7 +719,7 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
               rendererRef.current?.setVisualMode(next);
             }}
           >
-            {visualMode === 'textures' ? `真实贴图 (${stats.loadedTextures})` : '战术简模 (V)'}
+            {visualMode === 'textures' ? '真实贴图 (V)' : '战术简模 (V)'}
           </button>
           <button class="btn" onClick={() => rendererRef.current?.resetCamera()}>重置 (R)</button>
           {hello.user.op && (
@@ -734,13 +734,6 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
           <span class="muted">{viewStatus}</span>
         </div>
       </div>
-
-      {banner && (
-        <div class="card" style="padding:7px 12px;margin-bottom:8px;border-color:var(--cyan);display:flex;justify-content:space-between;align-items:center">
-          <span>{banner}</span>
-          <button class="btn" style="padding:2px 8px;font-size:12px" onClick={() => setBanner('')}>关闭</button>
-        </div>
-      )}
 
       {contextLost && (
         <div class="card error-boundary" style="padding:9px 14px;margin-bottom:8px">
@@ -818,9 +811,16 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
           </div>
         </aside>
 
-        {/* Center 3D WebGL Viewport + Box Selection Marquee + Floating 2D Tactical Minimap */}
+        {/* Center 3D WebGL Viewport + Box Selection Marquee + Floating Toast + 2D Tactical Minimap */}
         <div class="rts-viewport-wrap">
           <div ref={viewportRef} class="rts-viewport-canvas" />
+
+          {banner && (
+            <div class="rts-floating-toast">
+              <span>{banner}</span>
+              <button class="btn" style="padding:2px 7px;font-size:11px" onClick={() => setBanner('')}>关闭</button>
+            </div>
+          )}
 
           {boxDragRect && <div class="rts-box-select" style={selBoxStyle} />}
 

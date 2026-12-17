@@ -536,6 +536,24 @@ th { background: #0c1424; color: var(--cyan); }
 }
 
 /* RTS-2 Classic Command Bar, Box Select, Minimap & Tool Controls */
+.rts-floating-toast {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  background: rgba(11, 19, 34, 0.94);
+  border: 1px solid var(--cyan);
+  border-radius: 9px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  font-size: 12.5px;
+  color: var(--text);
+  max-width: calc(100% - 28px);
+}
 .rts-box-select {
   position: absolute;
   border: 1.5px solid #22d3ee;
