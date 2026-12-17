@@ -117,7 +117,7 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
   // ---- 2. Poll anchor list (supports live fixed upgrades + mobile rts.anchor.v1 overlays per R8) ----
   async function fetchAnchors(autoSelect = false) {
     try {
-      const res = await socket.request('ext.rts.nodes.list', {}, 4000);
+      const res = await socket.request('ext.rts.nodes.list', { payload: {} }, 4000);
       const p = (res.payload || res) as Record<string, unknown>;
       const list = Array.isArray(p.anchors) ? (p.anchors as RtsAnchorInfo[]) : [];
       setGtAvailable(Boolean(p.gtAvailable));
@@ -167,7 +167,7 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
       await socket.request('unsubscribe', { topic: h.topic }, 2000);
     } catch { /* ignore */ }
     try {
-      await socket.request('ext.rts.view.close', { viewId: h.viewId }, 2000);
+      await socket.request('ext.rts.view.close', { payload: { viewId: h.viewId } }, 2000);
     } catch { /* ignore */ }
   }
 
@@ -189,7 +189,7 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
     rendererRef.current?.setYRange(0, 255);
 
     try {
-      const openRes = await socket.request('ext.rts.view.open', { anchorId }, 5000);
+      const openRes = await socket.request('ext.rts.view.open', { payload: { anchorId } }, 5000);
       const p = (openRes.payload || openRes) as Record<string, unknown>;
       if (!p.ok) {
         setViewStatus(`打开失败: ${String(p.message || p.code || 'unknown')}`);
@@ -259,10 +259,12 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
   async function triggerSync(viewId: string, epoch: number, decoder: RtsBinaryDecoder): Promise<void> {
     try {
       await socket.request('ext.rts.node.sync', {
-        viewId,
-        epoch,
-        knownPaletteRev: decoder.paletteRev,
-        knownChunks: decoder.getKnownChunksObject()
+        payload: {
+          viewId,
+          epoch,
+          knownPaletteRev: decoder.paletteRev,
+          knownChunks: decoder.getKnownChunksObject()
+        }
       }, 4000);
     } catch { /* ignore */ }
   }
@@ -292,10 +294,12 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
     setSliceBusy(true);
     try {
       await socket.request('ext.rts.view.slice', {
-        viewId: h.viewId,
-        epoch: h.epoch,
-        yMin: nextMin,
-        yMax: nextMax
+        payload: {
+          viewId: h.viewId,
+          epoch: h.epoch,
+          yMin: nextMin,
+          yMax: nextMax
+        }
       }, 4000);
     } catch {
       // ignore transient errors
@@ -313,12 +317,14 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
     setInspectError(null);
     try {
       const res = await socket.request('ext.rts.inspect.block', {
-        anchorId: anchor.anchorId,
-        viewId: h?.viewId || '',
-        dim: anchor.dim,
-        x: wx,
-        y: wy,
-        z: wz
+        payload: {
+          anchorId: anchor.anchorId,
+          viewId: h?.viewId || '',
+          dim: anchor.dim,
+          x: wx,
+          y: wy,
+          z: wz
+        }
       }, 4000);
       const p = (res.payload || res) as Record<string, unknown>;
       if (!p.ok) {
@@ -340,11 +346,13 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
     const f = filter ?? machineFilter;
     try {
       const res = await socket.request('ext.rts.machines.list', {
-        anchorId: aid,
-        viewId: viewId || activeViewRef.current?.viewId || '',
-        status: f,
-        page: 1,
-        pageSize: 100
+        payload: {
+          anchorId: aid,
+          viewId: viewId || activeViewRef.current?.viewId || '',
+          status: f,
+          page: 1,
+          pageSize: 100
+        }
       }, 4000);
       const p = (res.payload || res) as Record<string, unknown>;
       if (p.ok) {
@@ -361,7 +369,7 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
     const nextName = window.prompt('输入新的 RTS 指挥节点名称：', anchor.name);
     if (!nextName || !nextName.trim()) return;
     try {
-      await socket.request('ext.rts.nodes.rename', { anchorId: anchor.anchorId, name: nextName.trim() }, 4000);
+      await socket.request('ext.rts.nodes.rename', { payload: { anchorId: anchor.anchorId, name: nextName.trim() } }, 4000);
       setBanner(`已重命名为 ${nextName.trim()}`);
       void fetchAnchors(false);
     } catch (e: unknown) {
@@ -371,7 +379,7 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
 
   async function openOpSettings() {
     try {
-      const res = await socket.request('ext.rts.settings.get', {}, 4000);
+      const res = await socket.request('ext.rts.settings.get', { payload: {} }, 4000);
       const p = (res.payload || res) as unknown as RtsSettings;
       setSettings(p);
       setSettingsOpen(true);
@@ -384,7 +392,7 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
     if (!settings) return;
     setSettingsSaving(true);
     try {
-      const res = await socket.request('ext.rts.settings.set', settings as unknown as Record<string, unknown>, 4000);
+      const res = await socket.request('ext.rts.settings.set', { payload: settings }, 4000);
       setSettings((res.payload || res) as unknown as RtsSettings);
       setSettingsOpen(false);
       setBanner('已保存 RTS 全局配额配置');

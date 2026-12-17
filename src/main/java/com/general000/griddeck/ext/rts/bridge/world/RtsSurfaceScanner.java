@@ -70,9 +70,28 @@ public final class RtsSurfaceScanner {
         0xECEFF1  // 15 White
     };
 
+    private static final class CachedBlockMeta {
+        final String key;
+        final int category;
+        final int flags;
+        final int rgb;
+        final String enName;
+        final String iconKey;
+
+        CachedBlockMeta(String key, int category, int flags, int rgb, String enName, String iconKey) {
+            this.key = key;
+            this.category = category;
+            this.flags = flags;
+            this.rgb = rgb;
+            this.enName = enName;
+            this.iconKey = iconKey;
+        }
+    }
+
     private final GtMachineAdapter gtAdapter;
     private final AssetRegistry assets;
     private final ConcurrentHashMap<Block, String> blockNameCache = new ConcurrentHashMap<Block, String>();
+    private final ConcurrentHashMap<String, CachedBlockMeta> blockMetaCache = new ConcurrentHashMap<String, CachedBlockMeta>();
 
     public RtsSurfaceScanner(GtMachineAdapter gtAdapter, AssetRegistry assets) {
         this.gtAdapter = gtAdapter;
@@ -387,16 +406,21 @@ public final class RtsSurfaceScanner {
         }
         String regName = getBlockRegName(block);
         String key = regName + "@" + meta;
-        int cat = classifyCategory(block, regName, machine);
-        int flags = isTranslucent(block) ? 1 : 0;
-        int rgb = computeColorRgb(block, meta, machine);
-        String enName = resolveBlockEnglishName(block, meta, regName);
-        String iconKey = (cat == RtsPaletteEntry.CAT_AE || cat == RtsPaletteEntry.CAT_NODE)
-            ? registerBlockIconAndName(block, regName, meta)
-            : null;
-        String loc = (assets != null && iconKey != null) ? assets.getLocalizedName(iconKey) : null;
-        String display = notBlank(loc) ? loc : enName;
-        return palette.resolve(key, cat, flags, rgb, display, enName, iconKey);
+        CachedBlockMeta cached = blockMetaCache.get(key);
+        if (cached == null) {
+            int cat = classifyCategory(block, regName, machine);
+            int flags = isTranslucent(block) ? 1 : 0;
+            int rgb = computeColorRgb(block, meta, machine);
+            String enName = resolveBlockEnglishName(block, meta, regName);
+            String iconKey = (cat == RtsPaletteEntry.CAT_AE || cat == RtsPaletteEntry.CAT_NODE)
+                ? registerBlockIconAndName(block, regName, meta)
+                : null;
+            cached = new CachedBlockMeta(key, cat, flags, rgb, enName, iconKey);
+            blockMetaCache.putIfAbsent(key, cached);
+        }
+        String loc = (assets != null && cached.iconKey != null) ? assets.getLocalizedName(cached.iconKey) : null;
+        String display = notBlank(loc) ? loc : cached.enName;
+        return palette.resolve(cached.key, cached.category, cached.flags, cached.rgb, display, cached.enName, cached.iconKey);
     }
 
     private boolean isExposedSurface(int dim, int centerX, int centerZ, int radius,

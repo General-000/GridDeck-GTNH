@@ -674,7 +674,7 @@ public final class RtsSandboxCoordinator implements RtsWorldBridge.WorldDirtyLis
 
     private boolean runMainThreadScanSlice(long budgetNanos) {
         if (shuttingDown.get()) return false;
-        long sliceBudget = Math.min(Math.max(150_000L, (budgetNanos * 3L) / 4L), 750_000L);
+        long sliceBudget = Math.min(Math.max(120_000L, budgetNanos / 2L), 450_000L);
         long deadline = System.nanoTime() + sliceBudget;
 
         boolean hasActiveWork = false;
@@ -754,7 +754,7 @@ public final class RtsSandboxCoordinator implements RtsWorldBridge.WorldDirtyLis
         }
 
         int scannedThisTick = 0;
-        int maxChunksPerTick = 4;
+        int maxChunksPerTick = 2;
         while (System.nanoTime() < deadline && scannedThisTick < maxChunksPerTick && !activeList.isEmpty()) {
             AnchorScanState scan = activeList.get(Math.abs(anchorRoundRobinIdx++) % activeList.size());
             RtsAnchorInfo anchor = scan.lastInfo;
