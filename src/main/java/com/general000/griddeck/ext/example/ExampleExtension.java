@@ -184,6 +184,26 @@ public final class ExampleExtension implements GridDeckExtension {
             return contractResultToMap(r);
         });
 
+        // R8 verification caller (OP-only): invokes rts.anchor.v1 strictly through Core ContractBus (zero ext.rts import)
+        ctx.registerHandler("test_rts_anchor", (sessionId, username, op, payload) -> {
+            if (!op) {
+                throw new SecurityException("仅服务器 OP 可调用 test_rts_anchor 契约验证接口");
+            }
+            JsonObject obj = (payload != null && payload.isJsonObject()) ? payload.getAsJsonObject() : new JsonObject();
+            Map<String, Object> req = new LinkedHashMap<String, Object>();
+            for (Map.Entry<String, JsonElement> e : obj.entrySet()) {
+                JsonElement v = e.getValue();
+                if (v == null || v.isJsonNull()) continue;
+                if (v.isJsonPrimitive()) {
+                    if (v.getAsJsonPrimitive().isBoolean()) req.put(e.getKey(), Boolean.valueOf(v.getAsBoolean()));
+                    else if (v.getAsJsonPrimitive().isNumber()) req.put(e.getKey(), v.getAsNumber());
+                    else req.put(e.getKey(), v.getAsString());
+                }
+            }
+            ContractResult r = ctx.contracts().call("rts.anchor.v1", req, 2000L).get(3, TimeUnit.SECONDS);
+            return contractResultToMap(r);
+        });
+
         // 5. Register inbound binary handler
         ctx.registerBinaryHandler((sessionId, subTopic, op, seq, flags, payload) -> {
             String text = new String(payload, StandardCharsets.UTF_8);

@@ -10,11 +10,17 @@ import { ExamplePanel } from './panels/example/ExamplePanel';
 
 function LazyPanel({ loader, props }: { loader: () => Promise<{ default: ComponentType<PanelProps> }>; props: PanelProps }) {
   const [Comp, setComp] = useState<ComponentType<PanelProps> | null>(null);
+  const [loadErr, setLoadErr] = useState<string | null>(null);
   useEffect(() => {
     let alive = true;
-    loader().then((m) => { if (alive) setComp(() => m.default); });
+    setComp(null);
+    setLoadErr(null);
+    loader()
+      .then((m) => { if (alive) setComp(() => m.default); })
+      .catch((e: unknown) => { if (alive) setLoadErr(e instanceof Error ? e.message : String(e)); });
     return () => { alive = false; };
-  }, []);
+  }, [loader]);
+  if (loadErr) return <div class="card error-boundary">扩展面板加载失败：{loadErr}</div>;
   if (!Comp) return <div class="card muted">正在按需加载扩展面板…</div>;
   return <Comp {...props} />;
 }
@@ -24,6 +30,13 @@ registerPanel({
   title: 'AE 终端',
   extId: 'ae',
   render: (props) => <LazyPanel loader={() => import('./panels/ae/AeTerminalPanel')} props={props} />
+});
+
+registerPanel({
+  key: 'rts.sandbox',
+  title: 'RTS 指挥沙盘',
+  extId: 'rts',
+  render: (props) => <LazyPanel loader={() => import('./panels/rts/RtsSandboxPanel')} props={props} />
 });
 
 registerPanel({
@@ -138,6 +151,8 @@ export function App() {
 
   const availablePanels = (hello?.extensions || []).flatMap((e) => e.panels);
   const maxRank = hello ? (hello.serverLimits.maxTier === 'L1' ? 1 : hello.serverLimits.maxTier === 'L2' ? 2 : 3) : 3;
+  const activePanelDef = activePanel ? getPanel(activePanel) : undefined;
+  const activeScale = (activePanelDef && scales.find((s) => s.ext === activePanelDef.extId)) || scales[0] || null;
 
   return (
     <div>
@@ -146,9 +161,9 @@ export function App() {
           <div class="logo">GD</div>
           <span>GridDeck</span>
           <span class={`badge ${wsStatus === 'open' ? 'b-ok' : 'b-warn'}`}>{wsStatus}</span>
-          {scales[0] && (
+          {activeScale && (
             <span class="badge b-info">
-              {scales[0].ext}:{scales[0].level.toUpperCase()} (推荐 {scales[0].recommendedTier})
+              {activeScale.ext}:{activeScale.level.toUpperCase()} (推荐 {activeScale.recommendedTier})
             </span>
           )}
         </div>
@@ -203,7 +218,7 @@ export function App() {
           )}
         </aside>
 
-        <main class="content">
+        <main class={`content ${activePanel === 'rts.sandbox' ? 'content-wide' : ''}`}>
           {toast && (
             <div class="card" style="border-color:var(--amber);display:flex;justify-content:space-between;align-items:center">
               <span>{toast}</span>
@@ -216,7 +231,7 @@ export function App() {
           ) : activePanel === '__platform' && hello.user.op ? (
             <PlatformStatusPanel />
           ) : activePanel && getPanel(activePanel) ? (
-            <PanelErrorBoundary panelKey={activePanel}>
+            <PanelErrorBoundary key={activePanel} panelKey={activePanel}>
               {getPanel(activePanel)!.render({ hello, tierPreset, effectiveParams })}
             </PanelErrorBoundary>
           ) : (

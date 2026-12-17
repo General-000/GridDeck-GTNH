@@ -40,6 +40,13 @@ public interface GridDeckExtension {
     /** Activates extension handlers, tier params, contracts, and scheduled jobs. */
     void onEnable(GridDeckContext ctx);
 
+    /**
+     * Invoked during Forge {@code FMLServerStoppingEvent} (BEFORE final world save),
+     * allowing extensions to release temporary chunk tickets or flush world-scoped state cleanly.
+     * Added in Core API v2 as a {@code default} method.
+     */
+    default void onServerStopping() {}
+
     /** Deactivates extension; Core also cleans up all registered handlers, tasks, contracts, and subscriptions. */
     void onDisable();
 

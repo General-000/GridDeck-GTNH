@@ -35,7 +35,7 @@ import cpw.mods.fml.common.gameevent.TickEvent;
  */
 public final class GridDeckCore {
 
-    public static final int API_VERSION = 1;
+    public static final int API_VERSION = 2;
     public static final String PROTOCOL_VERSION = "1.2";
 
     private final Logger log;
@@ -89,6 +89,7 @@ public final class GridDeckCore {
         });
 
         this.tierGovernor.setScaleBroadcastSink(snap -> messageRouter.broadcastScale(snap));
+        this.sessionManager.setOnSessionRemovedListener(sid -> tierGovernor.removeSession(sid));
     }
 
     public void onPreInit(File configDir, ClassLoader classLoader) {
@@ -123,6 +124,10 @@ public final class GridDeckCore {
             log.error("[GridDeck] Failed to start WebServerLayer on {}:{}",
                 config.bindHost, Integer.valueOf(config.port), e);
         }
+    }
+
+    public void onServerStopping() {
+        extensionHost.notifyServerStopping();
     }
 
     public void onServerStopped() {

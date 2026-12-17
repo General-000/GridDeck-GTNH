@@ -2,6 +2,35 @@
 
 All notable changes to **GridDeck（网格中枢）** are documented in this file.
 
+## [1.0.0-alpha.6] - 2026-12-17 (Core API v2 Platform Increment + `ext.rts` RTS-1 3D Base Sandbox & `rts.anchor.v1`)
+
+### Added & Fixed
+- **S0 Core Platform Compatibility Increment (`CORE_API_VERSION = 2`, zero business/mod deps, 100% backward compatible with `minCoreApi = 1` extensions)**:
+  - Added host-verified `ContractCallContext(callerExtId)` & `ContextContractHandler` (`provideWithContext`) on both async `call(...)` and sync `callOnMainSync(...)` paths so public contracts never trust caller-supplied extension identity (D2-B / H15).
+  - Added `GridDeckExtension.onServerStopping()` dispatched from `FMLServerStoppingEvent` (before world save) so extensions release on-demand chunk tickets cleanly before `forcedchunks.dat` persists (H02).
+  - Hardened `SessionManager` topic subscription map with per-topic synchronization and wired session removal cleanup into `TierGovernor.removeSession` (H07 / M02).
+  - Fixed `GridDeckSocket.ts` out-of-order async Deflate vs Raw frames and recycled-channel stale frame leaks via per-channel sequential Promise queues + `connGen`/`binaryChannelGen` (H11).
+  - Fixed `App.tsx` multi-lazy-panel switching via `<PanelErrorBoundary key={activePanel}>` and matched topbar scale badge to active panel's `extId` (H18 / M03).
+  - Added `CoreV2CompatTest` unit suite.
+- **`ext.rts` — RTS-1 Read-Only 3D Base Sandbox & Public `rts.anchor.v1` Contract (zero `ext.ae` coupling)**:
+  - **Blocks, Upgrade Cards & Per-Save Node Index (D5-B)**:
+    - Registered `BlockRtsNode` (`rts_node`, T1 r=16 default) and `ItemRtsUpgradeCard` (`rts_upgrade_card`: `meta 0` T2 r=32, `meta 1` T3 r=64, `meta 2` Persistent Chunk Loader Card) with atomic install/swap, sneak-eject, full-inventory drop safety, copied-NBT duplicate `nodeId` regeneration, and safe save retention when `ext.rts` is disabled.
+    - Isolated per-save fixed node index at `<worldDir>/data/griddeck_rts_nodes.json` (never mixed into global `settings.json`); offline nodes remain visible in Web UI and restore/verify their center `TileRtsNode` on demand under quota.
+  - **Multi-Ticket `ForgeChunkManager` Governance (`RtsChunkTicketManager`)**:
+    - Single `griddeck` Forge callback in `onRegister()`; clears unvalidated persisted tickets before `onEnable()` rebuilds verified persistent-card tickets; enforces `getChunkList().size() < cap`, physical chunk `(dim, cx, cz)` ref-counting across overlapping nodes, `maxForcedChunksPerNode = 25`, `maxForcedChunksGlobal = 64`, `WorldEvent.Unload` & `onServerStopping()` cleanup, and 5-second delayed zero-subscriber ticket release.
+  - **Zero-Implicit-Load Cylinder Scanner & GT5U Reflection Bridge**:
+    - `RtsSurfaceScanner` reads exclusively from `ChunkProviderServer.loadedChunkHashMap` + `chunk.chunkTileEntityMap` (zero implicit chunk load or TE creation), clips strictly to horizontal cylinder `dx² + dz² <= r²` (`long` math, `0 <= y <= 255`, D3-B), preserves all non-pipe GT/AE machines against solid-wall culling, supports EndlessIDs (> 4096) string palettes, and serves on-demand Y-band cut fills (`ext.rts.view.slice` → `OP_SLICE_VOXELS`, D4-A).
+    - `GtApiProbe` + `Gt5uReflectAdapter` caches GT5U reflection handles at startup (zero transitive Gradle deps), separates pipes (`status="pipe"`, never false-alarmed), multiblocks (supporting both `mEUt:int` and `MTEExtendedPowerMultiBlockBase.lEUt:long` with decimal-string EU formatting), hatches, and single-block machines, syncing localized names & 32×32 PNG icons via `getStackForm(1L)` → `AssetRegistry`.
+  - **Per-Session Isolated Binary Stream v2 (D1-A) & Public `rts.anchor.v1`**:
+    - `ext.rts.view.open` issues one 128-bit random topic `ext.rts:view:<viewId>:world` per viewing session, sharing underlying world scans while trimming/rate-limiting (`80 KiB/s`) per session's own `effectiveRadius` and `showPipes`, with lossless multi-part voxel splitting (`<= 4096` voxels/part) and `node.sync` gap reconciliation.
+    - Out-of-bounds `inspect.block` returns `{ ok: false, code: "out_of_bounds" }` without tripping the extension circuit breaker.
+    - `rts.anchor.v1` enforces host-verified `callerExtId`, disjoint `fixed:` / `mobile:<ext>:` namespaces, `leaseToken`, `generation`, monotonic `updateSeq`, and monotonic-clock TTL (default 30s, max 120s) with 5s background reaper.
+  - **Three.js Lazy-Loaded 3D Sandbox Frontend (`RtsSandboxPanel`)**:
+    - Isolated into its own lazy Vite chunk (`147 KB gz`, zero download until opened; main shell stays `14.0 KB gz < 15 KiB`).
+    - Features chunked `InstancedMesh`, true circular cylinder range rings (+ live mobile anchor rings), GT machine status halos, unloaded/quota-denied chunk wireframes, Y-axis dual-slider with live preview + on-release `view.slice`, exact broad-phase AABB + `chunkRev` raycast picking, read-only GT inspector + machine list, OP quota modal, and full GPU disposal on unmount.
+  - **Verification**:
+    - Added `RtsServicesUnitTest` + OP-only `ext.example.test_rts_anchor` R8 verification caller (zero `ext.rts` imports).
+
 ## [1.0.0-alpha.5] - 2026-12-12 (AE-3 Web 3×3 Crafting Terminal, Web Pattern Terminal & Physical Terminal Gating)
 
 ### Added

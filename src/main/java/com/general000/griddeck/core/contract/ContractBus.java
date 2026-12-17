@@ -14,6 +14,8 @@ import org.apache.logging.log4j.Logger;
 import com.general000.griddeck.core.config.CoreConfig;
 import com.general000.griddeck.core.router.ErrorCodes;
 import com.general000.griddeck.core.scheduler.CoreScheduler;
+import com.general000.griddeck.core.spi.ContextContractHandler;
+import com.general000.griddeck.core.spi.ContractCallContext;
 import com.general000.griddeck.core.spi.ContractHandler;
 import com.general000.griddeck.core.spi.ContractRegistry;
 import com.general000.griddeck.core.spi.ContractResult;
@@ -34,9 +36,9 @@ public final class ContractBus {
         final String key;
         final String ownerExtId;
         final ExecutionMode mode;
-        final ContractHandler handler;
+        final ContextContractHandler handler;
 
-        Entry(String key, String ownerExtId, ExecutionMode mode, ContractHandler handler) {
+        Entry(String key, String ownerExtId, ExecutionMode mode, ContextContractHandler handler) {
             this.key = key;
             this.ownerExtId = ownerExtId;
             this.mode = mode;
@@ -68,6 +70,14 @@ public final class ContractBus {
     }
 
     public void provide(String ownerExtId, String name, int version, ExecutionMode mode, ContractHandler handler) {
+        if (handler == null) {
+            throw new IllegalArgumentException("Invalid contract registration arguments");
+        }
+        provideWithContext(ownerExtId, name, version, mode, (callCtx, payload) -> handler.handle(payload));
+    }
+
+    public void provideWithContext(String ownerExtId, String name, int version, ExecutionMode mode,
+        ContextContractHandler handler) {
         if (name == null || name.trim().isEmpty() || version < 1 || mode == null || handler == null) {
             throw new IllegalArgumentException("Invalid contract registration arguments");
         }
@@ -117,11 +127,12 @@ public final class ContractBus {
 
         resultFuture.whenComplete((r, ex) -> timeoutTask.cancel(false));
 
+        final ContractCallContext callCtx = new ContractCallContext(callerExtId, contractKey, false);
         if (entry.mode == ExecutionMode.MAIN_THREAD) {
             scheduler.runOnMainThread(entry.ownerExtId, "contract:" + contractKey, new Callable<CompletableFuture<ContractResult>>() {
                 @Override
                 public CompletableFuture<ContractResult> call() throws Exception {
-                    return entry.handler.handle(payload);
+                    return entry.handler.handle(callCtx, payload);
                 }
             }).whenComplete((innerFuture, err) -> {
                 if (err != null) {
@@ -144,7 +155,7 @@ public final class ContractBus {
                 @Override
                 public void run() {
                     try {
-                        CompletableFuture<ContractResult> inner = entry.handler.handle(payload);
+                        CompletableFuture<ContractResult> inner = entry.handler.handle(callCtx, payload);
                         if (inner == null) {
                             resultFuture.complete(ContractResult.ok(null));
                         } else {
@@ -170,6 +181,10 @@ public final class ContractBus {
     }
 
     public ContractResult callOnMainSync(String contractKey, Object payload) {
+        return callOnMainSync("core", contractKey, payload);
+    }
+
+    public ContractResult callOnMainSync(String callerExtId, String contractKey, Object payload) {
         if (!scheduler.isOnMainThread()) {
             throw new IllegalStateException("callOnMainSync must be called on the server main thread");
         }
@@ -188,7 +203,8 @@ public final class ContractBus {
         inMainSyncCall.set(Boolean.TRUE);
         long start = System.nanoTime();
         try {
-            CompletableFuture<ContractResult> future = entry.handler.handle(payload);
+            ContractCallContext callCtx = new ContractCallContext(callerExtId, contractKey, true);
+            CompletableFuture<ContractResult> future = entry.handler.handle(callCtx, payload);
             if (future == null) {
                 return ContractResult.ok(null);
             }
@@ -227,6 +243,11 @@ public final class ContractBus {
             }
 
             @Override
+            public void provideWithContext(String name, int version, ExecutionMode mode, ContextContractHandler handler) {
+                ContractBus.this.provideWithContext(extId, name, version, mode, handler);
+            }
+
+            @Override
             public boolean isAvailable(String contractKey) {
                 return ContractBus.this.isAvailable(contractKey);
             }
@@ -238,7 +259,7 @@ public final class ContractBus {
 
             @Override
             public ContractResult callOnMainSync(String contractKey, Object payload) {
-                return ContractBus.this.callOnMainSync(contractKey, payload);
+                return ContractBus.this.callOnMainSync(extId, contractKey, payload);
             }
         };
     }

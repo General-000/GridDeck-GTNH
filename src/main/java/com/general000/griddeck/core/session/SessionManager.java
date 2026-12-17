@@ -9,6 +9,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 import com.general000.griddeck.core.config.CoreConfig;
 import com.general000.griddeck.core.net.ChannelAllocator;
@@ -41,9 +42,15 @@ public final class SessionManager {
     private final Map<Channel, ClientSession> sessionsByChannel = new ConcurrentHashMap<Channel, ClientSession>();
     private final Map<String, Set<String>> topicSubscribers = new ConcurrentHashMap<String, Set<String>>();
     private final CopyOnWriteArrayList<ActivityRegistration> activityListeners = new CopyOnWriteArrayList<ActivityRegistration>();
+    private final Object topicLock = new Object();
+    private volatile Consumer<String> onSessionRemovedListener;
 
     public SessionManager(CoreConfig config) {
         this.config = config;
+    }
+
+    public void setOnSessionRemovedListener(Consumer<String> listener) {
+        this.onSessionRemovedListener = listener;
     }
 
     public ClientSession createSession(Channel ch, String remoteIp) {
@@ -100,13 +107,19 @@ public final class SessionManager {
             }
             binaryCh = binding.channelId;
         }
-        if (session.addSubscription(topic)) {
-            Set<String> set = topicSubscribers.computeIfAbsent(topic, k -> ConcurrentHashMap.newKeySet());
-            int before = set.size();
-            set.add(session.sessionId);
-            if (before == 0) {
-                fireActivity(topic, 1, true);
+        boolean becameActive = false;
+        synchronized (topicLock) {
+            if (session.addSubscription(topic)) {
+                Set<String> set = topicSubscribers.computeIfAbsent(topic, k -> ConcurrentHashMap.newKeySet());
+                int before = set.size();
+                set.add(session.sessionId);
+                if (before == 0 && !set.isEmpty()) {
+                    becameActive = true;
+                }
             }
+        }
+        if (becameActive) {
+            fireActivity(topic, 1, true);
         }
         return binaryCh;
     }
@@ -115,15 +128,18 @@ public final class SessionManager {
         if (session == null || topic == null) {
             return;
         }
-        if (session.removeSubscription(topic)) {
-            Set<String> set = topicSubscribers.get(topic);
-            if (set != null && set.remove(session.sessionId)) {
-                int after = set.size();
-                if (after == 0) {
+        boolean becameIdle = false;
+        synchronized (topicLock) {
+            if (session.removeSubscription(topic)) {
+                Set<String> set = topicSubscribers.get(topic);
+                if (set != null && set.remove(session.sessionId) && set.isEmpty()) {
                     topicSubscribers.remove(topic, set);
-                    fireActivity(topic, 0, false);
+                    becameIdle = true;
                 }
             }
+        }
+        if (becameIdle) {
+            fireActivity(topic, 0, false);
         }
     }
 
@@ -147,6 +163,12 @@ public final class SessionManager {
             unsubscribe(session, topic);
         }
         session.getChannelAllocator().releaseAll();
+        Consumer<String> listener = onSessionRemovedListener;
+        if (listener != null) {
+            try {
+                listener.accept(session.sessionId);
+            } catch (Throwable ignored) {}
+        }
     }
 
     public void cleanupForExtension(String extId) {

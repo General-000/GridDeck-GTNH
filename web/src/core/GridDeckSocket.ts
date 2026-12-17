@@ -17,7 +17,7 @@ async function inflateZlib(data: Uint8Array): Promise<Uint8Array> {
     const out = await new Response(ds.readable).arrayBuffer();
     return new Uint8Array(out);
   }
-  return data;
+  throw new Error('Browser lacks DecompressionStream("deflate") for compressed binary frames');
 }
 
 export class GridDeckSocket {
@@ -30,7 +30,10 @@ export class GridDeckSocket {
 
   private pending = new Map<string, { resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void; timer: number }>();
   private textListeners = new Set<TextListener>();
-  private binaryListeners = new Map<number, Set<BinaryListener>>();
+  private binaryListeners = new Map<number, Set<{ gen: number; fn: BinaryListener }>>();
+  private binaryChannelGen = new Map<number, number>();
+  private binaryChannelQueue = new Map<number, Promise<void>>();
+  private connGen = 0;
   private statusListeners = new Set<StatusListener>();
 
   public bytesInLastSec = 0;
@@ -72,16 +75,21 @@ export class GridDeckSocket {
   }
 
   public onBinaryChannel(channel: number, fn: BinaryListener): () => void {
+    const gen = (this.binaryChannelGen.get(channel) || 0) + 1;
+    this.binaryChannelGen.set(channel, gen);
     let set = this.binaryListeners.get(channel);
     if (!set) {
       set = new Set();
       this.binaryListeners.set(channel, set);
     }
-    set.add(fn);
+    const entry = { gen, fn };
+    set.add(entry);
     return () => {
-      set?.delete(fn);
+      set?.delete(entry);
       if (set && set.size === 0) {
         this.binaryListeners.delete(channel);
+        this.binaryChannelQueue.delete(channel);
+        this.binaryChannelGen.set(channel, (this.binaryChannelGen.get(channel) || 0) + 1);
       }
     };
   }
@@ -124,16 +132,20 @@ export class GridDeckSocket {
 
   private openSocket(): void {
     this.emitStatus('connecting');
+    const myConnGen = ++this.connGen;
+    this.binaryChannelQueue.clear();
     const ws = new WebSocket(this.url);
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
 
     ws.onopen = () => {
+      if (myConnGen !== this.connGen) return;
       this.emitStatus('open');
       this.startHeartbeat();
     };
 
     ws.onmessage = (ev) => {
+      if (myConnGen !== this.connGen) return;
       if (typeof ev.data === 'string') {
         this.bytesInWindow += ev.data.length;
         try {
@@ -155,7 +167,7 @@ export class GridDeckSocket {
         }
       } else if (ev.data instanceof ArrayBuffer) {
         this.bytesInWindow += ev.data.byteLength;
-        this.handleBinary(ev.data);
+        this.enqueueBinary(myConnGen, ev.data);
       }
     };
 
@@ -176,12 +188,25 @@ export class GridDeckSocket {
     };
   }
 
-  private async handleBinary(raw: ArrayBuffer): Promise<void> {
+  private enqueueBinary(myConnGen: number, raw: ArrayBuffer): void {
     if (raw.byteLength < HEADER_SIZE) return;
+    const view = new DataView(raw);
+    const channel = view.getUint16(2, false);
+    const capturedGen = this.binaryChannelGen.get(channel) || 0;
+    const prev = this.binaryChannelQueue.get(channel) || Promise.resolve();
+    const next = prev
+      .then(() => this.handleBinaryOrdered(myConnGen, channel, capturedGen, raw))
+      .catch(() => {
+        // Isolate malformed/corrupt binary frames so the channel queue stays alive
+      });
+    this.binaryChannelQueue.set(channel, next);
+  }
+
+  private async handleBinaryOrdered(myConnGen: number, channel: number, capturedGen: number, raw: ArrayBuffer): Promise<void> {
+    if (myConnGen !== this.connGen) return;
     const view = new DataView(raw);
     const version = view.getUint8(0);
     const op = view.getUint8(1);
-    const channel = view.getUint16(2, false);
     const seq = view.getUint32(4, false);
     const flags = view.getUint32(8, false);
     const deflated = (flags & FLAG_DEFLATED) !== 0;
@@ -190,10 +215,20 @@ export class GridDeckSocket {
     if (deflated && payload.byteLength > 0) {
       payload = await inflateZlib(payload);
     }
+    if (myConnGen !== this.connGen) return;
+    const currentGen = this.binaryChannelGen.get(channel) || 0;
+    if (currentGen !== capturedGen) {
+      // Listener was rebound / channel recycled while inflate was in-flight; drop stale frame
+      return;
+    }
     const frame: BinaryFrame = { version, op, channel, seq, flags, deflated, lastChunk, payload };
     const listeners = this.binaryListeners.get(channel);
     if (listeners) {
-      listeners.forEach((fn) => fn(frame));
+      listeners.forEach((entry) => {
+        if (entry.gen <= capturedGen) {
+          entry.fn(frame);
+        }
+      });
     }
   }
 

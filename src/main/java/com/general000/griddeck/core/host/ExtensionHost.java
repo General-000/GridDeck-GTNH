@@ -171,6 +171,22 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
         scheduler.scheduleAsync("__core", "breaker_monitor", () -> checkBreakerAutoRetries(), 5000L);
     }
 
+    public synchronized void notifyServerStopping() {
+        for (int i = discoveryOrder.size() - 1; i >= 0; i--) {
+            ExtensionContainer c = containers.get(discoveryOrder.get(i));
+            if (c != null && c.isActive()) {
+                try {
+                    c.extension.onServerStopping();
+                } catch (Throwable t) {
+                    if (t instanceof VirtualMachineError) {
+                        throw (VirtualMachineError) t;
+                    }
+                    log.warn("[GridDeck] Extension '{}' threw in onServerStopping()", c.id, t);
+                }
+            }
+        }
+    }
+
     public synchronized void stopAllForServer() {
         serverRunning = false;
         for (int i = discoveryOrder.size() - 1; i >= 0; i--) {
