@@ -4,3 +4,6 @@ tile.griddeck.rts_node.name=RTS Command Node (GridDeck)
 item.griddeck.rts_upgrade_card.t2.name=RTS Range Upgrade Card T2 (Radius 32)
 item.griddeck.rts_upgrade_card.t3.name=RTS Range Upgrade Card T3 (Radius 64)
 item.griddeck.rts_upgrade_card.chunk.name=RTS Persistent Chunk Loader Card
+item.griddeck.rts_upgrade_card.mallet.name=RTS Soft Mallet Control Module Card
+item.griddeck.rts_upgrade_card.tool.name=RTS Maintenance & Tool Module Card
+item.griddeck.rts_upgrade_card.aelink.name=RTS AE Logistics Link Module Card

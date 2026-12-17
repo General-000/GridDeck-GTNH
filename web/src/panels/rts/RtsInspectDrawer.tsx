@@ -1,5 +1,5 @@
 import { useState } from 'preact/hooks';
-import { RtsBlockInspect, RtsMachineInfo } from './RtsBinaryDecoder';
+import { RtsBlockInspect, RtsMachineInfo, RtsMarkerInfo } from './RtsBinaryDecoder';
 
 interface RtsInspectDrawerProps {
   block: RtsBlockInspect | null;
@@ -9,9 +9,33 @@ interface RtsInspectDrawerProps {
   machineTotal: number;
   faultCount: number;
   machineFilter: string;
+  markers: RtsMarkerInfo[];
+  hasMallet: boolean;
+  hasTool: boolean;
+  hasAeLink: boolean;
+  aeAvailable: boolean;
+  allowRemoteFix: boolean;
+  controlBusy: boolean;
   onChangeFilter: (f: string) => void;
   onFocusMachine: (m: RtsMachineInfo) => void;
   onRefreshMachines: () => void;
+  onQuickMachineAction: (x: number, y: number, z: number, action: string) => void;
+  onOpenAeRestockForBlock: (label: string) => void;
+  onFocusMarker: (mk: RtsMarkerInfo) => void;
+  onDeleteMarker: (id: string) => void;
+}
+
+const MAINT_TOOLS: Array<[string, string]> = [
+  ['wrench', '扳手'],
+  ['screwdriver', '螺丝刀'],
+  ['soft_mallet', '软锤'],
+  ['hard_hammer', '锤子'],
+  ['soldering', '烙铁'],
+  ['crowbar', '撬棍']
+];
+
+function stripMcFmt(s?: string): string {
+  return s ? s.replace(/§[0-9a-fk-or]/gi, '') : '';
 }
 
 function statusBadgeClass(status: string): string {
@@ -66,10 +90,6 @@ function formatBigEu(raw?: string): string {
   return `${neg ? '-' : ''}${v.toFixed(v >= 100 ? 1 : 2)} ${units[u]}`;
 }
 
-function stripMcFmt(s?: string): string {
-  return s ? s.replace(/§[0-9a-fk-or]/gi, '') : '';
-}
-
 function IconThumb({ iconKey, label }: { iconKey?: string; label: string }) {
   const [failed, setFailed] = useState(false);
   if (!iconKey || failed) {
@@ -97,36 +117,53 @@ export function RtsInspectDrawer({
   machineTotal,
   faultCount,
   machineFilter,
+  markers,
+  hasMallet,
+  hasTool,
+  hasAeLink,
+  aeAvailable,
+  allowRemoteFix,
+  controlBusy,
   onChangeFilter,
   onFocusMachine,
-  onRefreshMachines
+  onRefreshMachines,
+  onQuickMachineAction,
+  onOpenAeRestockForBlock,
+  onFocusMarker,
+  onDeleteMarker
 }: RtsInspectDrawerProps) {
-  const [tab, setTab] = useState<'inspect' | 'machines'>('inspect');
+  const [tab, setTab] = useState<'inspect' | 'machines' | 'markers'>('inspect');
+
+  const isControllableGt = Boolean(block && block.machine && block.machine.kind !== 'pipe' && block.machine.kind !== 'ae');
 
   return (
     <aside class="rts-right-panel">
       <div class="rts-tabs">
         <button class={`btn ${tab === 'inspect' ? 'active' : ''}`} onClick={() => setTab('inspect')}>
-          方块检视
+          检视
         </button>
         <button class={`btn ${tab === 'machines' ? 'active' : ''}`} onClick={() => { setTab('machines'); onRefreshMachines(); }}>
-          机器列表 ({machineTotal})
-          {faultCount > 0 && <span class="badge b-err" style="margin-left:5px">{faultCount}</span>}
+          机器 ({machineTotal})
+          {faultCount > 0 && <span class="badge b-err" style="margin-left:4px">{faultCount}</span>}
+        </button>
+        <button class={`btn ${tab === 'markers' ? 'active' : ''}`} onClick={() => setTab('markers')}>
+          标记 ({markers.length})
         </button>
       </div>
 
-      {tab === 'inspect' ? (
+      {tab === 'inspect' && (
         <div class="rts-inspect-body">
           {inspectLoading && <div class="muted">正在查询服务器方块与机器状态…</div>}
           {inspectError && <div class="rts-err-box">{inspectError}</div>}
 
           {!inspectLoading && !inspectError && !block && (
             <div class="muted" style="line-height:1.65">
-              点击左侧 3D 沙盘中的任意方块或机器即可检视其只读详情：
+              经典 RTS 操控指南：
               <ul style="padding-left:18px;margin:8px 0">
-                <li>支持 GT5U 单机、多方块主控、扩展功率主控（lEUt）、舱口与管道</li>
-                <li>实时展示中文名称、32×32 图标、EU 储量、进度、维护与停机原因</li>
-                <li>点击「机器列表」可快速筛选异常机器并一键飞抵定位</li>
+                <li><strong>左键单击</strong>检视方块；<strong>左键拖框</strong>批量选中机器；<strong>双击</strong>选同类机器</li>
+                <li><strong>右键单击</strong>弹出战术指令菜单；<strong>右键拖拽</strong>旋转镜头</li>
+                <li><strong>中键拖拽 / 空格+左键 / WASD</strong> 平移镜头；<strong>O</strong> 切正交/透视；<strong>V</strong> 切贴图/简模</li>
+                <li><strong>Ctrl+1..9</strong> 绑定编队，按 <strong>1..9</strong> 选中，双击飞抵</li>
               </ul>
             </div>
           )}
@@ -178,7 +215,7 @@ export function RtsInspectDrawer({
                         {block.machine.metaTileId >= 0 && (
                           <div><span class="muted">MetaTileID</span><code>#{block.machine.metaTileId}</code></div>
                         )}
-                        <div><span class="muted">朝向</span><code>{block.machine.facing}</code></div>
+                        <div><span class="muted">朝向 / 消音</span><code>{block.machine.facing} · {block.machine.muffled ? '已消音' : '未消音'}</code></div>
                         <div>
                           <span class="muted">EU 储量</span>
                           <code>{formatBigEu(block.machine.storedEU)} / {formatBigEu(block.machine.euCapacity)} EU</code>
@@ -196,12 +233,35 @@ export function RtsInspectDrawer({
                               <span class="muted">维护状态</span>
                               <code>{block.machine.repairStatus} / {block.machine.idealStatus} (err={block.machine.errorDisplayId})</code>
                             </div>
+                            {block.machine.supportsBatch && (
+                              <div><span class="muted">批处理</span><span class={`badge ${block.machine.batchMode ? 'b-ok' : ''}`}>{block.machine.batchMode ? '开启' : '关闭'}</span></div>
+                            )}
+                            {block.machine.supportsModeSwitch && (
+                              <div><span class="muted">工作模式</span><code>Mode #{block.machine.machineMode ?? 0}</code></div>
+                            )}
                           </>
                         )}
                         {block.machine.ownerName && (
-                          <div><span class="muted">所有者</span><span>{block.machine.ownerName}</span></div>
+                          <div>
+                            <span class="muted">所有者</span>
+                            <span>{block.machine.ownerName}{block.machine.privateAccess ? ' 🔒私有' : ''}</span>
+                          </div>
                         )}
                       </div>
+
+                      {/* RTS-2 6-Tool Maintenance Diagnostics */}
+                      {block.machine.multiblock && block.machine.hasMaintenanceChecks && (
+                        <div class="rts-maint-grid">
+                          {MAINT_TOOLS.map(([id, lbl]) => {
+                            const missing = (block.machine?.maintMissing || []).includes(id);
+                            return (
+                              <span key={id} class={`badge ${missing ? 'b-err' : 'b-ok'}`} style="font-size:11px;text-align:center">
+                                {missing ? '✕ ' : '✓ '}{lbl}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
 
                       {block.machine.recipeMessage && (
                         <div class="rts-note-box">
@@ -217,9 +277,66 @@ export function RtsInspectDrawer({
                         </div>
                       )}
 
-                      <div class="rts-future-slot">
-                        <button class="btn" disabled style="width:100%">远程启停 / 控制（RTS-2 开放）</button>
-                      </div>
+                      {/* RTS-2 Live Tool Module Controls */}
+                      {isControllableGt && (
+                        <div class="rts-ctrl-grid">
+                          <button
+                            class="btn"
+                            disabled={!hasMallet || controlBusy}
+                            title={hasMallet ? '软锤启动' : '需安装软锤控制模块卡'}
+                            onClick={() => onQuickMachineAction(block.x, block.y, block.z, 'enable')}
+                          >▶ 启动</button>
+                          <button
+                            class="btn danger"
+                            disabled={!hasMallet || controlBusy}
+                            title={hasMallet ? '软锤暂停' : '需安装软锤控制模块卡'}
+                            onClick={() => onQuickMachineAction(block.x, block.y, block.z, 'disable')}
+                          >⏸ 暂停</button>
+                          <button
+                            class="btn"
+                            disabled={!hasTool || controlBusy}
+                            title={hasTool ? '切换消音状态' : '需安装维护与调校模块卡'}
+                            onClick={() => onQuickMachineAction(block.x, block.y, block.z, block.machine?.muffled ? 'muffle_off' : 'muffle_on')}
+                          >{block.machine.muffled ? '🔊 取消消音' : '🔇 消音'}</button>
+                          {block.machine.multiblock && (
+                            <button
+                              class="btn"
+                              disabled={!hasTool || controlBusy}
+                              title={hasTool ? '手动复查多方块结构' : '需安装维护与调校模块卡'}
+                              onClick={() => onQuickMachineAction(block.x, block.y, block.z, 'check_structure')}
+                            >🔍 查结构</button>
+                          )}
+                          {block.machine.supportsBatch && (
+                            <button
+                              class="btn"
+                              disabled={!hasTool || controlBusy}
+                              onClick={() => onQuickMachineAction(block.x, block.y, block.z, block.machine?.batchMode ? 'batch_off' : 'batch_on')}
+                            >{block.machine.batchMode ? '关闭批处理' : '开启批处理'}</button>
+                          )}
+                          {block.machine.supportsModeSwitch && (
+                            <button
+                              class="btn"
+                              disabled={!hasTool || controlBusy}
+                              onClick={() => onQuickMachineAction(block.x, block.y, block.z, 'next_mode')}
+                            >⚙ 切换模式</button>
+                          )}
+                          {block.machine.multiblock && allowRemoteFix && (
+                            <button
+                              class="btn primary"
+                              disabled={!hasTool || controlBusy}
+                              onClick={() => onQuickMachineAction(block.x, block.y, block.z, 'fix_maintenance')}
+                            >🔧 远程修机</button>
+                          )}
+                          {aeAvailable && (
+                            <button
+                              class="btn primary"
+                              disabled={!hasAeLink || controlBusy}
+                              title={hasAeLink ? '通过 ae.craft.v1 下单补货' : '需安装 AE 物流联动模块卡'}
+                              onClick={() => onOpenAeRestockForBlock(`${stripMcFmt(block.displayName)} (${block.x},${block.y},${block.z})`)}
+                            >✦ AE 补货</button>
+                          )}
+                        </div>
+                      )}
                     </>
                   )}
                 </div>
@@ -227,7 +344,9 @@ export function RtsInspectDrawer({
             </div>
           )}
         </div>
-      ) : (
+      )}
+
+      {tab === 'machines' && (
         <div class="rts-machines-body">
           <div class="row" style="margin-bottom:8px;gap:5px">
             {[
@@ -268,6 +387,36 @@ export function RtsInspectDrawer({
                   </span>
                 </div>
               </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {tab === 'markers' && (
+        <div class="rts-machines-body">
+          <div class="muted" style="font-size:12px;margin-bottom:8px">
+            战术标记按存档持久化，并通过 <code>rts.marker.v1</code> 开放给未来无人机/载具扩展。
+          </div>
+          <div class="rts-machine-list">
+            {markers.length === 0 && <div class="muted">暂无战术标记。在沙盘中右键地图或点击底部按钮即可创建。</div>}
+            {markers.map((mk) => (
+              <div key={mk.id} class="rts-machine-item" style="cursor:default">
+                <div class="row" style="justify-content:space-between;width:100%">
+                  <button
+                    class="btn"
+                    style="padding:2px 6px;font-size:12px;text-align:left;border:none;background:transparent"
+                    onClick={() => onFocusMarker(mk)}
+                  >
+                    <span style={`color:${mk.color || '#22d3ee'};margin-right:5px`}>●</span>
+                    <strong>{mk.name}</strong>
+                  </button>
+                  <button class="btn danger" style="padding:2px 6px;font-size:11px" onClick={() => onDeleteMarker(mk.id)}>删除</button>
+                </div>
+                <div class="row" style="justify-content:space-between;width:100%;font-size:11.5px;margin-top:3px">
+                  <span class="muted">{mk.kind} · D{mk.dim} ({mk.x}, {mk.y}, {mk.z})</span>
+                  <span class="muted">{mk.ownerExt === 'rts' ? mk.owner : `ext:${mk.ownerExt}`}</span>
+                </div>
+              </div>
             ))}
           </div>
         </div>

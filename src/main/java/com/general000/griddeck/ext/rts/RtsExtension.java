@@ -1,9 +1,12 @@
 package com.general000.griddeck.ext.rts;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -20,20 +23,25 @@ import com.general000.griddeck.ext.rts.bridge.block.ItemRtsUpgradeCard;
 import com.general000.griddeck.ext.rts.bridge.block.TileRtsNode;
 import com.general000.griddeck.ext.rts.bridge.world.Rts1_7_WorldBridge;
 import com.general000.griddeck.ext.rts.bridge.world.RtsChunkTicketManager;
+import com.general000.griddeck.ext.rts.model.RtsMarkerInfo;
+import com.general000.griddeck.ext.rts.service.RtsAeBridgeService;
 import com.general000.griddeck.ext.rts.service.RtsAnchorRegistry;
+import com.general000.griddeck.ext.rts.service.RtsControlService;
+import com.general000.griddeck.ext.rts.service.RtsMarkerStore;
 import com.general000.griddeck.ext.rts.service.RtsSandboxCoordinator;
 import com.general000.griddeck.ext.rts.service.RtsSettingsStore;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
 /**
- * GridDeck RTS Base Sandbox Extension ({@code ext.rts} · {@code minCoreApi = 2}):
+ * GridDeck RTS Base Sandbox &amp; Factory Command Extension ({@code ext.rts} · {@code minCoreApi = 2}):
  * <ul>
- *   <li>Upgradable Command Node ({@link BlockRtsNode}) + 3 Upgrade Cards ({@link ItemRtsUpgradeCard})</li>
- *   <li>Per-save isolated fixed node index &amp; multi-ticket {@code ForgeChunkManager} governance</li>
- *   <li>Zero-implicit-load horizontal cylinder surface &amp; Y-slice scanner + GT5U reflection bridge</li>
- *   <li>Per-session isolated binary stream v2 ({@code view:<randomViewId>:world})</li>
- *   <li>Host-verified public cross-extension anchor contract {@code rts.anchor.v1}</li>
+ *   <li>RTS-1: Upgradable Command Node, multi-ticket governance, zero-implicit-load cylinder scanner, GT5U reflection bridge,
+ *       per-session binary protocol v2, Three.js 3D sandbox, {@code rts.anchor.v1}</li>
+ *   <li>RTS-2: Plug-in tool module cards (Soft Mallet / Maintenance &amp; Tool / AE Logistics Link), batch GT5U control,
+ *       real block face textures + tactical dual mode, classic RTS controls &amp; minimap/fog, cross-extension AE restock,
+ *       tactical markers/zones &amp; {@code rts.marker.v1}</li>
  * </ul>
  */
 public final class RtsExtension implements GridDeckExtension {
@@ -42,6 +50,9 @@ public final class RtsExtension implements GridDeckExtension {
     private RtsWorldBridge worldBridge;
     private RtsAnchorRegistry anchorRegistry;
     private RtsSandboxCoordinator coordinator;
+    private RtsControlService controlService;
+    private RtsAeBridgeService aeBridgeService;
+    private RtsMarkerStore markerStore;
 
     @Override
     public String id() {
@@ -55,7 +66,7 @@ public final class RtsExtension implements GridDeckExtension {
 
     @Override
     public String version() {
-        return "1.0.0-alpha.6";
+        return "1.0.0-alpha.7";
     }
 
     @Override
@@ -79,8 +90,11 @@ public final class RtsExtension implements GridDeckExtension {
         this.worldBridge = new Rts1_7_WorldBridge(settingsStore, ctx.assets(), ctx.logger());
         this.anchorRegistry = new RtsAnchorRegistry(worldBridge, settingsStore);
         this.coordinator = new RtsSandboxCoordinator(ctx, worldBridge, settingsStore, anchorRegistry);
+        this.controlService = new RtsControlService(ctx, worldBridge, settingsStore, anchorRegistry);
+        this.aeBridgeService = new RtsAeBridgeService(ctx, settingsStore, anchorRegistry);
+        this.markerStore = new RtsMarkerStore(worldBridge.getWorldSaveDataDir(), ctx.logger());
 
-        // Register 5 orthogonal tier parameters rendered dynamically in Web UI Custom Drawer
+        // Register 6 orthogonal tier parameters rendered dynamically in Web UI Custom Drawer
         ctx.tiers().registerParams(Arrays.asList(
             ParamDescriptor.builder("maxVisibleRadius", "最大可视半径 (格)", ParamDescriptor.ParamType.INT)
                 .presets(Integer.valueOf(16), Integer.valueOf(32), Integer.valueOf(64))
@@ -100,13 +114,22 @@ public final class RtsExtension implements GridDeckExtension {
             ParamDescriptor.builder("renderQuality", "3D 渲染质量", ParamDescriptor.ParamType.ENUM)
                 .presets("low", "medium", "high")
                 .options(Arrays.asList("low", "medium", "high"))
+                .build(),
+            ParamDescriptor.builder("visualMode", "沙盘默认视觉风格", ParamDescriptor.ParamType.ENUM)
+                .presets("tactical", "textures", "textures")
+                .options(Arrays.asList("textures", "tactical"))
                 .build()));
 
-        // ---- Public cross-extension contract: rts.anchor.v1 (Core auto-prefixes extId + ".") ----
+        // ---- Public cross-extension contracts (Core auto-prefixes extId + ".") ----
+        // 1. rts.anchor.v1
         ctx.contracts().provideWithContext("anchor", 1, ExecutionMode.MAIN_THREAD,
             (callCtx, payload) -> CompletableFuture.completedFuture(anchorRegistry.handleContract(callCtx, payload)));
 
-        // ---- Text RPC Handlers ----
+        // 2. rts.marker.v1 (RTS-2: shared tactical markers & zones for future VEH-1 drones/vehicles)
+        ctx.contracts().provideWithContext("marker", 1, ExecutionMode.MAIN_THREAD,
+            (callCtx, payload) -> CompletableFuture.completedFuture(markerStore.handleContract(callCtx, payload)));
+
+        // ---- RTS-1 Text RPC Handlers ----
         ctx.registerHandler("nodes.list", (sid, user, op, payload) -> {
             JsonObject obj = asObj(payload);
             int page = intVal(obj, "page", 1);
@@ -183,7 +206,81 @@ public final class RtsExtension implements GridDeckExtension {
                 optInt(obj, "maxForcedChunksPerNode"),
                 optInt(obj, "maxForcedChunksGlobal"),
                 optBool(obj, "allowPersistentChunkLoading"),
-                optInt(obj, "sessionBinaryBudgetBytesPerSec"));
+                optInt(obj, "sessionBinaryBudgetBytesPerSec"),
+                optBool(obj, "requireNodeToolModules"),
+                optBool(obj, "allowRemoteMaintenanceFix"),
+                optInt(obj, "maxBatchControlCount"));
+        });
+
+        // ---- RTS-2 Factory Batch Control, Cross-Extension AE Restock & Tactical Markers ----
+        ctx.registerHandler("control.batch", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            String anchorId = str(obj, "anchorId");
+            String action = str(obj, "action");
+            List<RtsControlService.TargetCoord> targets = parseTargets(obj.get("targets"));
+            return controlService.executeBatch(sid, user, op, anchorId, action, targets);
+        });
+
+        ctx.registerHandler("ae.status", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            return aeBridgeService.getStatus(str(obj, "anchorId"));
+        });
+
+        ctx.registerHandler("ae.query", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            return aeBridgeService.queryStorage(str(obj, "anchorId"), str(obj, "bridgeId"), str(obj, "key"));
+        });
+
+        ctx.registerHandler("ae.order", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            return aeBridgeService.orderRestock(
+                str(obj, "anchorId"),
+                str(obj, "bridgeId"),
+                str(obj, "key"),
+                longVal(obj, "amount", 1L),
+                boolVal(obj, "ignoreMissing", false),
+                boolVal(obj, "liteMode", false),
+                user,
+                str(obj, "sourceLabel"));
+        });
+
+        ctx.registerHandler("markers.list", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            Map<String, Object> out = new LinkedHashMap<String, Object>();
+            out.put("ok", Boolean.TRUE);
+            out.put("markers", markerStore.list(optInt(obj, "dim"), str(obj, "anchorId")));
+            return out;
+        });
+
+        ctx.registerHandler("markers.upsert", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            RtsMarkerInfo m = new RtsMarkerInfo();
+            m.id = str(obj, "id");
+            m.anchorId = str(obj, "anchorId");
+            m.kind = str(obj, "kind");
+            m.name = str(obj, "name");
+            m.color = str(obj, "color");
+            m.dim = intVal(obj, "dim", 0);
+            m.x = intVal(obj, "x", 0);
+            m.y = intVal(obj, "y", 64);
+            m.z = intVal(obj, "z", 0);
+            m.x2 = intVal(obj, "x2", m.x);
+            m.z2 = intVal(obj, "z2", m.z);
+            m.radius = intVal(obj, "radius", 4);
+            RtsMarkerInfo saved = markerStore.upsert(m, user, "rts", op);
+            Map<String, Object> out = new LinkedHashMap<String, Object>();
+            out.put("ok", Boolean.TRUE);
+            out.put("marker", saved);
+            return out;
+        });
+
+        ctx.registerHandler("markers.delete", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            boolean removed = markerStore.delete(str(obj, "id"), user, "rts", op);
+            Map<String, Object> out = new LinkedHashMap<String, Object>();
+            out.put("ok", Boolean.TRUE);
+            out.put("removed", Boolean.valueOf(removed));
+            return out;
         });
 
         coordinator.start();
@@ -202,6 +299,9 @@ public final class RtsExtension implements GridDeckExtension {
             coordinator.shutdown();
             coordinator = null;
         }
+        markerStore = null;
+        aeBridgeService = null;
+        controlService = null;
         anchorRegistry = null;
         worldBridge = null;
         settingsStore = null;
@@ -219,6 +319,22 @@ public final class RtsExtension implements GridDeckExtension {
             caps.addAll(worldBridge.probedCapabilities());
         }
         return caps;
+    }
+
+    private static List<RtsControlService.TargetCoord> parseTargets(JsonElement el) {
+        if (el == null || !el.isJsonArray()) return Collections.emptyList();
+        JsonArray arr = el.getAsJsonArray();
+        List<RtsControlService.TargetCoord> out = new ArrayList<RtsControlService.TargetCoord>(arr.size());
+        for (JsonElement item : arr) {
+            if (item == null || !item.isJsonObject()) continue;
+            JsonObject o = item.getAsJsonObject();
+            if (!o.has("x") || !o.has("y") || !o.has("z")) continue;
+            out.add(new RtsControlService.TargetCoord(
+                o.get("x").getAsInt(),
+                o.get("y").getAsInt(),
+                o.get("z").getAsInt()));
+        }
+        return out;
     }
 
     private static Map<String, Integer> parseKnownChunks(JsonElement el) {
@@ -245,6 +361,14 @@ public final class RtsExtension implements GridDeckExtension {
 
     private static int intVal(JsonObject obj, String key, int def) {
         return obj.has(key) && !obj.get(key).isJsonNull() ? obj.get(key).getAsInt() : def;
+    }
+
+    private static long longVal(JsonObject obj, String key, long def) {
+        return obj.has(key) && !obj.get(key).isJsonNull() ? obj.get(key).getAsLong() : def;
+    }
+
+    private static boolean boolVal(JsonObject obj, String key, boolean def) {
+        return obj.has(key) && !obj.get(key).isJsonNull() ? obj.get(key).getAsBoolean() : def;
     }
 
     private static Integer optInt(JsonObject obj, String key) {

@@ -175,10 +175,50 @@ public final class BlockRtsNode extends BlockContainer {
                         + "已安装区块常驻卡！节点将在服主配额范围内保持常驻加载。"));
                 return true;
             }
+            String modId = ItemRtsUpgradeCard.moduleIdForMeta(meta);
+            if (modId != null) {
+                if (node.hasModule(modId)) {
+                    player.addChatMessage(new ChatComponentText(
+                        EnumChatFormatting.YELLOW + "[GridDeck] 该节点已安装 "
+                            + ItemRtsUpgradeCard.displayNameForModule(modId) + "，未消耗物品。"));
+                    return true;
+                }
+                if (!player.capabilities.isCreativeMode) {
+                    held.stackSize--;
+                    if (held.stackSize <= 0) {
+                        player.inventory.setInventorySlotContents(player.inventory.currentItem, null);
+                    }
+                }
+                node.installModule(modId);
+                player.inventoryContainer.detectAndSendChanges();
+                player.addChatMessage(new ChatComponentText(
+                    EnumChatFormatting.AQUA + "[GridDeck] " + EnumChatFormatting.GREEN
+                        + "已安装插件模块：" + ItemRtsUpgradeCard.displayNameForModule(modId) + "！"));
+                return true;
+            }
         }
 
-        // 3. Sneak + Empty Hand -> safely eject installed upgrade card(s)
+        // 3. Sneak + Empty Hand -> safely eject installed upgrade/module card(s) in LIFO priority order
         if (player.isSneaking() && held == null) {
+            String[] modPopOrder = new String[] {
+                ItemRtsUpgradeCard.MOD_AELINK,
+                ItemRtsUpgradeCard.MOD_TOOL,
+                ItemRtsUpgradeCard.MOD_MALLET
+            };
+            for (String modId : modPopOrder) {
+                if (node.hasModule(modId)) {
+                    node.removeModule(modId);
+                    int m = ItemRtsUpgradeCard.metaForModuleId(modId);
+                    if (m >= 0) {
+                        giveOrDrop(world, x, y, z, player, new ItemStack(upgradeCardItem, 1, m));
+                    }
+                    player.inventoryContainer.detectAndSendChanges();
+                    player.addChatMessage(new ChatComponentText(
+                        EnumChatFormatting.AQUA + "[GridDeck] " + EnumChatFormatting.WHITE
+                            + "已卸下插件模块：" + ItemRtsUpgradeCard.displayNameForModule(modId) + "。"));
+                    return true;
+                }
+            }
             if (node.hasChunkLoader()) {
                 node.setHasChunkLoader(false);
                 giveOrDrop(world, x, y, z, player, new ItemStack(upgradeCardItem, 1, ItemRtsUpgradeCard.META_CHUNK));
@@ -208,13 +248,20 @@ public final class BlockRtsNode extends BlockContainer {
         String loaderStr = node.hasChunkLoader()
             ? (EnumChatFormatting.GOLD + "常驻强载")
             : (EnumChatFormatting.GREEN + "按需加载");
+        java.util.List<String> mods = node.getModulesSnapshot();
+        StringBuilder modStr = new StringBuilder();
+        for (String m : mods) {
+            if (modStr.length() > 0) modStr.append(", ");
+            modStr.append(ItemRtsUpgradeCard.displayNameForModule(m));
+        }
         player.addChatMessage(new ChatComponentText(
             EnumChatFormatting.AQUA + "[GridDeck RTS] " + EnumChatFormatting.WHITE + node.getDisplayName()
                 + " | ID: " + node.getAnchorId()
                 + " | 等级: T" + node.getTier() + " (r=" + node.getBaseRadius() + ")"
-                + " | 区块: " + loaderStr));
+                + " | 区块: " + loaderStr
+                + " | 模块: " + (modStr.length() > 0 ? (EnumChatFormatting.AQUA + modStr.toString()) : (EnumChatFormatting.GRAY + "无"))));
         player.addChatMessage(new ChatComponentText(
-            EnumChatFormatting.GRAY + "提示：手持升级卡右键安装 · 潜行+空手右键卸卡 · 潜行+命名牌右键改名"));
+            EnumChatFormatting.GRAY + "提示：手持范围/区块/工具模块卡右键安装 · 潜行+空手右键卸卡 · 潜行+命名牌右键改名"));
         return true;
     }
 
@@ -230,6 +277,12 @@ public final class BlockRtsNode extends BlockContainer {
                 }
                 if (node.hasChunkLoader()) {
                     spawnDrop(world, x, y, z, new ItemStack(upgradeCardItem, 1, ItemRtsUpgradeCard.META_CHUNK));
+                }
+                for (String modId : node.getModulesSnapshot()) {
+                    int m = ItemRtsUpgradeCard.metaForModuleId(modId);
+                    if (m >= 0 && upgradeCardItem != null) {
+                        spawnDrop(world, x, y, z, new ItemStack(upgradeCardItem, 1, m));
+                    }
                 }
                 RtsNodeAnchorTable.onTileDestroyed(node);
             }

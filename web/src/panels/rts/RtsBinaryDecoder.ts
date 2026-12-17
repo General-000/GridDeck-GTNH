@@ -39,6 +39,7 @@ export interface RtsAnchorInfo {
   faultCount: number;
   generation?: number;
   updatedAt?: number;
+  modules?: string[]; // ["mallet", "tool", "aelink"]
 }
 
 export interface RtsMachineInfo {
@@ -69,6 +70,44 @@ export interface RtsMachineInfo {
   shutDownReason?: string;
   wasShutdown: boolean;
   ownerName?: string;
+  // RTS-2 fields
+  muffled?: boolean;
+  privateAccess?: boolean;
+  supportsBatch?: boolean;
+  batchMode?: boolean;
+  supportsModeSwitch?: boolean;
+  machineMode?: number;
+  voidingMode?: string;
+  hasMaintenanceChecks?: boolean;
+  maintMissing?: string[];
+}
+
+export interface RtsControlResult {
+  x: number;
+  y: number;
+  z: number;
+  ok: boolean;
+  code: string;
+  message: string;
+  newStatus?: string;
+}
+
+export interface RtsMarkerInfo {
+  id: string;
+  anchorId?: string;
+  kind: 'rally' | 'alert' | 'zone';
+  name: string;
+  color: string;
+  dim: number;
+  x: number;
+  y: number;
+  z: number;
+  x2: number;
+  z2: number;
+  radius: number;
+  owner?: string;
+  ownerExt?: string;
+  createdAt?: number;
 }
 
 export interface RtsBlockInspect {
@@ -94,6 +133,9 @@ export interface RtsSettings {
   maxForcedChunksGlobal: number;
   allowPersistentChunkLoading: boolean;
   sessionBinaryBudgetBytesPerSec: number;
+  requireNodeToolModules: boolean;
+  allowRemoteMaintenanceFix: boolean;
+  maxBatchControlCount: number;
 }
 
 export interface RtsPaletteEntry {

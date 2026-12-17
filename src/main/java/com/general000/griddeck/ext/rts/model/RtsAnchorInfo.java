@@ -27,4 +27,5 @@ public final class RtsAnchorInfo {
     public int faultCount;
     public long generation;
     public long updatedAt;
+    public java.util.List<String> modules = new java.util.ArrayList<String>(); // e.g. ["mallet", "tool", "aelink"]
 }

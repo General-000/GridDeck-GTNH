@@ -1,5 +1,6 @@
 package com.general000.griddeck.ext.rts.bridge.world;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -10,6 +11,9 @@ import net.minecraft.entity.item.EntityItem;
 import net.minecraft.entity.monster.IMob;
 import net.minecraft.entity.passive.IAnimals;
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.tileentity.TileEntity;
+import net.minecraft.world.ChunkPosition;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldServer;
 import net.minecraft.world.chunk.Chunk;
@@ -29,6 +33,7 @@ import com.general000.griddeck.ext.rts.bridge.gt.GtMachineAdapter;
 import com.general000.griddeck.ext.rts.model.RtsAnchorInfo;
 import com.general000.griddeck.ext.rts.model.RtsBlockInspect;
 import com.general000.griddeck.ext.rts.model.RtsChunkSnapshot;
+import com.general000.griddeck.ext.rts.model.RtsControlResult;
 import com.general000.griddeck.ext.rts.model.RtsEntityMarker;
 import com.general000.griddeck.ext.rts.service.RtsGeometry;
 import com.general000.griddeck.ext.rts.service.RtsSettingsStore;
@@ -112,10 +117,13 @@ public final class Rts1_7_WorldBridge implements RtsWorldBridge {
     public Set<String> probedCapabilities() {
         Set<String> caps = new LinkedHashSet<String>();
         caps.add("ext.rts.sandbox.readonly");
+        caps.add("ext.rts.sandbox.control");
         caps.add("ext.rts.anchor.v1");
+        caps.add("ext.rts.marker.v1");
         caps.add("ext.rts.chunk_tickets");
         if (isGtAvailable()) {
             caps.add("ext.rts.gt5u.reflect");
+            caps.add("ext.rts.gt5u.control");
         }
         return caps;
     }
@@ -276,6 +284,63 @@ public final class Rts1_7_WorldBridge implements RtsWorldBridge {
         return scanner.inspectLoadedBlock(ws, dim, x, y, z);
     }
 
+    @Override
+    public RtsControlResult executeMachineAction(int dim, int x, int y, int z, String action,
+        String callerUser, boolean isOp, boolean allowRemoteFix) {
+        if (y < RtsGeometry.MIN_Y || y > RtsGeometry.MAX_Y) {
+            return RtsControlResult.error(x, y, z, "out_of_bounds", "Y 坐标越界");
+        }
+        WorldServer ws = DimensionManager.getWorld(dim);
+        if (ws == null) {
+            return RtsControlResult.error(x, y, z, "unloaded", "目标维度未加载");
+        }
+        int cx = RtsGeometry.blockToChunk(x);
+        int cz = RtsGeometry.blockToChunk(z);
+        Chunk chunk = RtsSurfaceScanner.getLoadedChunkOnly(ws, cx, cz);
+        if (chunk == null) {
+            return RtsControlResult.error(x, y, z, "unloaded", "目标区块未加载");
+        }
+        int lx = RtsGeometry.localInChunk(x);
+        int lz = RtsGeometry.localInChunk(z);
+        Object rawTe = chunk.chunkTileEntityMap != null
+            ? chunk.chunkTileEntityMap.get(new ChunkPosition(lx, y, lz))
+            : null;
+        if (!(rawTe instanceof TileEntity) || ((TileEntity) rawTe).isInvalid()) {
+            return RtsControlResult.error(x, y, z, "not_gt_machine", "目标方块没有有效的 TileEntity");
+        }
+        RtsControlResult res = gtAdapter.executeAction(
+            (TileEntity) rawTe, x, y, z, action, callerUser, isOp, allowRemoteFix);
+        if (res.ok) {
+            WorldDirtyListener l = dirtyListener;
+            if (l != null) {
+                l.onChunkDirty(dim, cx, cz);
+            }
+        }
+        return res;
+    }
+
+    @Override
+    public File getWorldSaveDataDir() {
+        try {
+            File root = DimensionManager.getCurrentSaveRootDirectory();
+            if (root == null) {
+                MinecraftServer srv = MinecraftServer.getServer();
+                if (srv != null) {
+                    World w = srv.getEntityWorld();
+                    if (w != null && w.getSaveHandler() != null) {
+                        root = w.getSaveHandler().getWorldDirectory();
+                    }
+                }
+            }
+            if (root != null) {
+                File dataDir = new File(root, "data");
+                if (!dataDir.exists()) dataDir.mkdirs();
+                return dataDir;
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
     // ---- Forge Event Listeners for Incremental Dirty Marking (ZERO heavy work here) ----
 
     @SubscribeEvent
@@ -345,6 +410,7 @@ public final class Rts1_7_WorldBridge implements RtsWorldBridge {
         info.loaded = RtsNodeAnchorTable.isLoaded(rec.anchorId);
         info.active = info.loaded;
         info.forcedChunks = ticketManager.getForcedCountForAnchor(rec.anchorId);
+        info.modules = rec.modules != null ? new ArrayList<String>(rec.modules) : new ArrayList<String>();
         info.updatedAt = rec.updatedAt;
         return info;
     }

@@ -581,11 +581,13 @@ public final class RtsSandboxCoordinator implements RtsWorldBridge.WorldDirtyLis
     }
 
     public Map<String, Object> handleSettingsSet(boolean isOp, Integer maxRadius, Integer maxForcedPerNode,
-        Integer maxForcedGlobal, Boolean allowPersistent, Integer sessionBudgetBps) {
+        Integer maxForcedGlobal, Boolean allowPersistent, Integer sessionBudgetBps,
+        Boolean requireModules, Boolean allowRemoteFix, Integer maxBatchControl) {
         if (!isOp) {
             throw new SecurityException("仅服务器 OP 可修改 ext.rts 全局配额配置");
         }
-        settingsStore.update(maxRadius, maxForcedPerNode, maxForcedGlobal, allowPersistent, sessionBudgetBps);
+        settingsStore.update(maxRadius, maxForcedPerNode, maxForcedGlobal, allowPersistent, sessionBudgetBps,
+            requireModules, allowRemoteFix, maxBatchControl);
         // Re-apply caps to all active views and leases
         onAnchorsChanged();
         return settingsStore.toMap();

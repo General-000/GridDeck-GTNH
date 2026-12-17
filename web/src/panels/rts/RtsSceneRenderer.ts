@@ -11,9 +11,14 @@ import {
   RtsAnchorInfo,
   RtsEntityMarker,
   RtsMachineOverlay,
+  RtsMarkerInfo,
   RtsPaletteEntry,
   UnloadedChunkInfo
 } from './RtsBinaryDecoder';
+import { RtsTextureAtlas } from './RtsTextureAtlas';
+
+export type VisualMode = 'textures' | 'tactical';
+export type CameraMode = 'ortho' | 'perspective';
 
 export interface LayerFilter {
   terrain: boolean;
@@ -25,12 +30,41 @@ export interface LayerFilter {
   entities: boolean;
   unloaded: boolean;
   mobileRings: boolean;
+  markers: boolean;
+}
+
+export interface MinimapSnapshot {
+  originX: number;
+  originZ: number;
+  radius: number;
+  targetRelX: number;
+  targetRelZ: number;
+  yaw: number;
+  viewHalfSpan: number;
+  /** Topmost surface color per world column inside loaded chunks: Map<"wx,wz", { y: number; rgb: number }> */
+  topColumns: Map<string, { y: number; rgb: number }>;
+  machines: RtsMachineOverlay[];
+  entities: RtsEntityMarker[];
+  markers: RtsMarkerInfo[];
+  mobileAnchors: RtsAnchorInfo[];
+}
+
+export interface BoxSelectRect {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
 }
 
 export interface RtsRendererCallbacks {
-  onBlockPick: (wx: number, wy: number, wz: number) => void;
+  onBlockPick: (wx: number, wy: number, wz: number, shiftKey: boolean, isDoubleClick: boolean) => void;
+  onBoxSelect: (machinesInBox: Array<{ x: number; y: number; z: number }>, shiftKey: boolean) => void;
+  onRightClickContext: (clientX: number, clientY: number, hitWorld: { x: number; y: number; z: number } | null) => void;
+  onBoxDragChange?: (rect: BoxSelectRect | null) => void;
+  onCameraMoved?: (relX: number, relZ: number, yaw: number, halfSpan: number) => void;
+  onTopColumnsUpdated?: (cols: Map<string, { y: number; rgb: number }>) => void;
   onContextLost: (lost: boolean) => void;
-  onStats?: (stats: { chunks: number; visibleVoxels: number; fps: number }) => void;
+  onStats?: (stats: { chunks: number; visibleVoxels: number; fps: number; loadedTextures: number }) => void;
 }
 
 interface ChunkMeshRecord {
@@ -62,12 +96,15 @@ const STATUS_COLORS: Record<number, number> = {
 };
 
 /**
- * Lazy-loaded Three.js 3D Tactical Sandbox Renderer:
- * - Anchor-relative coordinates (zero float32 jitter even at +/- 30,000,000 coords)
- * - Per-chunk InstancedMesh with shared BoxGeometry & materials
- * - True circular cylinder boundary rings (primary node + live mobile anchors from rts.anchor.v1)
- * - Fast chunk-AABB broad-phase + chunkRev-consistent exact voxel raycasting (excludes sliced/hidden blocks)
- * - Guaranteed full WebGL GPU & DOM listener cleanup on unmount (R4)
+ * RTS-2 Three.js 3D Tactical Sandbox Renderer:
+ * - Dual visual mode (instant 0ms GLSL uniform switch):
+ *   1) Real client-synced 48x16 Minecraft block face texture atlas (NearestFilter pixel-art)
+ *   2) Industrial Tactical schematic mode with crisp procedural voxel outlines + glowing status halos
+ * - Dual camera: 45-deg Orthographic RTS camera (Reign of Nether style) <-> Free Perspective camera
+ * - Classic RTS controls: Left-click select / Left-drag 2D->3D box select / Double-click select same type /
+ *   Middle-drag or Space+Left-drag or WASD pan / Right-drag orbit / Right-click context command menu
+ * - Multi-machine selection wireframes + persistent 3D tactical markers & planning zones
+ * - Guaranteed zero WebGL/listener leaks on dispose()
  */
 export class RtsSceneRenderer {
   private readonly container: HTMLElement;
@@ -75,31 +112,48 @@ export class RtsSceneRenderer {
 
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
-  private readonly camera: THREE.PerspectiveCamera;
+  private readonly perspCam: THREE.PerspectiveCamera;
+  private readonly orthoCam: THREE.OrthographicCamera;
+  private cameraMode: CameraMode = 'ortho';
+  private visualMode: VisualMode = 'textures';
   private readonly raycaster = new THREE.Raycaster();
 
-  // Shared geometry & materials (disposed cleanly in dispose())
+  private readonly atlas: RtsTextureAtlas;
   private readonly sharedBoxGeo: THREE.BoxGeometry;
   private readonly sharedOpaqueMat: THREE.MeshLambertMaterial;
   private readonly sharedTransMat: THREE.MeshLambertMaterial;
+  private readonly shaderUniforms = {
+    uAtlasMap: { value: null as THREE.Texture | null },
+    uAtlasCols: { value: 64.0 },
+    uUseTextures: { value: 1.0 }
+  };
+
   private readonly haloGeo: THREE.EdgesGeometry;
-  private readonly selectionMesh: THREE.LineSegments;
   private readonly selectionGeo: THREE.EdgesGeometry;
   private readonly selectionMat: THREE.LineBasicMaterial;
+  private readonly multiSelectMat: THREE.LineBasicMaterial;
+  private readonly selectionMesh: THREE.LineSegments;
 
   // Scene groups
   private readonly voxelGroup = new THREE.Group();
   private readonly sliceGroup = new THREE.Group();
   private readonly haloGroup = new THREE.Group();
+  private readonly multiSelectGroup = new THREE.Group();
   private readonly entityGroup = new THREE.Group();
   private readonly unloadedGroup = new THREE.Group();
   private readonly ringGroup = new THREE.Group();
+  private readonly markerGroup = new THREE.Group();
 
   private readonly chunks = new Map<string, ChunkMeshRecord>();
   private readonly sliceChunks = new Map<string, ChunkMeshRecord>();
+  private readonly topColumns = new Map<string, { y: number; rgb: number }>();
   private activeSliceSeq = 0;
 
   private palette = new Map<number, RtsPaletteEntry>();
+  private latestMachines: RtsMachineOverlay[] = [];
+  private overlayAnchors: RtsAnchorInfo[] = [];
+  private markers: RtsMarkerInfo[] = [];
+
   private originX = 0;
   private originY = 64;
   private originZ = 0;
@@ -117,22 +171,25 @@ export class RtsSceneRenderer {
     fluid: true,
     entities: true,
     unloaded: true,
-    mobileRings: true
+    mobileRings: true,
+    markers: true
   };
 
   // RTS Camera spherical state around ground target
   private target = new THREE.Vector3(0, 0, 0);
   private yaw = Math.PI / 4;
-  private pitch = 0.82; // ~47 deg tactical angle
-  private distance = 42;
+  private pitch = 0.78; // ~45 deg classic RTS angle
+  private distance = 44;
 
   // Input state
-  private draggingMode: 'none' | 'pan' | 'orbit' = 'none';
+  private draggingMode: 'none' | 'pan' | 'orbit' | 'box' = 'none';
   private pointerDownX = 0;
   private pointerDownY = 0;
   private lastPointerX = 0;
   private lastPointerY = 0;
   private pointerMoved = false;
+  private lastLeftClickTs = 0;
+  private lastLeftClickPos: [number, number, number] | null = null;
   private readonly keysDown = new Set<string>();
 
   private rafId = 0;
@@ -143,9 +200,9 @@ export class RtsSceneRenderer {
   private fpsWindowStart = performance.now();
   private lastFps = 60;
 
-  // Reusable scratch objects (zero per-frame GC churn)
   private readonly dummyMatrix = new THREE.Matrix4();
   private readonly dummyColor = new THREE.Color();
+  private readonly projVec = new THREE.Vector3();
 
   constructor(container: HTMLElement, cb: RtsRendererCallbacks) {
     this.container = container;
@@ -156,7 +213,9 @@ export class RtsSceneRenderer {
 
     const w = Math.max(320, container.clientWidth);
     const h = Math.max(240, container.clientHeight);
-    this.camera = new THREE.PerspectiveCamera(48, w / h, 0.5, 800);
+    const aspect = w / h;
+    this.perspCam = new THREE.PerspectiveCamera(44, aspect, 0.5, 900);
+    this.orthoCam = new THREE.OrthographicCamera(-20 * aspect, 20 * aspect, 20, -20, -400, 900);
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -166,41 +225,48 @@ export class RtsSceneRenderer {
     this.renderer.domElement.style.display = 'block';
     this.container.appendChild(this.renderer.domElement);
 
-    // Balanced tactical lighting
-    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 0.85);
+    // Balanced daylight-industrial lighting
+    const hemi = new THREE.HemisphereLight(0xeef6ff, 0x26344a, 0.92);
     this.scene.add(hemi);
-    const dir = new THREE.DirectionalLight(0xffffff, 0.78);
-    dir.position.set(45, 90, 35);
+    const dir = new THREE.DirectionalLight(0xffffff, 0.72);
+    dir.position.set(50, 95, 40);
     this.scene.add(dir);
-    const fill = new THREE.DirectionalLight(0x60a5fa, 0.28);
-    fill.position.set(-40, 30, -50);
+    const fill = new THREE.DirectionalLight(0x60a5fa, 0.25);
+    fill.position.set(-45, 35, -55);
     this.scene.add(fill);
 
-    this.sharedBoxGeo = new THREE.BoxGeometry(1, 1, 1);
-    this.sharedOpaqueMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
-    this.sharedTransMat = new THREE.MeshLambertMaterial({
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0.52,
-      depthWrite: false
+    this.atlas = new RtsTextureAtlas(() => {
+      if (!this.disposed) {
+        this.rebuildAllChunkMeshes();
+      }
     });
+    this.shaderUniforms.uAtlasMap.value = this.atlas.texture;
+    this.shaderUniforms.uAtlasCols.value = this.atlas.gridCols;
+
+    this.sharedBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+    this.sharedOpaqueMat = this.createDualModeMaterial(false);
+    this.sharedTransMat = this.createDualModeMaterial(true);
+
     const haloBox = new THREE.BoxGeometry(1.12, 1.12, 1.12);
     this.haloGeo = new THREE.EdgesGeometry(haloBox);
     haloBox.dispose();
 
-    const selBox = new THREE.BoxGeometry(1.06, 1.06, 1.06);
+    const selBox = new THREE.BoxGeometry(1.07, 1.07, 1.07);
     this.selectionGeo = new THREE.EdgesGeometry(selBox);
     selBox.dispose();
     this.selectionMat = new THREE.LineBasicMaterial({ color: 0x22d3ee });
+    this.multiSelectMat = new THREE.LineBasicMaterial({ color: 0x34d399 });
     this.selectionMesh = new THREE.LineSegments(this.selectionGeo, this.selectionMat);
     this.selectionMesh.visible = false;
 
     this.scene.add(this.voxelGroup);
     this.scene.add(this.sliceGroup);
     this.scene.add(this.haloGroup);
+    this.scene.add(this.multiSelectGroup);
     this.scene.add(this.entityGroup);
     this.scene.add(this.unloadedGroup);
     this.scene.add(this.ringGroup);
+    this.scene.add(this.markerGroup);
     this.scene.add(this.selectionMesh);
 
     this.updateCameraTransform();
@@ -208,16 +274,96 @@ export class RtsSceneRenderer {
     this.loop();
   }
 
+  private createDualModeMaterial(translucent: boolean): THREE.MeshLambertMaterial {
+    const mat = new THREE.MeshLambertMaterial({
+      color: 0xffffff,
+      transparent: translucent,
+      opacity: translucent ? 0.56 : 1.0,
+      depthWrite: !translucent
+    });
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uAtlasMap = this.shaderUniforms.uAtlasMap;
+      shader.uniforms.uAtlasCols = this.shaderUniforms.uAtlasCols;
+      shader.uniforms.uUseTextures = this.shaderUniforms.uUseTextures;
+
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          attribute vec3 aTileSlots;
+          varying vec2 vAtlasUv;
+          varying vec2 vFaceUv;
+          varying float vHasTex;
+          uniform float uAtlasCols;`
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          float slotIdx = normal.y > 0.5 ? aTileSlots.x : (normal.y < -0.5 ? aTileSlots.z : aTileSlots.y);
+          vHasTex = step(0.5, slotIdx);
+          vFaceUv = uv;
+          float col = mod(slotIdx, uAtlasCols);
+          float row = floor(slotIdx / uAtlasCols);
+          vec2 tileOrigin = vec2(col, row) / uAtlasCols;
+          vec2 tileSpan = vec2(1.0 / uAtlasCols);
+          vec2 localUv = vec2(uv.x, 1.0 - uv.y);
+          vAtlasUv = tileOrigin + (0.04 + 0.92 * localUv) * tileSpan;`
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          uniform sampler2D uAtlasMap;
+          uniform float uUseTextures;
+          varying vec2 vAtlasUv;
+          varying vec2 vFaceUv;
+          varying float vHasTex;`
+        )
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+          float useTex = uUseTextures * vHasTex;
+          vec4 texCol = texture2D(uAtlasMap, vAtlasUv);
+          if (useTex > 0.5 && texCol.a > 0.05) {
+            diffuseColor.rgb = texCol.rgb;
+          } else {
+            // Industrial tactical mode: crisp subtle voxel edge wireframe bevel
+            float edge = max(
+              1.0 - smoothstep(0.0, 0.065, min(vFaceUv.x, 1.0 - vFaceUv.x)),
+              1.0 - smoothstep(0.0, 0.065, min(vFaceUv.y, 1.0 - vFaceUv.y))
+            );
+            diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.58 + vec3(0.06, 0.14, 0.20), edge * 0.65);
+          }`
+        );
+    };
+    mat.customProgramCacheKey = () => (translucent ? 'rts-dual-trans-v2' : 'rts-dual-opaque-v2');
+    return mat;
+  }
+
+  private get activeCamera(): THREE.Camera {
+    return this.cameraMode === 'ortho' ? this.orthoCam : this.perspCam;
+  }
+
+  public setVisualMode(mode: VisualMode): void {
+    this.visualMode = mode;
+    this.shaderUniforms.uUseTextures.value = mode === 'textures' ? 1.0 : 0.0;
+    if (mode === 'textures' && this.palette.size > 0) {
+      this.atlas.ensurePalette(this.palette);
+    }
+  }
+
+  public setCameraMode(mode: CameraMode): void {
+    this.cameraMode = mode;
+    this.updateCameraTransform();
+  }
+
   public setRenderQuality(quality: string): void {
     if (this.disposed) return;
     const dpr = window.devicePixelRatio || 1;
-    if (quality === 'low') {
-      this.renderer.setPixelRatio(Math.min(dpr, 1));
-    } else if (quality === 'high') {
-      this.renderer.setPixelRatio(Math.min(dpr, 2));
-    } else {
-      this.renderer.setPixelRatio(Math.min(dpr, 1.5));
-    }
+    if (quality === 'low') this.renderer.setPixelRatio(Math.min(dpr, 1));
+    else if (quality === 'high') this.renderer.setPixelRatio(Math.min(dpr, 2));
+    else this.renderer.setPixelRatio(Math.min(dpr, 1.5));
     this.handleResize();
   }
 
@@ -233,13 +379,16 @@ export class RtsSceneRenderer {
       this.resetCamera();
     }
     this.rebuildPrimaryRing();
+    this.rebuildMarkers();
   }
 
   public clearAllWorldMeshes(): void {
     this.chunks.forEach((rec) => this.disposeChunkRecord(rec, this.voxelGroup));
     this.chunks.clear();
+    this.topColumns.clear();
     this.clearSliceOverlay();
     this.clearGroup(this.haloGroup, true);
+    this.clearGroup(this.multiSelectGroup, true);
     this.clearGroup(this.entityGroup, true);
     this.clearGroup(this.unloadedGroup, true);
     this.selectionMesh.visible = false;
@@ -254,13 +403,20 @@ export class RtsSceneRenderer {
   public resetCamera(): void {
     this.target.set(0, 0, 0);
     this.yaw = Math.PI / 4;
-    this.pitch = 0.82;
-    this.distance = Math.max(24, Math.min(130, this.primaryRadius * 1.9));
+    this.pitch = 0.78;
+    this.distance = Math.max(24, Math.min(130, this.primaryRadius * 1.75));
     this.updateCameraTransform();
   }
 
   public setTopDownView(): void {
     this.pitch = 1.48;
+    this.updateCameraTransform();
+  }
+
+  public panToRelative(relX: number, relZ: number): void {
+    const maxPan = Math.max(32, this.primaryRadius + 24);
+    this.target.x = Math.max(-maxPan, Math.min(maxPan, relX));
+    this.target.z = Math.max(-maxPan, Math.min(maxPan, relZ));
     this.updateCameraTransform();
   }
 
@@ -276,8 +432,21 @@ export class RtsSceneRenderer {
     this.selectionMesh.visible = true;
   }
 
+  public setMultiSelectedBlocks(coords: Array<{ x: number; y: number; z: number }>): void {
+    if (this.disposed) return;
+    this.clearGroup(this.multiSelectGroup, false);
+    for (const c of coords) {
+      const seg = new THREE.LineSegments(this.selectionGeo, this.multiSelectMat);
+      seg.position.set(c.x - this.originX + 0.5, c.y - this.originY + 0.5, c.z - this.originZ + 0.5);
+      this.multiSelectGroup.add(seg);
+    }
+  }
+
   public setPalette(palette: Map<number, RtsPaletteEntry>): void {
     this.palette = palette;
+    if (this.visualMode === 'textures') {
+      this.atlas.ensurePalette(palette);
+    }
     this.rebuildAllChunkMeshes();
   }
 
@@ -294,6 +463,7 @@ export class RtsSceneRenderer {
     this.layers = { ...layers };
     this.entityGroup.visible = this.layers.entities;
     this.unloadedGroup.visible = this.layers.unloaded;
+    this.markerGroup.visible = this.layers.markers;
     this.rebuildAllChunkMeshes();
     this.rebuildPrimaryRing();
   }
@@ -307,6 +477,7 @@ export class RtsSceneRenderer {
     }
     const rec = this.buildChunkRecord(cx, cz, rev, packedVoxels, this.voxelGroup, false);
     this.chunks.set(key, rec);
+    this.updateTopColumnsForChunk(cx, cz, packedVoxels);
     this.emitStats();
   }
 
@@ -327,10 +498,38 @@ export class RtsSceneRenderer {
     this.emitStats();
   }
 
+  private updateTopColumnsForChunk(cx: number, cz: number, raw: Uint8Array): void {
+    const baseX = cx << 4;
+    const baseZ = cz << 4;
+    const chunkTop = new Map<string, { y: number; rgb: number }>();
+    const total = Math.floor(raw.byteLength / 6);
+    for (let i = 0; i < total; i++) {
+      const off = i * 6;
+      const lx = raw[off];
+      const y = raw[off + 1];
+      const lz = raw[off + 2];
+      const pid = (raw[off + 3] << 8) | raw[off + 4];
+      const tint = raw[off + 5];
+      const colKey = `${baseX + lx},${baseZ + lz}`;
+      const prev = chunkTop.get(colKey);
+      if (!prev || y >= prev.y) {
+        let rgb = 0x8b949e;
+        if (tint < 16) rgb = GT_TINT_RGB[tint];
+        else {
+          const pe = this.palette.get(pid);
+          if (pe) rgb = (pe.r << 16) | (pe.g << 8) | pe.b;
+        }
+        chunkTop.set(colKey, { y, rgb });
+      }
+    }
+    chunkTop.forEach((v, k) => this.topColumns.set(k, v));
+    this.cb.onTopColumnsUpdated?.(this.topColumns);
+  }
+
   public updateEntitiesAndMachines(entities: RtsEntityMarker[], machines: RtsMachineOverlay[]): void {
     if (this.disposed) return;
+    this.latestMachines = machines;
 
-    // 1. Rebuild entity beacons
     this.clearGroup(this.entityGroup, true);
     if (this.layers.entities && entities.length > 0) {
       const playerGeo = new THREE.CylinderGeometry(0.28, 0.28, 2.2, 8);
@@ -344,19 +543,10 @@ export class RtsSceneRenderer {
         let geo: THREE.BufferGeometry = smallGeo;
         let color = 0x94a3b8;
         let yOff = 0.5;
-        if (e.kind === 0) {
-          geo = playerGeo;
-          color = 0x22d3ee;
-          yOff = 1.1;
-        } else if (e.kind === 1) {
-          geo = mobGeo;
-          color = 0xf87171;
-          yOff = 0.8;
-        } else if (e.kind === 2) {
-          color = 0x4ade80;
-        } else if (e.kind === 3) {
-          color = 0xfbbf24;
-        }
+        if (e.kind === 0) { geo = playerGeo; color = 0x22d3ee; yOff = 1.1; }
+        else if (e.kind === 1) { geo = mobGeo; color = 0xf87171; yOff = 0.8; }
+        else if (e.kind === 2) { color = 0x4ade80; }
+        else if (e.kind === 3) { color = 0xfbbf24; }
         const mat = new THREE.MeshBasicMaterial({ color });
         const mesh = new THREE.Mesh(geo.clone(), mat);
         mesh.position.set(rx, ry + yOff, rz);
@@ -367,15 +557,12 @@ export class RtsSceneRenderer {
       smallGeo.dispose();
     }
 
-    // 2. Rebuild GT/AE machine status halos (R5)
     this.clearGroup(this.haloGroup, true);
     if (this.layers.machine && machines.length > 0) {
       for (const m of machines) {
-        if (m.kindCode === 3 && !this.layers.pipe) continue;
+        if (m.kindCode === 3) continue; // pipes don't need bulky halos
         if (m.kindCode === 4 && !this.layers.ae) continue;
         if (m.worldY < this.yMin || m.worldY > this.yMax) continue;
-        // Show prominent status halos for running/warning/error/disabled/multiblocks
-        if (m.kindCode === 3) continue; // Pipes don't need bulky status halos
         const color = STATUS_COLORS[m.statusCode] ?? 0x38bdf8;
         const mat = new THREE.LineBasicMaterial({ color });
         const seg = new THREE.LineSegments(this.haloGeo, mat);
@@ -406,35 +593,74 @@ export class RtsSceneRenderer {
     edges.dispose();
   }
 
-  private overlayAnchors: RtsAnchorInfo[] = [];
-
-  /** Renders primary circular range ring + live same-dimension mobile anchors (D3-B & R8). */
   public setOverlayAnchors(anchors: RtsAnchorInfo[]): void {
     this.overlayAnchors = anchors;
     this.rebuildPrimaryRing();
+  }
+
+  public setMarkers(markers: RtsMarkerInfo[]): void {
+    this.markers = markers;
+    this.rebuildMarkers();
+  }
+
+  private rebuildMarkers(): void {
+    if (this.disposed) return;
+    this.clearGroup(this.markerGroup, true);
+    if (!this.layers.markers) return;
+
+    for (const mk of this.markers) {
+      if (mk.dim !== this.primaryDim) continue;
+      const color = parseInt((mk.color || '#22d3ee').replace('#', ''), 16) || 0x22d3ee;
+      const rx = mk.x - this.originX + 0.5;
+      const ry = mk.y - this.originY;
+      const rz = mk.z - this.originZ + 0.5;
+
+      if (mk.kind === 'zone') {
+        const w = Math.max(2, Math.abs(mk.x2 - mk.x) + 1);
+        const d = Math.max(2, Math.abs(mk.z2 - mk.z) + 1);
+        const cx = ((mk.x + mk.x2) / 2) - this.originX + 0.5;
+        const cz = ((mk.z + mk.z2) / 2) - this.originZ + 0.5;
+        const boxGeo = new THREE.BoxGeometry(w, 0.6, d);
+        const edges = new THREE.EdgesGeometry(boxGeo);
+        boxGeo.dispose();
+        const wire = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color }));
+        wire.position.set(cx, ry + 0.5, cz);
+        this.markerGroup.add(wire);
+      } else {
+        // Rally or Alert vertical beacon pole + diamond + ground ring
+        const poleGeo = new THREE.CylinderGeometry(0.1, 0.1, 5.5, 6);
+        const pole = new THREE.Mesh(poleGeo, new THREE.MeshBasicMaterial({ color }));
+        pole.position.set(rx, ry + 2.75, rz);
+        this.markerGroup.add(pole);
+
+        const headGeo = new THREE.OctahedronGeometry(0.55, 0);
+        const head = new THREE.Mesh(headGeo, new THREE.MeshBasicMaterial({ color }));
+        head.position.set(rx, ry + 5.8, rz);
+        this.markerGroup.add(head);
+
+        this.addCircleRingTo(this.markerGroup, mk.x - this.originX, ry + 0.2, mk.z - this.originZ, Math.max(1.8, mk.radius || 3), color, 32);
+      }
+    }
   }
 
   private rebuildPrimaryRing(): void {
     if (this.disposed) return;
     this.clearGroup(this.ringGroup, true);
 
-    // 1. Primary anchor true circular horizontal cylinder boundary ring (D3-B)
-    this.addCircleRing(0, 0.08, 0, this.primaryRadius + 0.5, 0x22d3ee, 96);
-    // Subtle center node crosshair marker
+    this.addCircleRingTo(this.ringGroup, 0, 0.08, 0, this.primaryRadius + 0.5, 0x22d3ee, 96);
     const crossGeo = new THREE.OctahedronGeometry(0.75, 0);
     const crossMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee, wireframe: true });
     const cross = new THREE.Mesh(crossGeo, crossMat);
     cross.position.set(0.5, 1.5, 0.5);
     this.ringGroup.add(cross);
 
-    // 2. Mobile anchors registered via rts.anchor.v1 in the same dimension (R8)
     if (this.layers.mobileRings) {
       for (const a of this.overlayAnchors) {
         if (a.kind !== 'mobile' || a.dim !== this.primaryDim) continue;
         const rx = a.x - this.originX;
         const ry = a.y - this.originY;
         const rz = a.z - this.originZ;
-        this.addCircleRing(rx, ry + 0.25, rz, a.radius + 0.5, 0xe879f9, 64);
+        this.addCircleRingTo(this.ringGroup, rx, ry + 0.25, rz, a.radius + 0.5, 0xe879f9, 64);
         const mGeo = new THREE.OctahedronGeometry(0.65, 0);
         const mMat = new THREE.MeshBasicMaterial({ color: 0xe879f9 });
         const beacon = new THREE.Mesh(mGeo, mMat);
@@ -444,7 +670,7 @@ export class RtsSceneRenderer {
     }
   }
 
-  private addCircleRing(cx: number, cy: number, cz: number, radius: number, color: number, segments: number): void {
+  private addCircleRingTo(group: THREE.Group, cx: number, cy: number, cz: number, radius: number, color: number, segments: number): void {
     const pts: THREE.Vector3[] = [];
     for (let i = 0; i < segments; i++) {
       const ang = (i / segments) * Math.PI * 2;
@@ -452,8 +678,7 @@ export class RtsSceneRenderer {
     }
     const geo = new THREE.BufferGeometry().setFromPoints(pts);
     const mat = new THREE.LineBasicMaterial({ color });
-    const loop = new THREE.LineLoop(geo, mat);
-    this.ringGroup.add(loop);
+    group.add(new THREE.LineLoop(geo, mat));
   }
 
   private rebuildAllChunkMeshes(): void {
@@ -495,8 +720,18 @@ export class RtsSceneRenderer {
 
     const buildInstanced = (indices: number[], mat: THREE.Material): { mesh: THREE.InstancedMesh | null; coords: Int32Array } => {
       if (indices.length === 0) return { mesh: null, coords: new Int32Array(0) };
-      const mesh = new THREE.InstancedMesh(this.sharedBoxGeo, mat, indices.length);
-      mesh.frustumCulled = false; // We maintain exact world-relative chunk AABB for broad-phase raycast
+      // Clone lightweight InstancedBufferGeometry sharing the base cube vertices while carrying per-instance aTileSlots
+      const instGeo = new THREE.InstancedBufferGeometry();
+      instGeo.index = this.sharedBoxGeo.index;
+      instGeo.attributes.position = this.sharedBoxGeo.attributes.position;
+      instGeo.attributes.normal = this.sharedBoxGeo.attributes.normal;
+      instGeo.attributes.uv = this.sharedBoxGeo.attributes.uv;
+
+      const tileSlots = new Float32Array(indices.length * 3);
+      instGeo.setAttribute('aTileSlots', new THREE.InstancedBufferAttribute(tileSlots, 3));
+
+      const mesh = new THREE.InstancedMesh(instGeo, mat, indices.length);
+      mesh.frustumCulled = false;
       const coords = new Int32Array(indices.length * 3);
       const scale = isSliceOverlay ? 0.996 : 1.0;
 
@@ -525,18 +760,20 @@ export class RtsSceneRenderer {
         bounds.expandByPoint(new THREE.Vector3(rx - 0.5, ry - 0.5, rz - 0.5));
         bounds.expandByPoint(new THREE.Vector3(rx + 0.5, ry + 0.5, rz + 0.5));
 
+        const pe = this.palette.get(pid);
+        const slots = pe ? this.atlas.getSlotsForKey(pe.key) : { top: 0, side: 0, bottom: 0 };
+        tileSlots[idx * 3] = slots.top;
+        tileSlots[idx * 3 + 1] = slots.side;
+        tileSlots[idx * 3 + 2] = slots.bottom;
+
         if (tint < 16) {
           this.dummyColor.setHex(GT_TINT_RGB[tint]);
+        } else if (pe) {
+          this.dummyColor.setRGB(pe.r / 255, pe.g / 255, pe.b / 255);
         } else {
-          const pe = this.palette.get(pid);
-          if (pe) {
-            this.dummyColor.setRGB(pe.r / 255, pe.g / 255, pe.b / 255);
-          } else {
-            this.dummyColor.setHex(0x8b949e);
-          }
+          this.dummyColor.setHex(0x8b949e);
         }
-        // Subtle Y-height shading so terraced terrain reads sharply
-        const shade = 0.84 + Math.min(0.24, Math.max(-0.12, (y - this.originY) * 0.004));
+        const shade = 0.85 + Math.min(0.22, Math.max(-0.12, (y - this.originY) * 0.004));
         this.dummyColor.multiplyScalar(shade);
         mesh.setColorAt(idx, this.dummyColor);
       }
@@ -550,14 +787,9 @@ export class RtsSceneRenderer {
     const op = buildInstanced(opaqueIdx, this.sharedOpaqueMat);
     const tr = buildInstanced(transIdx, this.sharedTransMat);
     return {
-      cx,
-      cz,
-      rev,
-      rawVoxels: raw,
-      opaqueMesh: op.mesh,
-      opaqueCoords: op.coords,
-      transMesh: tr.mesh,
-      transCoords: tr.coords,
+      cx, cz, rev, rawVoxels: raw,
+      opaqueMesh: op.mesh, opaqueCoords: op.coords,
+      transMesh: tr.mesh, transCoords: tr.coords,
       bounds
     };
   }
@@ -579,10 +811,12 @@ export class RtsSceneRenderer {
   private disposeChunkRecord(rec: ChunkMeshRecord, parent: THREE.Group): void {
     if (rec.opaqueMesh) {
       parent.remove(rec.opaqueMesh);
+      rec.opaqueMesh.geometry.dispose();
       rec.opaqueMesh.dispose();
     }
     if (rec.transMesh) {
       parent.remove(rec.transMesh);
+      rec.transMesh.geometry.dispose();
       rec.transMesh.dispose();
     }
   }
@@ -593,34 +827,32 @@ export class RtsSceneRenderer {
       group.remove(child);
       if (disposeGeoAndMat) {
         const obj = child as THREE.Mesh | THREE.LineSegments | THREE.LineLoop;
-        if (obj.geometry && obj.geometry !== this.sharedBoxGeo && obj.geometry !== this.haloGeo) {
+        if (obj.geometry && obj.geometry !== this.sharedBoxGeo && obj.geometry !== this.haloGeo && obj.geometry !== this.selectionGeo) {
           obj.geometry.dispose();
         }
         if (obj.material) {
           if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
-          else obj.material.dispose();
+          else if (obj.material !== this.selectionMat && obj.material !== this.multiSelectMat) obj.material.dispose();
         }
       }
     }
   }
 
-  // ---- Exact Broad-Phase AABB + InstancedMesh Raycast Picking (R4) ----
+  // ---- Raycast Picking & 2D->3D RTS Box Selection ----
 
-  private pickBlockAtClientPoint(clientX: number, clientY: number): void {
+  private raycastBlockAtClientPoint(clientX: number, clientY: number): { x: number; y: number; z: number } | null {
     const rect = this.renderer.domElement.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
+    if (rect.width <= 0 || rect.height <= 0) return null;
     const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
     const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
-    this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
+    this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.activeCamera);
 
     let bestDist = Infinity;
     let bestHit: { x: number; y: number; z: number } | null = null;
 
     const testCollection = (map: Map<string, ChunkMeshRecord>) => {
       map.forEach((rec) => {
-        if (rec.bounds.isEmpty() || !this.raycaster.ray.intersectsBox(rec.bounds)) {
-          return;
-        }
+        if (rec.bounds.isEmpty() || !this.raycaster.ray.intersectsBox(rec.bounds)) return;
         const candidates: Array<[THREE.InstancedMesh | null, Int32Array]> = [
           [rec.opaqueMesh, rec.opaqueCoords],
           [rec.transMesh, rec.transCoords]
@@ -641,25 +873,66 @@ export class RtsSceneRenderer {
 
     testCollection(this.chunks);
     testCollection(this.sliceChunks);
-
-    const hit = bestHit as { x: number; y: number; z: number } | null;
-    if (hit) {
-      this.setSelectedBlock(hit.x, hit.y, hit.z);
-      this.cb.onBlockPick(hit.x, hit.y, hit.z);
-    }
+    return bestHit;
   }
 
-  // ---- RTS Camera & Input Handling ----
+  private collectMachinesInScreenBox(x1: number, y1: number, x2: number, y2: number): Array<{ x: number; y: number; z: number }> {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return [];
+    const minX = Math.min(x1, x2) - rect.left;
+    const maxX = Math.max(x1, x2) - rect.left;
+    const minY = Math.min(y1, y2) - rect.top;
+    const maxY = Math.max(y1, y2) - rect.top;
+
+    const cam = this.activeCamera;
+    cam.updateMatrixWorld();
+    const out: Array<{ x: number; y: number; z: number }> = [];
+    for (const m of this.latestMachines) {
+      if (m.kindCode === 3) continue; // skip pipes in box selection
+      if (m.worldY < this.yMin || m.worldY > this.yMax) continue;
+      this.projVec.set(m.worldX - this.originX + 0.5, m.worldY - this.originY + 0.5, m.worldZ - this.originZ + 0.5);
+      this.projVec.project(cam);
+      if (this.projVec.z < -1 || this.projVec.z > 1) continue;
+      const sx = (this.projVec.x * 0.5 + 0.5) * rect.width;
+      const sy = (-this.projVec.y * 0.5 + 0.5) * rect.height;
+      if (sx >= minX && sx <= maxX && sy >= minY && sy <= maxY) {
+        out.push({ x: m.worldX, y: m.worldY, z: m.worldZ });
+      }
+    }
+    return out;
+  }
+
+  // ---- Dual Camera Transform & Classic RTS Controls ----
 
   private updateCameraTransform(): void {
-    const horiz = Math.cos(this.pitch) * this.distance;
-    const vert = Math.sin(this.pitch) * this.distance;
-    this.camera.position.set(
-      this.target.x + Math.sin(this.yaw) * horiz,
-      this.target.y + vert,
-      this.target.z + Math.cos(this.yaw) * horiz
+    const dirX = Math.sin(this.yaw) * Math.cos(this.pitch);
+    const dirY = Math.sin(this.pitch);
+    const dirZ = Math.cos(this.yaw) * Math.cos(this.pitch);
+
+    this.perspCam.position.set(
+      this.target.x + dirX * this.distance,
+      this.target.y + dirY * this.distance,
+      this.target.z + dirZ * this.distance
     );
-    this.camera.lookAt(this.target);
+    this.perspCam.lookAt(this.target);
+
+    const w = Math.max(320, this.container.clientWidth);
+    const h = Math.max(240, this.container.clientHeight);
+    const aspect = w / h;
+    const halfH = Math.max(5, this.distance * 0.44);
+    this.orthoCam.left = -halfH * aspect;
+    this.orthoCam.right = halfH * aspect;
+    this.orthoCam.top = halfH;
+    this.orthoCam.bottom = -halfH;
+    this.orthoCam.position.set(
+      this.target.x + dirX * 220,
+      this.target.y + dirY * 220,
+      this.target.z + dirZ * 220
+    );
+    this.orthoCam.lookAt(this.target);
+    this.orthoCam.updateProjectionMatrix();
+
+    this.cb.onCameraMoved?.(this.target.x, this.target.z, this.yaw, halfH);
   }
 
   private panGround(dxScreen: number, dyScreen: number): void {
@@ -670,7 +943,7 @@ export class RtsSceneRenderer {
     const rightZ = -Math.sin(this.yaw);
     this.target.x += (-dxScreen * rightX + dyScreen * forwardX) * scale;
     this.target.z += (-dxScreen * rightZ + dyScreen * forwardZ) * scale;
-    const maxPan = Math.max(24, this.primaryRadius + 16);
+    const maxPan = Math.max(32, this.primaryRadius + 24);
     this.target.x = Math.max(-maxPan, Math.min(maxPan, this.target.x));
     this.target.z = Math.max(-maxPan, Math.min(maxPan, this.target.z));
     this.updateCameraTransform();
@@ -682,10 +955,13 @@ export class RtsSceneRenderer {
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
     this.pointerMoved = false;
-    if (e.button === 2 || (e.button === 0 && e.shiftKey)) {
-      this.draggingMode = 'orbit';
-    } else if (e.button === 0 || e.button === 1) {
+
+    if (e.button === 1 || (e.button === 0 && this.keysDown.has(' '))) {
       this.draggingMode = 'pan';
+    } else if (e.button === 2) {
+      this.draggingMode = 'orbit';
+    } else if (e.button === 0) {
+      this.draggingMode = 'box';
     }
     this.renderer.domElement.setPointerCapture?.(e.pointerId);
   };
@@ -696,25 +972,61 @@ export class RtsSceneRenderer {
     const dy = e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
-    if (Math.hypot(e.clientX - this.pointerDownX, e.clientY - this.pointerDownY) > 5) {
+    const totalMove = Math.hypot(e.clientX - this.pointerDownX, e.clientY - this.pointerDownY);
+    if (totalMove > 6) {
       this.pointerMoved = true;
     }
+
     if (this.draggingMode === 'orbit') {
-      this.yaw -= dx * 0.007;
-      this.pitch = Math.max(0.22, Math.min(1.52, this.pitch + dy * 0.006));
-      this.updateCameraTransform();
+      if (this.pointerMoved) {
+        this.yaw -= dx * 0.007;
+        this.pitch = Math.max(0.24, Math.min(1.52, this.pitch + dy * 0.006));
+        this.updateCameraTransform();
+      }
     } else if (this.draggingMode === 'pan') {
       this.panGround(dx, dy);
+    } else if (this.draggingMode === 'box' && this.pointerMoved) {
+      const rect = this.renderer.domElement.getBoundingClientRect();
+      this.cb.onBoxDragChange?.({
+        x1: this.pointerDownX - rect.left,
+        y1: this.pointerDownY - rect.top,
+        x2: e.clientX - rect.left,
+        y2: e.clientY - rect.top
+      });
     }
   };
 
   private onPointerUp = (e: PointerEvent): void => {
-    const wasLeft = e.button === 0 && !e.shiftKey;
-    const shouldPick = wasLeft && !this.pointerMoved;
+    const mode = this.draggingMode;
     this.draggingMode = 'none';
     this.renderer.domElement.releasePointerCapture?.(e.pointerId);
-    if (shouldPick) {
-      this.pickBlockAtClientPoint(e.clientX, e.clientY);
+    this.cb.onBoxDragChange?.(null);
+
+    if (mode === 'box') {
+      if (this.pointerMoved) {
+        const selected = this.collectMachinesInScreenBox(this.pointerDownX, this.pointerDownY, e.clientX, e.clientY);
+        this.cb.onBoxSelect(selected, e.shiftKey);
+      } else {
+        const hit = this.raycastBlockAtClientPoint(e.clientX, e.clientY);
+        if (hit) {
+          const now = performance.now();
+          const isDbl = Boolean(
+            this.lastLeftClickPos
+            && now - this.lastLeftClickTs < 360
+            && this.lastLeftClickPos[0] === hit.x
+            && this.lastLeftClickPos[1] === hit.y
+            && this.lastLeftClickPos[2] === hit.z
+          );
+          this.lastLeftClickTs = now;
+          this.lastLeftClickPos = [hit.x, hit.y, hit.z];
+          this.setSelectedBlock(hit.x, hit.y, hit.z);
+          this.cb.onBlockPick(hit.x, hit.y, hit.z, e.shiftKey, isDbl);
+        }
+      }
+    } else if (mode === 'orbit' && !this.pointerMoved && e.button === 2) {
+      // Short right-click (no drag) -> RTS Context Command Menu!
+      const hit = this.raycastBlockAtClientPoint(e.clientX, e.clientY);
+      this.cb.onRightClickContext(e.clientX, e.clientY, hit);
     }
   };
 
@@ -737,7 +1049,8 @@ export class RtsSceneRenderer {
       this.resetCamera();
       return;
     }
-    if (['w', 'a', 's', 'd', 'q', 'e', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
+    if (['w', 'a', 's', 'd', 'q', 'e', ' ', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
+      if (k === ' ') e.preventDefault();
       this.keysDown.add(k);
     }
   };
@@ -755,15 +1068,17 @@ export class RtsSceneRenderer {
     this.cb.onContextLost(false);
     this.rebuildAllChunkMeshes();
     this.rebuildPrimaryRing();
+    this.rebuildMarkers();
   };
 
   private handleResize = (): void => {
     if (this.disposed) return;
     const w = Math.max(320, this.container.clientWidth);
     const h = Math.max(240, this.container.clientHeight);
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
+    this.perspCam.aspect = w / h;
+    this.perspCam.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);
+    this.updateCameraTransform();
   };
 
   private bindEvents(): void {
@@ -794,7 +1109,7 @@ export class RtsSceneRenderer {
     this.lastFrameTs = now;
 
     if (this.keysDown.size > 0) {
-      const speed = Math.max(14, this.distance * 0.75) * dt;
+      const speed = Math.max(14, this.distance * 0.78) * dt;
       let moveForward = 0;
       let moveRight = 0;
       if (this.keysDown.has('w') || this.keysDown.has('arrowup')) moveForward += 1;
@@ -804,21 +1119,21 @@ export class RtsSceneRenderer {
       if (this.keysDown.has('q')) this.yaw += 1.6 * dt;
       if (this.keysDown.has('e')) this.yaw -= 1.6 * dt;
 
-      if (moveForward !== 0 || moveRight !== 0) {
+      if (moveForward !== 0 || moveRight !== 0 || this.keysDown.has('q') || this.keysDown.has('e')) {
         const fx = -Math.sin(this.yaw);
         const fz = -Math.cos(this.yaw);
         const rx = Math.cos(this.yaw);
         const rz = -Math.sin(this.yaw);
         this.target.x += (fx * moveForward + rx * moveRight) * speed;
         this.target.z += (fz * moveForward + rz * moveRight) * speed;
-        const maxPan = Math.max(24, this.primaryRadius + 16);
+        const maxPan = Math.max(32, this.primaryRadius + 24);
         this.target.x = Math.max(-maxPan, Math.min(maxPan, this.target.x));
         this.target.z = Math.max(-maxPan, Math.min(maxPan, this.target.z));
+        this.updateCameraTransform();
       }
-      this.updateCameraTransform();
     }
 
-    this.renderer.render(this.scene, this.camera);
+    this.renderer.render(this.scene, this.activeCamera);
 
     this.fpsFrames++;
     if (now - this.fpsWindowStart >= 1000) {
@@ -836,10 +1151,14 @@ export class RtsSceneRenderer {
       if (c.opaqueMesh) voxels += c.opaqueMesh.count;
       if (c.transMesh) voxels += c.transMesh.count;
     });
-    this.cb.onStats({ chunks: this.chunks.size, visibleVoxels: voxels, fps: this.lastFps });
+    this.cb.onStats({
+      chunks: this.chunks.size,
+      visibleVoxels: voxels,
+      fps: this.lastFps,
+      loadedTextures: this.atlas.loadedCount
+    });
   }
 
-  /** Complete GPU resource, RAF, ResizeObserver, and DOM event disposal (R4). */
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -865,13 +1184,16 @@ export class RtsSceneRenderer {
 
     this.clearAllWorldMeshes();
     this.clearGroup(this.ringGroup, true);
+    this.clearGroup(this.markerGroup, true);
     this.scene.remove(this.selectionMesh);
+    this.atlas.dispose();
     this.sharedBoxGeo.dispose();
     this.sharedOpaqueMat.dispose();
     this.sharedTransMat.dispose();
     this.haloGeo.dispose();
     this.selectionGeo.dispose();
     this.selectionMat.dispose();
+    this.multiSelectMat.dispose();
     this.renderer.dispose();
     if (dom.parentNode === this.container) {
       this.container.removeChild(dom);

@@ -283,6 +283,16 @@ public final class AssetCacheService implements AssetRegistry {
             if (!reg.isEmpty()) {
                 return new IconDescriptor(key, "fluid", reg, 0);
             }
+        } else if (base.startsWith("bface:")) {
+            String rest = base.substring(6);
+            int at = rest.lastIndexOf('@');
+            if (at > 0) {
+                String reg = rest.substring(0, at);
+                try {
+                    int meta = Integer.parseInt(rest.substring(at + 1));
+                    return new IconDescriptor(key, "block_face", reg, meta);
+                } catch (NumberFormatException ignored) {}
+            }
         }
         return null;
     }

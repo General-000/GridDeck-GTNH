@@ -5,10 +5,23 @@ import {
   RtsAnchorInfo,
   RtsBinaryDecoder,
   RtsBlockInspect,
+  RtsEntityMarker,
   RtsMachineInfo,
+  RtsMachineOverlay,
+  RtsMarkerInfo,
   RtsSettings
 } from './RtsBinaryDecoder';
-import { LayerFilter, RtsSceneRenderer } from './RtsSceneRenderer';
+import {
+  BoxSelectRect,
+  CameraMode,
+  LayerFilter,
+  RtsSceneRenderer,
+  VisualMode
+} from './RtsSceneRenderer';
+import { FogColumn, RtsFogMemory } from './RtsFogMemory';
+import { RtsMinimap } from './RtsMinimap';
+import { ControlGroupMap, RtsCommandBar } from './RtsCommandBar';
+import { RtsAeRestockModal } from './RtsAeRestockModal';
 import { RtsInspectDrawer } from './RtsInspectDrawer';
 
 interface ActiveViewHandle {
@@ -22,6 +35,31 @@ interface ActiveViewHandle {
   decoder: RtsBinaryDecoder;
 }
 
+interface ContextMenuState {
+  clientX: number;
+  clientY: number;
+  worldPos: { x: number; y: number; z: number } | null;
+}
+
+const GROUPS_STORAGE_PREFIX = 'griddeck_rts_groups_';
+
+function loadGroups(anchorId: string): ControlGroupMap {
+  if (!anchorId) return {};
+  try {
+    const raw = localStorage.getItem(GROUPS_STORAGE_PREFIX + anchorId);
+    return raw ? (JSON.parse(raw) as ControlGroupMap) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveGroups(anchorId: string, groups: ControlGroupMap): void {
+  if (!anchorId) return;
+  try {
+    localStorage.setItem(GROUPS_STORAGE_PREFIX + anchorId, JSON.stringify(groups));
+  } catch { /* ignore */ }
+}
+
 export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: PanelProps) {
   const [anchors, setAnchors] = useState<RtsAnchorInfo[]>([]);
   const [selectedAnchorId, setSelectedAnchorId] = useState<string>('');
@@ -30,31 +68,37 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
   const [gtAvailable, setGtAvailable] = useState<boolean>(false);
   const [viewStatus, setViewStatus] = useState<string>('待选择 RTS 节点');
   const [contextLost, setContextLost] = useState<boolean>(false);
-  const [stats, setStats] = useState<{ chunks: number; visibleVoxels: number; fps: number }>({
-    chunks: 0,
-    visibleVoxels: 0,
-    fps: 0
+  const [stats, setStats] = useState<{ chunks: number; visibleVoxels: number; fps: number; loadedTextures: number }>({
+    chunks: 0, visibleVoxels: 0, fps: 0, loadedTextures: 0
   });
 
-  // Y-axis slice slider state (D4-A: instant preview while dragging + on-demand view.slice on release)
+  // RTS-2 Visual & Camera Dual Modes
+  const rtsTierParams = (effectiveParams?.rts || {}) as Record<string, unknown>;
+  const renderQuality = typeof rtsTierParams.renderQuality === 'string' ? rtsTierParams.renderQuality : 'medium';
+  const tierVisualMode: VisualMode = rtsTierParams.visualMode === 'tactical' || tierPreset === 'L1' ? 'tactical' : 'textures';
+  const [visualMode, setVisualMode] = useState<VisualMode>(tierVisualMode);
+  const [cameraMode, setCameraMode] = useState<CameraMode>('ortho');
+  const [userVisualOverride, setUserVisualOverride] = useState<boolean>(false);
+
+  // Y-axis slice slider state (D4-A)
   const [yMin, setYMin] = useState<number>(0);
   const [yMax, setYMax] = useState<number>(255);
   const [sliceBusy, setSliceBusy] = useState<boolean>(false);
 
   // Layer toggles
   const [layers, setLayers] = useState<LayerFilter>({
-    terrain: true,
-    building: true,
-    machine: true,
-    pipe: true,
-    ae: true,
-    fluid: true,
-    entities: true,
-    unloaded: true,
-    mobileRings: true
+    terrain: true, building: true, machine: true, pipe: true,
+    ae: true, fluid: true, entities: true, unloaded: true, mobileRings: true, markers: true
   });
 
-  // Inspector & machine list state
+  // Selection, Control Groups & Context Menu (RTS-2)
+  const [selectedMachines, setSelectedMachines] = useState<Array<{ x: number; y: number; z: number }>>([]);
+  const [boxDragRect, setBoxDragRect] = useState<BoxSelectRect | null>(null);
+  const [controlGroups, setControlGroups] = useState<ControlGroupMap>({});
+  const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
+  const [controlBusy, setControlBusy] = useState<boolean>(false);
+
+  // Inspector, Machine List, Markers & AE Status
   const [inspectedBlock, setInspectedBlock] = useState<RtsBlockInspect | null>(null);
   const [inspectLoading, setInspectLoading] = useState<boolean>(false);
   const [inspectError, setInspectError] = useState<string | null>(null);
@@ -62,8 +106,17 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
   const [machineTotal, setMachineTotal] = useState<number>(0);
   const [faultCount, setFaultCount] = useState<number>(0);
   const [machineFilter, setMachineFilter] = useState<string>('all');
+  const [markers, setMarkers] = useState<RtsMarkerInfo[]>([]);
+  const [aeAvailable, setAeAvailable] = useState<boolean>(false);
+  const [aeRestockTarget, setAeRestockTarget] = useState<string | null>(null);
 
-  // OP settings modal
+  // Minimap & Fog of War state
+  const [camState, setCamState] = useState({ relX: 0, relZ: 0, yaw: Math.PI / 4, halfSpan: 20 });
+  const [liveEntities, setLiveEntities] = useState<RtsEntityMarker[]>([]);
+  const [liveMachineOverlays, setLiveMachineOverlays] = useState<RtsMachineOverlay[]>([]);
+  const [minimapTick, setMinimapTick] = useState(0);
+
+  // Settings & Banner
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [settings, setSettings] = useState<RtsSettings | null>(null);
   const [settingsSaving, setSettingsSaving] = useState<boolean>(false);
@@ -73,36 +126,118 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
   const rendererRef = useRef<RtsSceneRenderer | null>(null);
   const activeViewRef = useRef<ActiveViewHandle | null>(null);
   const activeAnchorRef = useRef<RtsAnchorInfo | null>(null);
+  const machinesRef = useRef<RtsMachineInfo[]>([]);
+  const selectedMachinesRef = useRef<Array<{ x: number; y: number; z: number }>>([]);
+  const controlGroupsRef = useRef<ControlGroupMap>({});
+  const fogMemoryRef = useRef<RtsFogMemory | null>(null);
+  const liveColsRef = useRef<Map<string, FogColumn>>(new Map());
+  const lastGroupRecallRef = useRef<{ slot: number; ts: number }>({ slot: 0, ts: 0 });
 
-  const rtsTierParams = (effectiveParams?.rts || {}) as Record<string, unknown>;
-  const renderQuality = typeof rtsTierParams.renderQuality === 'string' ? rtsTierParams.renderQuality : 'medium';
+  machinesRef.current = machines;
+  selectedMachinesRef.current = selectedMachines;
+  controlGroupsRef.current = controlGroups;
 
-  // ---- 1. Mount & Dispose Three.js Renderer cleanly (R4) ----
+  const requireModules = settings ? settings.requireNodeToolModules : true;
+  const allowRemoteFix = settings ? settings.allowRemoteMaintenanceFix : false;
+  const nodeMods = activeAnchor?.modules || [];
+  const hasMallet = !requireModules || nodeMods.includes('mallet');
+  const hasTool = !requireModules || nodeMods.includes('tool');
+  const hasAeLink = !requireModules || nodeMods.includes('aelink');
+
+  // ---- 1. Mount & Dispose Three.js Renderer + IndexedDB Fog Memory ----
   useEffect(() => {
     const el = viewportRef.current;
     if (!el) return;
+    const fog = new RtsFogMemory();
+    fogMemoryRef.current = fog;
+
     const renderer = new RtsSceneRenderer(el, {
-      onBlockPick: (wx, wy, wz) => {
-        void inspectCoordinates(wx, wy, wz);
+      onBlockPick: (wx, wy, wz, shiftKey, isDbl) => {
+        setCtxMenu(null);
+        void handleSinglePick(wx, wy, wz, shiftKey, isDbl);
+      },
+      onBoxSelect: (list, shiftKey) => {
+        setCtxMenu(null);
+        applyMachineSelection(list, shiftKey);
+      },
+      onRightClickContext: (clientX, clientY, hitWorld) => {
+        setCtxMenu({ clientX, clientY, worldPos: hitWorld });
+      },
+      onBoxDragChange: (rect) => setBoxDragRect(rect),
+      onCameraMoved: (relX, relZ, yaw, halfSpan) => setCamState({ relX, relZ, yaw, halfSpan }),
+      onTopColumnsUpdated: (cols) => {
+        liveColsRef.current = cols;
+        fog.mergeLiveColumns(cols);
+        setMinimapTick((t) => t + 1);
       },
       onContextLost: (lost) => setContextLost(lost),
       onStats: (s) => setStats(s)
     });
     rendererRef.current = renderer;
     renderer.setRenderQuality(renderQuality);
+    renderer.setVisualMode(visualMode);
+    renderer.setCameraMode(cameraMode);
     renderer.setLayers(layers);
 
     return () => {
       void closeCurrentView();
       renderer.dispose();
       rendererRef.current = null;
+      fog.dispose();
+      fogMemoryRef.current = null;
     };
   }, []);
 
-  // Sync render quality & effective tier changes
+  // Global RTS hotkeys: O (ortho/persp), V (textures/tactical), Ctrl+1..9 / 1..9 (groups), Esc (clear)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const k = e.key.toLowerCase();
+      if (k === 'escape') {
+        setCtxMenu(null);
+        applyMachineSelection([], false);
+      } else if (k === 'o') {
+        setCameraMode((prev) => {
+          const next: CameraMode = prev === 'ortho' ? 'perspective' : 'ortho';
+          rendererRef.current?.setCameraMode(next);
+          return next;
+        });
+      } else if (k === 'v') {
+        setUserVisualOverride(true);
+        setVisualMode((prev) => {
+          const next: VisualMode = prev === 'textures' ? 'tactical' : 'textures';
+          rendererRef.current?.setVisualMode(next);
+          return next;
+        });
+      } else if (k >= '1' && k <= '9') {
+        const slot = Number(k);
+        if (e.ctrlKey) {
+          e.preventDefault();
+          bindControlGroup(slot);
+        } else {
+          const now = performance.now();
+          const isDouble = lastGroupRecallRef.current.slot === slot && (now - lastGroupRecallRef.current.ts < 420);
+          lastGroupRecallRef.current = { slot, ts: now };
+          recallControlGroup(slot, isDouble);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  // Sync tier params
   useEffect(() => {
     rendererRef.current?.setRenderQuality(renderQuality);
   }, [renderQuality]);
+
+  useEffect(() => {
+    if (!userVisualOverride) {
+      setVisualMode(tierVisualMode);
+      rendererRef.current?.setVisualMode(tierVisualMode);
+    }
+  }, [tierVisualMode, userVisualOverride]);
 
   useEffect(() => {
     const tierMaxR = typeof rtsTierParams.maxVisibleRadius === 'number' ? rtsTierParams.maxVisibleRadius : null;
@@ -114,7 +249,36 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
     }
   }, [tierPreset, rtsTierParams.maxVisibleRadius, rtsTierParams.showPipes]);
 
-  // ---- 2. Poll anchor list (supports live fixed upgrades + mobile rts.anchor.v1 overlays per R8) ----
+  // ---- 2. Poll Anchors, Settings & Markers ----
+  async function fetchSettingsQuiet() {
+    try {
+      const res = await socket.request('ext.rts.settings.get', { payload: {} }, 3000);
+      const p = (res.payload || res) as unknown as RtsSettings;
+      if (p && typeof p.maxRadius === 'number') setSettings(p);
+    } catch { /* ignore */ }
+  }
+
+  async function fetchAeStatus(anchorId?: string) {
+    try {
+      const res = await socket.request('ext.rts.ae.status', { payload: { anchorId: anchorId || '' } }, 3000);
+      const p = (res.payload || res) as Record<string, unknown>;
+      setAeAvailable(Boolean(p.aeAvailable));
+    } catch { /* ignore */ }
+  }
+
+  async function fetchMarkers(dim?: number) {
+    try {
+      const payload = dim !== undefined ? { dim } : {};
+      const res = await socket.request('ext.rts.markers.list', { payload }, 3000);
+      const p = (res.payload || res) as Record<string, unknown>;
+      if (p.ok && Array.isArray(p.markers)) {
+        const list = p.markers as RtsMarkerInfo[];
+        setMarkers(list);
+        rendererRef.current?.setMarkers(list);
+      }
+    } catch { /* ignore */ }
+  }
+
   async function fetchAnchors(autoSelect = false) {
     try {
       const res = await socket.request('ext.rts.nodes.list', { payload: {} }, 4000);
@@ -128,7 +292,6 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
         const preferred = list.find((a) => a.kind === 'fixed' && a.loaded) || list[0];
         setSelectedAnchorId(preferred.anchorId);
       }
-      // Keep active anchor info synced if it changed (e.g. upgraded T1->T2->T3)
       const cur = activeAnchorRef.current;
       if (cur) {
         const fresh = list.find((a) => a.anchorId === cur.anchorId);
@@ -143,36 +306,32 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
           }
         }
       }
-    } catch {
-      // ignore transient reconnect hiccups
-    }
+    } catch { /* ignore */ }
   }
 
   useEffect(() => {
+    void fetchSettingsQuiet();
     void fetchAnchors(true);
     const timer = window.setInterval(() => {
       void fetchAnchors(false);
-    }, 2500);
+    }, 3000);
     return () => window.clearInterval(timer);
   }, []);
 
-  // ---- 3. Open / Close per-session isolated RTS viewing stream (D1-A) ----
+  // ---- 3. Open / Close Per-Session Isolated RTS View (D1-A) ----
   async function closeCurrentView(): Promise<void> {
     const h = activeViewRef.current;
     activeViewRef.current = null;
     if (!h) return;
     h.offBinary();
     h.decoder.dispose();
-    try {
-      await socket.request('unsubscribe', { topic: h.topic }, 2000);
-    } catch { /* ignore */ }
-    try {
-      await socket.request('ext.rts.view.close', { payload: { viewId: h.viewId } }, 2000);
-    } catch { /* ignore */ }
+    try { await socket.request('unsubscribe', { topic: h.topic }, 2000); } catch { /* ignore */ }
+    try { await socket.request('ext.rts.view.close', { payload: { viewId: h.viewId } }, 2000); } catch { /* ignore */ }
   }
 
   async function openAnchorView(anchorId: string): Promise<void> {
     await closeCurrentView();
+    applyMachineSelection([], false);
     if (!anchorId) {
       setActiveAnchor(null);
       activeAnchorRef.current = null;
@@ -187,6 +346,8 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
     setYMin(0);
     setYMax(255);
     rendererRef.current?.setYRange(0, 255);
+    setControlGroups(loadGroups(anchorId));
+    void fogMemoryRef.current?.loadForAnchor(anchorId).then(() => setMinimapTick((t) => t + 1));
 
     try {
       const openRes = await socket.request('ext.rts.view.open', { payload: { anchorId } }, 5000);
@@ -216,41 +377,28 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
       }
 
       const decoder = new RtsBinaryDecoder(viewId, epoch, {
-        onPaletteUpdated: (pal) => {
-          rendererRef.current?.setPalette(pal);
-        },
-        onChunkVoxels: (cx, cz, rev, packed) => {
-          rendererRef.current?.applyChunkVoxels(cx, cz, rev, packed);
-        },
-        onSliceVoxels: (sliceSeq, sMin, sMax, cx, cz, packed) => {
-          rendererRef.current?.applySliceVoxels(sliceSeq, sMin, sMax, cx, cz, packed);
-        },
+        onPaletteUpdated: (pal) => rendererRef.current?.setPalette(pal),
+        onChunkVoxels: (cx, cz, rev, packed) => rendererRef.current?.applyChunkVoxels(cx, cz, rev, packed),
+        onSliceVoxels: (sliceSeq, sMin, sMax, cx, cz, packed) => rendererRef.current?.applySliceVoxels(sliceSeq, sMin, sMax, cx, cz, packed),
         onEntities: (ents, machs) => {
+          setLiveEntities(ents);
+          setLiveMachineOverlays(machs);
           rendererRef.current?.updateEntitiesAndMachines(ents, machs);
         },
-        onUnloadedChunks: (list) => {
-          rendererRef.current?.updateUnloadedChunks(list);
-        },
-        onNeedResync: () => {
-          void triggerSync(viewId, epoch, decoder);
-        }
+        onUnloadedChunks: (list) => rendererRef.current?.updateUnloadedChunks(list),
+        onNeedResync: () => { void triggerSync(viewId, epoch, decoder); }
       });
 
       const offBinary = socket.onBinaryChannel(binaryChannel, decoder.handleFrame);
       activeViewRef.current = {
-        viewId,
-        epoch,
-        topic,
-        binaryChannel,
-        anchorId,
-        effectiveRadius: effR,
-        offBinary,
-        decoder
+        viewId, epoch, topic, binaryChannel, anchorId, effectiveRadius: effR, offBinary, decoder
       };
 
       setViewStatus(`实时流已连接 · CH#${binaryChannel}`);
       await triggerSync(viewId, epoch, decoder);
       void refreshMachinesList(anchorId, viewId, machineFilter);
+      void fetchAeStatus(anchorId);
+      void fetchMarkers(anchor.dim);
     } catch (e: unknown) {
       setViewStatus(`连接异常: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -259,23 +407,152 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
   async function triggerSync(viewId: string, epoch: number, decoder: RtsBinaryDecoder): Promise<void> {
     try {
       await socket.request('ext.rts.node.sync', {
-        payload: {
-          viewId,
-          epoch,
-          knownPaletteRev: decoder.paletteRev,
-          knownChunks: decoder.getKnownChunksObject()
-        }
+        payload: { viewId, epoch, knownPaletteRev: decoder.paletteRev, knownChunks: decoder.getKnownChunksObject() }
       }, 4000);
     } catch { /* ignore */ }
   }
 
   useEffect(() => {
-    if (selectedAnchorId) {
-      void openAnchorView(selectedAnchorId);
-    }
+    if (selectedAnchorId) void openAnchorView(selectedAnchorId);
   }, [selectedAnchorId]);
 
-  // ---- 4. Y-axis Slider (D4-A: live preview + server Y-slice fill on release) ----
+  // ---- 4. Classic RTS Selection, Double-Click Same-Type & Control Groups ----
+  function applyMachineSelection(coords: Array<{ x: number; y: number; z: number }>, additive: boolean) {
+    setSelectedMachines((prev) => {
+      const map = new Map<string, { x: number; y: number; z: number }>();
+      if (additive) {
+        for (const c of prev) map.set(`${c.x},${c.y},${c.z}`, c);
+      }
+      for (const c of coords) {
+        const k = `${c.x},${c.y},${c.z}`;
+        if (additive && map.has(k) && coords.length === 1) map.delete(k);
+        else map.set(k, c);
+      }
+      const next = Array.from(map.values());
+      rendererRef.current?.setMultiSelectedBlocks(next);
+      return next;
+    });
+  }
+
+  async function handleSinglePick(wx: number, wy: number, wz: number, shiftKey: boolean, isDoubleClick: boolean) {
+    const block = await inspectCoordinates(wx, wy, wz);
+    if (block && block.machine && block.machine.kind !== 'pipe') {
+      if (isDoubleClick) {
+        // Reign of Nether style: double-click selects all visible machines of the same MetaTileID/displayName!
+        const targetMte = block.machine.metaTileId;
+        const targetName = block.machine.displayName;
+        const matched = machinesRef.current
+          .filter((m) => m.kind !== 'pipe' && (targetMte >= 0 ? m.metaTileId === targetMte : m.displayName === targetName))
+          .map((m) => ({ x: m.x, y: m.y, z: m.z }));
+        applyMachineSelection(matched.length > 0 ? matched : [{ x: wx, y: wy, z: wz }], shiftKey);
+        setBanner(`双击选中同类机器 ${matched.length} 台`);
+      } else {
+        applyMachineSelection([{ x: wx, y: wy, z: wz }], shiftKey);
+      }
+    } else if (!shiftKey) {
+      applyMachineSelection([], false);
+    }
+  }
+
+  function bindControlGroup(slot: number) {
+    const anchor = activeAnchorRef.current;
+    if (!anchor) return;
+    const sel = selectedMachinesRef.current;
+    const next: ControlGroupMap = { ...controlGroupsRef.current, [slot]: sel };
+    setControlGroups(next);
+    saveGroups(anchor.anchorId, next);
+    setBanner(sel.length > 0 ? `已将 ${sel.length} 台机器绑定到编队 [${slot}]` : `已清空编队 [${slot}]`);
+  }
+
+  function recallControlGroup(slot: number, focus: boolean) {
+    const list = controlGroupsRef.current[slot] || [];
+    if (list.length === 0) return;
+    applyMachineSelection(list, false);
+    if (focus) {
+      let sx = 0, sy = 0, sz = 0;
+      for (const c of list) { sx += c.x; sy += c.y; sz += c.z; }
+      rendererRef.current?.focusWorldBlock(
+        Math.round(sx / list.length),
+        Math.round(sy / list.length),
+        Math.round(sz / list.length)
+      );
+    }
+  }
+
+  // ---- 5. Batch GT5U Control Execution ----
+  async function executeBatchAction(action: string, customTargets?: Array<{ x: number; y: number; z: number }>) {
+    const anchor = activeAnchorRef.current;
+    const targets = customTargets || selectedMachinesRef.current;
+    if (!anchor || targets.length === 0) return;
+    setCtxMenu(null);
+    setControlBusy(true);
+    try {
+      const res = await socket.request('ext.rts.control.batch', {
+        payload: { anchorId: anchor.anchorId, action, targets }
+      }, 6000);
+      const p = (res.payload || res) as Record<string, unknown>;
+      if (!p.ok) {
+        setBanner(`执行受阻 [${String(p.code || 'err')}]: ${String(p.message || '失败')}`);
+      } else {
+        const okCount = Number(p.succeeded || 0);
+        const failCount = Number(p.failed || 0);
+        setBanner(`指令 ${action} 完成：成功 ${okCount} 台` + (failCount > 0 ? `，失败/跳过 ${failCount} 台` : ''));
+        void refreshMachinesList();
+        if (targets.length === 1) {
+          void inspectCoordinates(targets[0].x, targets[0].y, targets[0].z);
+        }
+      }
+    } catch (e: unknown) {
+      setBanner(`控制请求失败: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setControlBusy(false);
+    }
+  }
+
+  // ---- 6. Tactical Markers & Zones ----
+  async function createTacticalMarker(kind: 'rally' | 'alert' | 'zone', pos?: { x: number; y: number; z: number } | null) {
+    const anchor = activeAnchorRef.current;
+    if (!anchor) return;
+    setCtxMenu(null);
+    const p = pos || (inspectedBlock ? { x: inspectedBlock.x, y: inspectedBlock.y, z: inspectedBlock.z } : { x: anchor.x, y: anchor.y, z: anchor.z });
+    const defaultLabel = kind === 'rally' ? '集结点' : kind === 'alert' ? '警报/待修' : '规划区';
+    const name = window.prompt(`输入${defaultLabel}名称：`, `${defaultLabel} (${p.x},${p.z})`);
+    if (!name || !name.trim()) return;
+    try {
+      const res = await socket.request('ext.rts.markers.upsert', {
+        payload: {
+          anchorId: anchor.anchorId,
+          kind,
+          name: name.trim(),
+          dim: anchor.dim,
+          x: kind === 'zone' ? p.x - 4 : p.x,
+          y: p.y,
+          z: kind === 'zone' ? p.z - 4 : p.z,
+          x2: kind === 'zone' ? p.x + 4 : p.x,
+          z2: kind === 'zone' ? p.z + 4 : p.z,
+          radius: 4
+        }
+      }, 4000);
+      const out = (res.payload || res) as Record<string, unknown>;
+      if (out.ok) {
+        setBanner(`已保存战术标记「${name.trim()}」`);
+        void fetchMarkers(anchor.dim);
+      }
+    } catch (e: unknown) {
+      setBanner(`保存标记失败: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  async function deleteTacticalMarker(id: string) {
+    try {
+      await socket.request('ext.rts.markers.delete', { payload: { id } }, 4000);
+      void fetchMarkers(activeAnchorRef.current?.dim);
+    } catch (e: unknown) {
+      setBanner(`删除标记失败: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  // ---- 7. Y-Slice, Inspect, Machines, Rename, OP Settings ----
   function handleYChange(nextMin: number, nextMax: number) {
     const a = Math.max(0, Math.min(255, nextMin));
     const b = Math.max(a, Math.min(255, nextMax));
@@ -294,47 +571,33 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
     setSliceBusy(true);
     try {
       await socket.request('ext.rts.view.slice', {
-        payload: {
-          viewId: h.viewId,
-          epoch: h.epoch,
-          yMin: nextMin,
-          yMax: nextMax
-        }
+        payload: { viewId: h.viewId, epoch: h.epoch, yMin: nextMin, yMax: nextMax }
       }, 4000);
-    } catch {
-      // ignore transient errors
-    } finally {
-      setSliceBusy(false);
-    }
+    } catch { /* ignore */ } finally { setSliceBusy(false); }
   }
 
-  // ---- 5. Block Inspection & Machine List ----
-  async function inspectCoordinates(wx: number, wy: number, wz: number): Promise<void> {
+  async function inspectCoordinates(wx: number, wy: number, wz: number): Promise<RtsBlockInspect | null> {
     const anchor = activeAnchorRef.current;
     const h = activeViewRef.current;
-    if (!anchor) return;
+    if (!anchor) return null;
     setInspectLoading(true);
     setInspectError(null);
     try {
       const res = await socket.request('ext.rts.inspect.block', {
-        payload: {
-          anchorId: anchor.anchorId,
-          viewId: h?.viewId || '',
-          dim: anchor.dim,
-          x: wx,
-          y: wy,
-          z: wz
-        }
+        payload: { anchorId: anchor.anchorId, viewId: h?.viewId || '', dim: anchor.dim, x: wx, y: wy, z: wz }
       }, 4000);
       const p = (res.payload || res) as Record<string, unknown>;
       if (!p.ok) {
         setInspectedBlock(null);
         setInspectError(`[${String(p.code || 'error')}] ${String(p.message || '检视失败')}`);
-      } else {
-        setInspectedBlock(p.block as RtsBlockInspect);
+        return null;
       }
+      const blk = p.block as RtsBlockInspect;
+      setInspectedBlock(blk);
+      return blk;
     } catch (e: unknown) {
       setInspectError(e instanceof Error ? e.message : String(e));
+      return null;
     } finally {
       setInspectLoading(false);
     }
@@ -346,13 +609,7 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
     const f = filter ?? machineFilter;
     try {
       const res = await socket.request('ext.rts.machines.list', {
-        payload: {
-          anchorId: aid,
-          viewId: viewId || activeViewRef.current?.viewId || '',
-          status: f,
-          page: 1,
-          pageSize: 100
-        }
+        payload: { anchorId: aid, viewId: viewId || activeViewRef.current?.viewId || '', status: f, page: 1, pageSize: 200 }
       }, 4000);
       const p = (res.payload || res) as Record<string, unknown>;
       if (p.ok) {
@@ -380,8 +637,7 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
   async function openOpSettings() {
     try {
       const res = await socket.request('ext.rts.settings.get', { payload: {} }, 4000);
-      const p = (res.payload || res) as unknown as RtsSettings;
-      setSettings(p);
+      setSettings((res.payload || res) as unknown as RtsSettings);
       setSettingsOpen(true);
     } catch (e: unknown) {
       setBanner(`读取配置失败: ${e instanceof Error ? e.message : String(e)}`);
@@ -395,8 +651,9 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
       const res = await socket.request('ext.rts.settings.set', { payload: settings }, 4000);
       setSettings((res.payload || res) as unknown as RtsSettings);
       setSettingsOpen(false);
-      setBanner('已保存 RTS 全局配额配置');
+      setBanner('已保存 RTS 全局配额与模块门禁配置');
       void fetchAnchors(false);
+      void fetchAeStatus(activeAnchorRef.current?.anchorId);
     } catch (e: unknown) {
       setBanner(`保存失败: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -412,15 +669,19 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
     });
   }
 
+  const selBoxStyle = boxDragRect
+    ? `left:${Math.min(boxDragRect.x1, boxDragRect.x2)}px;top:${Math.min(boxDragRect.y1, boxDragRect.y2)}px;width:${Math.abs(boxDragRect.x2 - boxDragRect.x1)}px;height:${Math.abs(boxDragRect.y2 - boxDragRect.y1)}px;`
+    : '';
+
   return (
-    <div class="rts-root">
+    <div class="rts-root" onClick={() => ctxMenu && setCtxMenu(null)}>
       {/* Top Toolbar */}
       <div class="rts-toolbar card">
-        <div class="row" style="gap:8px;flex:1;min-width:260px">
+        <div class="row" style="gap:6px;flex:1;min-width:260px">
           <select
             value={selectedAnchorId}
             onChange={(e) => setSelectedAnchorId((e.target as HTMLSelectElement).value)}
-            style="min-width:240px"
+            style="min-width:230px"
           >
             {anchors.length === 0 && <option value="">暂无 RTS 节点（请在游戏内放置 RTS 指挥节点）</option>}
             {anchors.map((a) => (
@@ -437,84 +698,102 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
           {activeAnchor && activeAnchor.kind === 'fixed' && (
             <button class="btn" onClick={handleRenameNode}>改名</button>
           )}
-          <button class="btn" onClick={() => rendererRef.current?.resetCamera()}>重置视角 (R)</button>
-          <button class="btn" onClick={() => rendererRef.current?.setTopDownView()}>俯视</button>
+          <button
+            class={`btn ${cameraMode === 'ortho' ? 'active' : ''}`}
+            title="快捷键 O 切换 45° 正交 RTS 视角 / 自由透视"
+            onClick={() => {
+              const next: CameraMode = cameraMode === 'ortho' ? 'perspective' : 'ortho';
+              setCameraMode(next);
+              rendererRef.current?.setCameraMode(next);
+            }}
+          >
+            {cameraMode === 'ortho' ? '正交 45° (O)' : '自由透视 (O)'}
+          </button>
+          <button
+            class={`btn ${visualMode === 'textures' ? 'active' : ''}`}
+            title="快捷键 V 切换客户端真实方块贴图 / 工业战术简模"
+            onClick={() => {
+              setUserVisualOverride(true);
+              const next: VisualMode = visualMode === 'textures' ? 'tactical' : 'textures';
+              setVisualMode(next);
+              rendererRef.current?.setVisualMode(next);
+            }}
+          >
+            {visualMode === 'textures' ? `真实贴图 (${stats.loadedTextures})` : '战术简模 (V)'}
+          </button>
+          <button class="btn" onClick={() => rendererRef.current?.resetCamera()}>重置 (R)</button>
           {hello.user.op && (
-            <button class="btn" onClick={openOpSettings}>OP 配额设置</button>
+            <button class="btn" onClick={openOpSettings}>OP 配置</button>
           )}
         </div>
 
-        <div class="row" style="gap:8px;font-size:12.5px">
-          <span class={`badge ${gtAvailable ? 'b-ok' : 'b-warn'}`}>
-            GT5U {gtAvailable ? '已桥接' : '未检测到'}
-          </span>
+        <div class="row" style="gap:7px;font-size:12px">
+          <span class={`badge ${gtAvailable ? 'b-ok' : 'b-warn'}`}>GT5U {gtAvailable ? '已桥接' : '未检测'}</span>
           <span class="badge b-info">圆柱 r={effectiveRadius}</span>
-          <span class="muted">
-            区块 {stats.chunks} · 体素 {stats.visibleVoxels.toLocaleString()} · {stats.fps} FPS
-          </span>
+          <span class="muted">区块 {stats.chunks} · 体素 {stats.visibleVoxels.toLocaleString()} · {stats.fps} FPS</span>
           <span class="muted">{viewStatus}</span>
         </div>
       </div>
 
       {banner && (
-        <div class="card" style="padding:8px 12px;margin-bottom:10px;border-color:var(--cyan);display:flex;justify-content:space-between;align-items:center">
+        <div class="card" style="padding:7px 12px;margin-bottom:8px;border-color:var(--cyan);display:flex;justify-content:space-between;align-items:center">
           <span>{banner}</span>
-          <button class="btn" style="padding:3px 8px" onClick={() => setBanner('')}>关闭</button>
+          <button class="btn" style="padding:2px 8px;font-size:12px" onClick={() => setBanner('')}>关闭</button>
         </div>
       )}
 
       {contextLost && (
-        <div class="card error-boundary" style="padding:10px 14px;margin-bottom:10px">
+        <div class="card error-boundary" style="padding:9px 14px;margin-bottom:8px">
           WebGL 上下文已丢失，正在等待浏览器恢复渲染…
         </div>
       )}
 
       {/* Main 3-Column Tactical Layout */}
       <div class="rts-workspace">
-        {/* Left Control Rail: Y-Slice + Layers */}
+        {/* Left Control Rail */}
         <aside class="rts-left-rail">
+          <div class="rts-section-title">节点插件模块</div>
+          <div class="row" style="gap:4px;margin-bottom:12px">
+            <span class={`badge ${hasMallet ? 'b-ok' : ''}`} title="RTS 软锤控制模块卡 (meta 3)">
+              {hasMallet ? '✓ 软锤' : '✕ 软锤'}
+            </span>
+            <span class={`badge ${hasTool ? 'b-ok' : ''}`} title="RTS 维护与调校模块卡 (meta 4)">
+              {hasTool ? '✓ 维护' : '✕ 维护'}
+            </span>
+            <span class={`badge ${hasAeLink && aeAvailable ? 'b-ok' : ''}`} title="RTS 物流联动模块卡 (meta 5)">
+              {hasAeLink && aeAvailable ? '✓ AE联动' : '✕ AE联动'}
+            </span>
+            {!requireModules && <span class="badge b-warn">OP免卡模式</span>}
+          </div>
+
           <div class="rts-section-title">Y 轴剖面切层 (D4-A)</div>
-          <div class="muted" style="font-family:var(--mono);font-size:12px;margin-bottom:6px">
-            Y: {yMin} .. {yMax} {sliceBusy ? '· 补片扫描中…' : ''}
+          <div class="muted" style="font-family:var(--mono);font-size:12px;margin-bottom:5px">
+            Y: {yMin} .. {yMax} {sliceBusy ? '· 扫描中…' : ''}
           </div>
-          <div class="field" style="margin-bottom:8px">
-            <label class="muted" style="font-size:11.5px">上限 yMax ({yMax})</label>
-            <input
-              type="range"
-              min={0}
-              max={255}
-              value={yMax}
+          <div class="field" style="margin-bottom:6px">
+            <label class="muted" style="font-size:11px">上限 yMax ({yMax})</label>
+            <input type="range" min={0} max={255} value={yMax}
               onInput={(e) => handleYChange(yMin, Number((e.target as HTMLInputElement).value))}
-              onChange={(e) => void commitYSlice(yMin, Number((e.target as HTMLInputElement).value))}
-            />
+              onChange={(e) => void commitYSlice(yMin, Number((e.target as HTMLInputElement).value))} />
           </div>
-          <div class="field" style="margin-bottom:8px">
-            <label class="muted" style="font-size:11.5px">下限 yMin ({yMin})</label>
-            <input
-              type="range"
-              min={0}
-              max={255}
-              value={yMin}
+          <div class="field" style="margin-bottom:6px">
+            <label class="muted" style="font-size:11px">下限 yMin ({yMin})</label>
+            <input type="range" min={0} max={255} value={yMin}
               onInput={(e) => handleYChange(Number((e.target as HTMLInputElement).value), yMax)}
-              onChange={(e) => void commitYSlice(Number((e.target as HTMLInputElement).value), yMax)}
-            />
+              onChange={(e) => void commitYSlice(Number((e.target as HTMLInputElement).value), yMax)} />
           </div>
-          <div class="row" style="gap:4px;margin-bottom:14px">
-            <button class="btn" style="padding:3px 7px;font-size:11.5px" onClick={() => { handleYChange(0, 255); void commitYSlice(0, 255); }}>全高</button>
-            <button class="btn" style="padding:3px 7px;font-size:11.5px" onClick={() => {
+          <div class="row" style="gap:4px;margin-bottom:12px">
+            <button class="btn" style="padding:3px 6px;font-size:11px" onClick={() => { handleYChange(0, 255); void commitYSlice(0, 255); }}>全高</button>
+            <button class="btn" style="padding:3px 6px;font-size:11px" onClick={() => {
               const ay = activeAnchor?.y ?? 64;
-              const lo = Math.max(0, ay - 24);
-              const hi = Math.min(255, ay + 4);
-              handleYChange(lo, hi);
-              void commitYSlice(lo, hi);
-            }}>地下剖面</button>
-            <button class="btn" style="padding:3px 7px;font-size:11.5px" onClick={() => {
+              handleYChange(Math.max(0, ay - 24), Math.min(255, ay + 4));
+              void commitYSlice(Math.max(0, ay - 24), Math.min(255, ay + 4));
+            }}>地下</button>
+            <button class="btn" style="padding:3px 6px;font-size:11px" onClick={() => {
               const ay = activeAnchor?.y ?? 64;
-              const lo = Math.max(0, ay - 4);
-              const hi = Math.min(255, ay + 40);
-              handleYChange(lo, hi);
-              void commitYSlice(lo, hi);
-            }}>地表建筑</button>
+              handleYChange(Math.max(0, ay - 4), Math.min(255, ay + 40));
+              void commitYSlice(Math.max(0, ay - 4), Math.min(255, ay + 40));
+            }}>地表</button>
           </div>
 
           <div class="rts-section-title">沙盘图层</div>
@@ -528,7 +807,8 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
               ['fluid', '流体'],
               ['entities', '实时实体标记'],
               ['unloaded', '未加载区块框'],
-              ['mobileRings', '移动锚点范围圈']
+              ['mobileRings', '移动锚点范围圈'],
+              ['markers', '战术标记与规划区']
             ] as Array<[keyof LayerFilter, string]>).map(([k, label]) => (
               <label key={k} class="rts-check">
                 <input type="checkbox" checked={layers[k]} onChange={() => toggleLayer(k)} />
@@ -536,35 +816,49 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
               </label>
             ))}
           </div>
-
-          {activeAnchor && (
-            <div class="rts-anchor-meta">
-              <div class="rts-section-title" style="margin-top:12px">当前节点信息</div>
-              <div class="muted" style="font-size:12px;line-height:1.6">
-                <div>类型：{activeAnchor.kind === 'fixed' ? `固定节点 T${activeAnchor.tier}` : `移动锚点 (${activeAnchor.ownerExt})`}</div>
-                <div>坐标：D{activeAnchor.dim} ({activeAnchor.x}, {activeAnchor.y}, {activeAnchor.z})</div>
-                <div>强载区块：{activeAnchor.forcedChunks} {activeAnchor.hasChunkLoader ? '(常驻卡)' : '(按需)'}</div>
-                {activeAnchor.ownerPlayer && <div>放置者：{activeAnchor.ownerPlayer}</div>}
-              </div>
-            </div>
-          )}
         </aside>
 
-        {/* Center 3D WebGL Viewport */}
+        {/* Center 3D WebGL Viewport + Box Selection Marquee + Floating 2D Tactical Minimap */}
         <div class="rts-viewport-wrap">
           <div ref={viewportRef} class="rts-viewport-canvas" />
+
+          {boxDragRect && <div class="rts-box-select" style={selBoxStyle} />}
+
           <div class="rts-controls-hint">
-            左键拖动平移 · 右键/Shift 旋转 · 滚轮缩放 · WASD/QE 移动 · 点击体素检视
+            左键点选/拖框多选 · 双击选同类 · 右键指令菜单/拖拽旋转 · 中键或WASD平移 · O正交 · V贴图
           </div>
+
+          {activeAnchor && (
+            <RtsMinimap
+              originX={activeAnchor.x}
+              originZ={activeAnchor.z}
+              dim={activeAnchor.dim}
+              effectiveRadius={effectiveRadius}
+              maxRadius={activeAnchor.radius}
+              cameraRelX={camState.relX}
+              cameraRelZ={camState.relZ}
+              cameraYaw={camState.yaw}
+              cameraHalfSpan={camState.halfSpan}
+              fogMemory={fogMemoryRef.current?.getAll() || new Map()}
+              liveColumns={liveColsRef.current}
+              machines={liveMachineOverlays}
+              entities={liveEntities}
+              markers={markers}
+              mobileAnchors={anchors}
+              renderTick={minimapTick}
+              onJumpToRelative={(rx, rz) => rendererRef.current?.panToRelative(rx, rz)}
+            />
+          )}
+
           {anchors.length === 0 && (
             <div class="rts-empty-overlay">
               <div style="font-size:16px;font-weight:700;color:var(--cyan);margin-bottom:6px">尚未发现 RTS 指挥节点</div>
-              <div class="muted">请在游戏内放置 <code>RTS 指挥节点（GridDeck）</code> 方块，或由扩展通过 <code>rts.anchor.v1</code> 注册移动锚点。</div>
+              <div class="muted">请在游戏内放置 <code>RTS 指挥节点（GridDeck）</code> 方块。</div>
             </div>
           )}
         </div>
 
-        {/* Right Read-Only Inspector & Machine List */}
+        {/* Right Inspector, Machine List & Markers Drawer */}
         <RtsInspectDrawer
           block={inspectedBlock}
           inspectLoading={inspectLoading}
@@ -573,62 +867,134 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
           machineTotal={machineTotal}
           faultCount={faultCount}
           machineFilter={machineFilter}
+          markers={markers}
+          hasMallet={hasMallet}
+          hasTool={hasTool}
+          hasAeLink={hasAeLink}
+          aeAvailable={aeAvailable}
+          allowRemoteFix={allowRemoteFix}
+          controlBusy={controlBusy}
           onChangeFilter={(f) => {
             setMachineFilter(f);
             void refreshMachinesList(undefined, undefined, f);
           }}
           onFocusMachine={(m) => {
             rendererRef.current?.focusWorldBlock(m.x, m.y, m.z);
+            applyMachineSelection([{ x: m.x, y: m.y, z: m.z }], false);
             void inspectCoordinates(m.x, m.y, m.z);
           }}
           onRefreshMachines={() => void refreshMachinesList()}
+          onQuickMachineAction={(x, y, z, act) => void executeBatchAction(act, [{ x, y, z }])}
+          onOpenAeRestockForBlock={(label) => setAeRestockTarget(label)}
+          onFocusMarker={(mk) => rendererRef.current?.focusWorldBlock(mk.x, mk.y, mk.z)}
+          onDeleteMarker={(id) => void deleteTacticalMarker(id)}
         />
       </div>
+
+      {/* Bottom Classic RTS Command Bar */}
+      <RtsCommandBar
+        selectedCount={selectedMachines.length}
+        controlGroups={controlGroups}
+        hasMallet={hasMallet}
+        hasTool={hasTool}
+        hasAeLink={hasAeLink}
+        aeAvailable={aeAvailable}
+        allowRemoteFix={allowRemoteFix}
+        busy={controlBusy}
+        onAction={(act) => void executeBatchAction(act)}
+        onOpenAeRestock={() => setAeRestockTarget(selectedMachines.length > 0 ? `批量选中 ${selectedMachines.length} 台机器` : (activeAnchor?.name || 'RTS 沙盘'))}
+        onPlaceMarkerMode={(kind) => void createTacticalMarker(kind)}
+        onClearSelection={() => applyMachineSelection([], false)}
+        onRecallGroup={recallControlGroup}
+        onBindGroup={bindControlGroup}
+      />
+
+      {/* Right-Click Tactical Context Menu */}
+      {ctxMenu && (
+        <div
+          class="ae-ctx-menu"
+          style={`left:${Math.min(window.innerWidth - 220, ctxMenu.clientX)}px;top:${Math.min(window.innerHeight - 280, ctxMenu.clientY)}px`}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div class="muted" style="padding:3px 6px;font-size:11.5px;border-bottom:1px solid var(--border);margin-bottom:3px">
+            {selectedMachines.length > 0
+              ? `战术指令 · 已选 ${selectedMachines.length} 台机器`
+              : ctxMenu.worldPos ? `地图指令 @ (${ctxMenu.worldPos.x},${ctxMenu.worldPos.y},${ctxMenu.worldPos.z})` : '战术菜单'}
+          </div>
+          {selectedMachines.length > 0 && (
+            <>
+              <button class="btn" disabled={!hasMallet} onClick={() => void executeBatchAction('enable')}>▶ 批量软锤启动</button>
+              <button class="btn danger" disabled={!hasMallet} onClick={() => void executeBatchAction('disable')}>⏸ 批量软锤暂停</button>
+              <button class="btn" disabled={!hasTool} onClick={() => void executeBatchAction('muffle_on')}>🔇 批量开启消音</button>
+              <button class="btn" disabled={!hasTool} onClick={() => void executeBatchAction('check_structure')}>🔍 批量复查多方块结构</button>
+              {aeAvailable && (
+                <button class="btn primary" disabled={!hasAeLink} onClick={() => { setCtxMenu(null); setAeRestockTarget(`批量选中 ${selectedMachines.length} 台机器`); }}>✦ 联动 AE 补货下单</button>
+              )}
+            </>
+          )}
+          <button class="btn" onClick={() => void createTacticalMarker('rally', ctxMenu.worldPos)}>🚩 在此插集结点</button>
+          <button class="btn" onClick={() => void createTacticalMarker('alert', ctxMenu.worldPos)}>⚠ 在此插警报标记</button>
+          <button class="btn" onClick={() => void createTacticalMarker('zone', ctxMenu.worldPos)}>▢ 在此创建规划区</button>
+          {ctxMenu.worldPos && (
+            <button class="btn" onClick={() => { rendererRef.current?.focusWorldBlock(ctxMenu.worldPos!.x, ctxMenu.worldPos!.y, ctxMenu.worldPos!.z); setCtxMenu(null); }}>⌖ 居中镜头到此</button>
+          )}
+        </div>
+      )}
+
+      {/* Cross-Extension AE Restock Modal */}
+      {aeRestockTarget !== null && activeAnchor && (
+        <RtsAeRestockModal
+          anchorId={activeAnchor.anchorId}
+          sourceLabel={aeRestockTarget}
+          onClose={() => setAeRestockTarget(null)}
+          onOrderSuccess={(msg) => setBanner(msg)}
+        />
+      )}
 
       {/* OP Settings Modal */}
       {settingsOpen && settings && (
         <div class="ae-modal-backdrop" onClick={() => setSettingsOpen(false)}>
-          <div class="ae-modal" style="max-width:460px" onClick={(e) => e.stopPropagation()}>
-            <h3 style="margin-top:0;color:var(--cyan)">RTS 沙盘全局配额配置（OP）</h3>
+          <div class="ae-modal" style="max-width:480px" onClick={(e) => e.stopPropagation()}>
+            <h3 style="margin-top:0;color:var(--cyan)">RTS 沙盘全局配额与模块门禁配置（OP）</h3>
             <div class="field">
               <label>最大水平圆柱半径 (8..64)</label>
-              <input
-                type="number"
-                value={settings.maxRadius}
-                onInput={(e) => setSettings({ ...settings, maxRadius: Number((e.target as HTMLInputElement).value) })}
-              />
+              <input type="number" value={settings.maxRadius}
+                onInput={(e) => setSettings({ ...settings, maxRadius: Number((e.target as HTMLInputElement).value) })} />
             </div>
             <div class="field">
               <label>单节点最大强载区块数 (0..81)</label>
-              <input
-                type="number"
-                value={settings.maxForcedChunksPerNode}
-                onInput={(e) => setSettings({ ...settings, maxForcedChunksPerNode: Number((e.target as HTMLInputElement).value) })}
-              />
+              <input type="number" value={settings.maxForcedChunksPerNode}
+                onInput={(e) => setSettings({ ...settings, maxForcedChunksPerNode: Number((e.target as HTMLInputElement).value) })} />
             </div>
             <div class="field">
               <label>全局最大强载区块数 (0..256)</label>
-              <input
-                type="number"
-                value={settings.maxForcedChunksGlobal}
-                onInput={(e) => setSettings({ ...settings, maxForcedChunksGlobal: Number((e.target as HTMLInputElement).value) })}
-              />
+              <input type="number" value={settings.maxForcedChunksGlobal}
+                onInput={(e) => setSettings({ ...settings, maxForcedChunksGlobal: Number((e.target as HTMLInputElement).value) })} />
+            </div>
+            <div class="field">
+              <label>单次批量控制机器上限 (1..128)</label>
+              <input type="number" value={settings.maxBatchControlCount}
+                onInput={(e) => setSettings({ ...settings, maxBatchControlCount: Number((e.target as HTMLInputElement).value) })} />
             </div>
             <div class="field">
               <label>每会话二进制预算 (Bytes/s)</label>
-              <input
-                type="number"
-                value={settings.sessionBinaryBudgetBytesPerSec}
-                onInput={(e) => setSettings({ ...settings, sessionBinaryBudgetBytesPerSec: Number((e.target as HTMLInputElement).value) })}
-              />
+              <input type="number" value={settings.sessionBinaryBudgetBytesPerSec}
+                onInput={(e) => setSettings({ ...settings, sessionBinaryBudgetBytesPerSec: Number((e.target as HTMLInputElement).value) })} />
             </div>
-            <label class="rts-check" style="margin-bottom:14px">
-              <input
-                type="checkbox"
-                checked={settings.allowPersistentChunkLoading}
-                onChange={(e) => setSettings({ ...settings, allowPersistentChunkLoading: (e.target as HTMLInputElement).checked })}
-              />
+            <label class="rts-check" style="margin-bottom:8px">
+              <input type="checkbox" checked={settings.allowPersistentChunkLoading}
+                onChange={(e) => setSettings({ ...settings, allowPersistentChunkLoading: (e.target as HTMLInputElement).checked })} />
               <span>允许 RTS 区块常驻升级卡生效</span>
+            </label>
+            <label class="rts-check" style="margin-bottom:8px">
+              <input type="checkbox" checked={settings.requireNodeToolModules}
+                onChange={(e) => setSettings({ ...settings, requireNodeToolModules: (e.target as HTMLInputElement).checked })} />
+              <span>强制校验节点已安装软锤/维护/AE联动模块卡（关闭则全局免卡解锁）</span>
+            </label>
+            <label class="rts-check" style="margin-bottom:14px">
+              <input type="checkbox" checked={settings.allowRemoteMaintenanceFix}
+                onChange={(e) => setSettings({ ...settings, allowRemoteMaintenanceFix: (e.target as HTMLInputElement).checked })} />
+              <span>允许远程免耗维护修复 fixAllIssues（默认关闭，保护 GTNH 生存平衡）</span>
             </label>
             <div class="row" style="justify-content:flex-end">
               <button class="btn" onClick={() => setSettingsOpen(false)}>取消</button>

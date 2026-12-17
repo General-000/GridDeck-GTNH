@@ -1,8 +1,15 @@
 package com.general000.griddeck.ext.rts.bridge.block;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.nbt.NBTTagList;
+import net.minecraft.nbt.NBTTagString;
 import net.minecraft.tileentity.TileEntity;
 
 import com.general000.griddeck.ext.rts.service.RtsGeometry;
@@ -21,12 +28,14 @@ public class TileRtsNode extends TileEntity {
     private static final String NBT_OWNER_PLAYER = "GridDeckRtsOwnerPlayer";
     private static final String NBT_TIER = "GridDeckRtsTier";
     private static final String NBT_CHUNK_LOADER = "GridDeckRtsChunkLoader";
+    private static final String NBT_MODULES = "GridDeckRtsModules";
 
     private String nodeId;
     private String customName = "";
     private String ownerPlayer = "";
     private int tier = 1;
     private boolean hasChunkLoader = false;
+    private final Set<String> modules = new LinkedHashSet<String>();
 
     @Override
     public boolean canUpdate() {
@@ -106,6 +115,34 @@ public class TileRtsNode extends TileEntity {
         syncTableIfServer();
     }
 
+    public boolean hasModule(String modId) {
+        return modId != null && modules.contains(modId);
+    }
+
+    public boolean installModule(String modId) {
+        if (modId == null || modId.trim().isEmpty()) return false;
+        boolean added = modules.add(modId.trim());
+        if (added) {
+            markDirty();
+            syncTableIfServer();
+        }
+        return added;
+    }
+
+    public boolean removeModule(String modId) {
+        if (modId == null) return false;
+        boolean removed = modules.remove(modId);
+        if (removed) {
+            markDirty();
+            syncTableIfServer();
+        }
+        return removed;
+    }
+
+    public List<String> getModulesSnapshot() {
+        return Collections.unmodifiableList(new ArrayList<String>(modules));
+    }
+
     public int getDimensionId() {
         return (worldObj != null && worldObj.provider != null) ? worldObj.provider.dimensionId : 0;
     }
@@ -172,6 +209,16 @@ public class TileRtsNode extends TileEntity {
         if (nbt.hasKey(NBT_CHUNK_LOADER)) {
             this.hasChunkLoader = nbt.getBoolean(NBT_CHUNK_LOADER);
         }
+        this.modules.clear();
+        if (nbt.hasKey(NBT_MODULES, 9)) {
+            NBTTagList list = nbt.getTagList(NBT_MODULES, 8);
+            for (int i = 0; i < list.tagCount(); i++) {
+                String m = list.getStringTagAt(i);
+                if (m != null && !m.trim().isEmpty()) {
+                    this.modules.add(m.trim());
+                }
+            }
+        }
         if (worldObj != null && !worldObj.isRemote && !isInvalid()) {
             RtsNodeAnchorTable.onTileLoadedOrUpdated(this);
         }
@@ -189,6 +236,13 @@ public class TileRtsNode extends TileEntity {
         }
         nbt.setInteger(NBT_TIER, getTier());
         nbt.setBoolean(NBT_CHUNK_LOADER, hasChunkLoader);
+        if (!modules.isEmpty()) {
+            NBTTagList list = new NBTTagList();
+            for (String m : modules) {
+                list.appendTag(new NBTTagString(m));
+            }
+            nbt.setTag(NBT_MODULES, list);
+        }
     }
 
     private static String newShortId() {

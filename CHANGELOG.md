@@ -2,6 +2,25 @@
 
 All notable changes to **GridDeck（网格中枢）** are documented in this file.
 
+## [1.0.0-alpha.7] - 2026-12-17 (`ext.rts` RTS-2 Web RTS 沙盘强化、真实方块贴图、插件化工具模块与 GT5U 调度)
+
+### Added & Changed
+- **双视觉渲染模式（真实 Minecraft 方块贴图 ↔ 工业战术简模）**：
+  - 复用 `AssetCacheService` + `IconSyncNetwork` 同步机制，新增通用 `bface:<reg>@<meta>` 描述符与客户端 `ClientIconRenderer.renderBlockFaceStripPng`（独立 `48×16` FBO 渲染 `[顶面|侧面|底面]` 三面贴图条，自动中立化草/叶染色并兼容 GT5U 自定义方块回退）。
+  - 前端 `RtsTextureAtlas` 将已同步方块面贴图动态打包至 `1024×1024` `NearestFilter` 像素图集；`RtsSceneRenderer` 通过自定义双模式着色器（`V` 键或按钮零延迟切换）实现真实方块贴图与工业战术简模无感切换，未缓存或无客户端在线时优雅回退至 `MapColor` 且零 404。
+  - 节点方块 `BlockRtsNode` 兼容追加 3 种插件化工具模块卡（`ItemRtsUpgradeCard` `meta 3/4/5`：`mallet` 软锤启停模块、`tool` 检修与工具模块、`aelink` AE 联动模块），支持右键插入、潜行空手按后进先出顺序弹出、破坏安全掉落与 NBT 持久化；支持 OP 配置 `requireNodeToolModules`（默认 `true`）与 `allowRemoteMaintenanceFix`（默认 `false` 保护 GTNH 平衡性）。
+- **GT5U 反射控制、批量工厂调度与跨扩展 AE 补货**：
+  - `Gt5uReflectAdapter` 扩展缓存 GT5U 2.9.0 反射句柄：`enableWorking/disableWorking`、`isMuffled/setMuffler/setMuffled`、`privateAccess/getOwnerName`、6 工具维护缺项（`mWrench..mCrowbar` + `hasMaintenanceChecks`）、批处理模式、机器模式切换、销毁模式、结构重检 `checkStructure` 与 `fixAllIssues`，严格拒绝管道且遵守私有锁归属校验。
+  - 新增 `RtsControlService`（`ext.rts.control.batch`）：逐目标验证节点模块权限、圆柱边界、私有锁、单次批量上限 64 台、每用户每 10 秒 10 次限流与服务端审计日志。
+  - 新增 `RtsAeBridgeService`（`ext.rts.ae.status/query/order`）：零 `ext.ae` Java 导入，严格通过 `ContractBus` 调用 `ae.storage.query.v1` 与 `ae.craft.v1` 在沙盘内直接一键查询/补货。
+- **经典 RTS 操控体验、2D 战术小地图、3 级战争迷雾与持久化战术标记**：
+  - `RtsSceneRenderer` 升级为 **45° 正交 RTS 视角（默认）↔ 自由透视视角（`O` 键切换）**，支持左键单选、左键拖拽 2D→3D 框选多台 GT 机器、双击同类全选、`Ctrl+1..9` / `1..9` 编队（双击聚焦）、中键/`Space`+左键/WASD 平移、右键拖拽旋转、短按右键呼出战术指令菜单。
+  - 新增右下角 `RtsMinimap` 2D 战术小地图 + `RtsFogMemory`（浏览器 IndexedDB 按锚点持久化 3 级战争迷雾：未探索黑曜石色 / 已探索暗灰历史 / 当前圆柱视野高亮），支持点击与拖拽联动 3D 镜头跳转。
+  - 新增底部 `RtsCommandBar`（编队槽位 + 节点模块指示灯 + 批量 GT 控制 + 标记/AE 补货快捷入口）、升级 `RtsInspectDrawer`（6 工具维护故障徽章 + 实时单机控制 + 标记页签）与 `RtsAeRestockModal`。
+  - 新增按存档隔离的 `<worldDir>/data/griddeck_rts_markers.json` 战术标记/规划区存储（`rally`/`alert`/`zone`）及宿主校验的公开跨扩展契约 **`rts.marker.v1`**（附 `ExampleExtension` OP 专享 `ext.example.test_rts_marker` 验收入口）。
+- **Verification & Bundle Budget**:
+  - 新增 `RtsControlUnitTest` 并扩展 `RtsServicesUnitTest`；前端主壳维持 `14.05 KB gz (< 15 KiB)`，`RtsSandboxPanel` 独立懒加载（`159 KB gz`）。
+
 ## [1.0.0-alpha.6] - 2026-12-17 (Core API v2 Platform Increment + `ext.rts` RTS-1 3D Base Sandbox & `rts.anchor.v1`)
 
 ### Added & Fixed

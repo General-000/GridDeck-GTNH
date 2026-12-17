@@ -4,3 +4,6 @@ tile.griddeck.rts_node.name=RTS 指挥节点（GridDeck）
 item.griddeck.rts_upgrade_card.t2.name=RTS 范围升级卡 T2（半径 32）
 item.griddeck.rts_upgrade_card.t3.name=RTS 范围升级卡 T3（半径 64）
 item.griddeck.rts_upgrade_card.chunk.name=RTS 区块常驻升级卡
+item.griddeck.rts_upgrade_card.mallet.name=RTS 软锤控制模块卡
+item.griddeck.rts_upgrade_card.tool.name=RTS 维护与调校模块卡
+item.griddeck.rts_upgrade_card.aelink.name=RTS 物流联动模块卡

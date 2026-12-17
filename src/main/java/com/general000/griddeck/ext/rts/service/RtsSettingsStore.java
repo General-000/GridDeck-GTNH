@@ -29,6 +29,9 @@ public final class RtsSettingsStore {
         public int maxForcedChunksGlobal = 64;
         public boolean allowPersistentChunkLoading = true;
         public int sessionBinaryBudgetBytesPerSec = 81_920; // 80 KiB/s conservative RTS share
+        public boolean requireNodeToolModules = true;
+        public boolean allowRemoteMaintenanceFix = false;
+        public int maxBatchControlCount = 64;
     }
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
@@ -56,11 +59,15 @@ public final class RtsSettingsStore {
         m.put("maxForcedChunksGlobal", Integer.valueOf(d.maxForcedChunksGlobal));
         m.put("allowPersistentChunkLoading", Boolean.valueOf(d.allowPersistentChunkLoading));
         m.put("sessionBinaryBudgetBytesPerSec", Integer.valueOf(d.sessionBinaryBudgetBytesPerSec));
+        m.put("requireNodeToolModules", Boolean.valueOf(d.requireNodeToolModules));
+        m.put("allowRemoteMaintenanceFix", Boolean.valueOf(d.allowRemoteMaintenanceFix));
+        m.put("maxBatchControlCount", Integer.valueOf(d.maxBatchControlCount));
         return m;
     }
 
     public synchronized Data update(Integer maxRadius, Integer maxForcedPerNode, Integer maxForcedGlobal,
-        Boolean allowPersistent, Integer sessionBudgetBps) {
+        Boolean allowPersistent, Integer sessionBudgetBps, Boolean requireModules, Boolean allowRemoteFix,
+        Integer maxBatchControl) {
         Data cur = this.data;
         Data next = new Data();
         next.maxRadius = maxRadius != null ? clamp(maxRadius.intValue(), 8, 64) : cur.maxRadius;
@@ -69,6 +76,9 @@ public final class RtsSettingsStore {
         next.maxForcedChunksGlobal = maxForcedGlobal != null ? clamp(maxForcedGlobal.intValue(), 0, 256) : cur.maxForcedChunksGlobal;
         next.allowPersistentChunkLoading = allowPersistent != null ? allowPersistent.booleanValue() : cur.allowPersistentChunkLoading;
         next.sessionBinaryBudgetBytesPerSec = sessionBudgetBps != null ? clamp(sessionBudgetBps.intValue(), 16_384, 393_216) : cur.sessionBinaryBudgetBytesPerSec;
+        next.requireNodeToolModules = requireModules != null ? requireModules.booleanValue() : cur.requireNodeToolModules;
+        next.allowRemoteMaintenanceFix = allowRemoteFix != null ? allowRemoteFix.booleanValue() : cur.allowRemoteMaintenanceFix;
+        next.maxBatchControlCount = maxBatchControl != null ? clamp(maxBatchControl.intValue(), 1, 128) : cur.maxBatchControlCount;
         this.data = next;
         save();
         return next;
@@ -84,6 +94,7 @@ public final class RtsSettingsStore {
                 loaded.maxForcedChunksPerNode = clamp(loaded.maxForcedChunksPerNode, 0, 81);
                 loaded.maxForcedChunksGlobal = clamp(loaded.maxForcedChunksGlobal, 0, 256);
                 loaded.sessionBinaryBudgetBytesPerSec = clamp(loaded.sessionBinaryBudgetBytesPerSec, 16_384, 393_216);
+                loaded.maxBatchControlCount = clamp(loaded.maxBatchControlCount <= 0 ? 64 : loaded.maxBatchControlCount, 1, 128);
                 this.data = loaded;
             }
         } catch (Exception e) {

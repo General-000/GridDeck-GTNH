@@ -411,6 +411,11 @@ public final class RtsServicesUnitTest {
             b.regName = "minecraft:stone"; b.displayName = "石头"; b.enName = "Stone"; b.category = "terrain";
             return b;
         }
+        @Override public com.general000.griddeck.ext.rts.model.RtsControlResult executeMachineAction(
+            int dim, int x, int y, int z, String action, String callerUser, boolean isOp, boolean allowRemoteFix) {
+            return com.general000.griddeck.ext.rts.model.RtsControlResult.ok(x, y, z, "ok", "idle");
+        }
+        @Override public File getWorldSaveDataDir() { return null; }
     }
 
     private static final class StubContext implements GridDeckContext {

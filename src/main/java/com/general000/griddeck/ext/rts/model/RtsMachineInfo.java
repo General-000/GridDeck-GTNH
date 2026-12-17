@@ -32,4 +32,15 @@ public final class RtsMachineInfo {
     public String shutDownReason;
     public boolean wasShutdown;
     public String ownerName;
+
+    // RTS-2 diagnostic & tool control state
+    public boolean muffled;
+    public boolean privateAccess;
+    public boolean supportsBatch;
+    public boolean batchMode;
+    public boolean supportsModeSwitch;
+    public int machineMode;
+    public String voidingMode;
+    public boolean hasMaintenanceChecks;
+    public java.util.List<String> maintMissing = new java.util.ArrayList<String>(); // wrench|screwdriver|soft_mallet|hard_hammer|soldering|crowbar
 }

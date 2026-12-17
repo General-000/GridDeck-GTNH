@@ -415,6 +415,10 @@ public final class RtsSurfaceScanner {
             String iconKey = (cat == RtsPaletteEntry.CAT_AE || cat == RtsPaletteEntry.CAT_NODE)
                 ? registerBlockIconAndName(block, regName, meta)
                 : null;
+            if (assets != null && regName != null && !regName.isEmpty()) {
+                // RTS-2: register 48x16 3-face strip descriptor for real block texture atlas mode
+                assets.registerIconDescriptor("bface:" + regName + "@" + meta, "block_face", regName, meta);
+            }
             cached = new CachedBlockMeta(key, cat, flags, rgb, enName, iconKey);
             blockMetaCache.putIfAbsent(key, cached);
         }

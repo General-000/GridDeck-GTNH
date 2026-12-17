@@ -43,6 +43,7 @@ public final class RtsNodeAnchorTable {
         public String ownerPlayer;
         public int tier;
         public boolean hasChunkLoader;
+        public List<String> modules = new ArrayList<String>();
         public long updatedAt;
 
         public String displayName() {
@@ -288,6 +289,7 @@ public final class RtsNodeAnchorTable {
         rec.ownerPlayer = te.getOwnerPlayer();
         rec.tier = te.getTier();
         rec.hasChunkLoader = te.hasChunkLoader();
+        rec.modules = new ArrayList<String>(te.getModulesSnapshot());
         rec.updatedAt = System.currentTimeMillis();
         return rec;
     }
@@ -328,6 +330,7 @@ public final class RtsNodeAnchorTable {
                         continue;
                     }
                     rec.tier = Math.max(1, Math.min(3, rec.tier));
+                    if (rec.modules == null) rec.modules = new ArrayList<String>();
                     INDEX.put(rec.anchorId, rec);
                 }
             }

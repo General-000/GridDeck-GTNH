@@ -1,11 +1,13 @@
 package com.general000.griddeck.ext.rts.bridge;
 
+import java.io.File;
 import java.util.List;
 import java.util.Set;
 
 import com.general000.griddeck.ext.rts.model.RtsAnchorInfo;
 import com.general000.griddeck.ext.rts.model.RtsBlockInspect;
 import com.general000.griddeck.ext.rts.model.RtsChunkSnapshot;
+import com.general000.griddeck.ext.rts.model.RtsControlResult;
 import com.general000.griddeck.ext.rts.model.RtsEntityMarker;
 
 /**
@@ -91,4 +93,14 @@ public interface RtsWorldBridge {
      * Returns {@code null} if the chunk is not loaded (never triggers chunk load). Main thread.
      */
     RtsBlockInspect inspectLoadedBlock(int dim, int x, int y, int z);
+
+    /**
+     * Executes a single safe GT5U tool/control action on an already-loaded block on the server main thread.
+     * Never triggers implicit chunk loads; marks chunk dirty on success.
+     */
+    RtsControlResult executeMachineAction(int dim, int x, int y, int z, String action,
+        String callerUser, boolean isOp, boolean allowRemoteFix);
+
+    /** Returns the active save's {@code <worldDir>/data} directory for per-save marker isolation (or null). */
+    File getWorldSaveDataDir();
 }

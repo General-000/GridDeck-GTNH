@@ -14,6 +14,7 @@ import java.util.regex.Pattern;
 import javax.imageio.ImageIO;
 
 import net.minecraft.block.Block;
+import net.minecraft.block.material.Material;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.OpenGlHelper;
 import net.minecraft.client.renderer.RenderHelper;
@@ -21,6 +22,7 @@ import net.minecraft.client.renderer.Tessellator;
 import net.minecraft.client.renderer.entity.RenderItem;
 import net.minecraft.client.renderer.texture.TextureMap;
 import net.minecraft.client.shader.Framebuffer;
+import net.minecraft.init.Blocks;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.util.IIcon;
@@ -107,6 +109,8 @@ public final class ClientIconRenderer {
 
     private Framebuffer fbo;
     private ByteBuffer pixelBuf;
+    private Framebuffer blockFaceFbo;
+    private ByteBuffer blockFaceBuf;
     private RenderItem renderItem;
 
     private ClientIconRenderer() {}
@@ -143,7 +147,9 @@ public final class ClientIconRenderer {
             }
             processed++;
             try {
-                byte[] png = renderIconPng(mc, desc);
+                byte[] png = "block_face".equals(desc.kind)
+                    ? renderBlockFaceStripPng(mc, desc)
+                    : renderIconPng(mc, desc);
                 if (png != null && png.length > 0 && png.length <= 16384) {
                     IconSyncNetwork.CHANNEL.sendToServer(new IconSyncNetwork.PacketUploadIcon(desc.key, png));
                 }
@@ -296,5 +302,173 @@ public final class ClientIconRenderer {
             }
         }
         return item != null ? new ItemStack(item, 1, Math.max(0, meta)) : null;
+    }
+
+    /**
+     * Renders a compact 48x16 horizontal 3-face strip PNG ([TOP 16x16 | SIDE 16x16 | BOTTOM 16x16]) for
+     * RTS-2 Web 3D real block texture atlasing. Falls back gracefully to isometric ItemStack rendering for
+     * custom/GT5U blocks whose {@code Block.getIcon()} is unavailable.
+     */
+    private byte[] renderBlockFaceStripPng(Minecraft mc, AssetCacheService.IconDescriptor desc) throws Exception {
+        final int w = 48;
+        final int h = 16;
+        if (blockFaceFbo == null) {
+            blockFaceFbo = new Framebuffer(w, h, true);
+            blockFaceFbo.setFramebufferColor(0.0F, 0.0F, 0.0F, 0.0F);
+        }
+        if (blockFaceBuf == null) {
+            blockFaceBuf = BufferUtils.createByteBuffer(w * h * 4);
+        }
+        if (renderItem == null) {
+            renderItem = new RenderItem();
+        }
+
+        Block block = resolveBlock(desc.regName);
+        int meta = Math.max(0, desc.meta);
+        boolean useItemFallback = (block == null) || "gregtech:gt.blockmachines".equals(desc.regName);
+        IIcon top = null;
+        IIcon side = null;
+        IIcon bottom = null;
+        if (!useItemFallback) {
+            top = safeBlockIcon(block, 1, meta);
+            side = safeBlockIcon(block, 2, meta);
+            bottom = safeBlockIcon(block, 0, meta);
+            if (top == null && side == null && bottom == null) {
+                useItemFallback = true;
+            } else {
+                if (top == null) top = side != null ? side : bottom;
+                if (side == null) side = top != null ? top : bottom;
+                if (bottom == null) bottom = side != null ? side : top;
+            }
+        }
+
+        ItemStack fallbackStack = useItemFallback ? resolveItemStack(desc.regName, meta) : null;
+        if (useItemFallback && fallbackStack == null) {
+            return null;
+        }
+
+        GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
+        GL11.glMatrixMode(GL11.GL_PROJECTION);
+        GL11.glPushMatrix();
+        GL11.glMatrixMode(GL11.GL_MODELVIEW);
+        GL11.glPushMatrix();
+        try {
+            blockFaceFbo.bindFramebuffer(true);
+            GL11.glClearColor(0.0F, 0.0F, 0.0F, 0.0F);
+            GL11.glClear(GL11.GL_COLOR_BUFFER_BIT | GL11.GL_DEPTH_BUFFER_BIT);
+
+            GL11.glMatrixMode(GL11.GL_PROJECTION);
+            GL11.glLoadIdentity();
+            GL11.glOrtho(0.0D, w, h, 0.0D, -1000.0D, 3000.0D);
+            GL11.glMatrixMode(GL11.GL_MODELVIEW);
+            GL11.glLoadIdentity();
+            GL11.glTranslatef(0.0F, 0.0F, -200.0F);
+
+            GL11.glEnable(GL11.GL_DEPTH_TEST);
+            GL11.glEnable(GL11.GL_BLEND);
+            GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+            GL11.glColor4f(1.0F, 1.0F, 1.0F, 1.0F);
+
+            if (!useItemFallback) {
+                mc.getTextureManager().bindTexture(TextureMap.locationBlocksTexture);
+                GL11.glDisable(GL11.GL_LIGHTING);
+                int topColor = resolveBlockFaceTint(block, meta, 1);
+                int sideColor = resolveBlockFaceTint(block, meta, 2);
+                int botColor = resolveBlockFaceTint(block, meta, 0);
+                drawIconTile(0, 0, 16, 16, top, topColor);
+                drawIconTile(16, 0, 16, 16, side, sideColor);
+                drawIconTile(32, 0, 16, 16, bottom, botColor);
+            } else {
+                RenderHelper.enableGUIStandardItemLighting();
+                renderItem.zLevel = 100.0F;
+                renderItem.renderItemAndEffectIntoGUI(mc.fontRenderer, mc.getTextureManager(), fallbackStack, 0, 0);
+                renderItem.renderItemAndEffectIntoGUI(mc.fontRenderer, mc.getTextureManager(), fallbackStack, 16, 0);
+                renderItem.renderItemAndEffectIntoGUI(mc.fontRenderer, mc.getTextureManager(), fallbackStack, 32, 0);
+                renderItem.zLevel = 0.0F;
+                RenderHelper.disableStandardItemLighting();
+            }
+
+            GL11.glFinish();
+            blockFaceBuf.clear();
+            GL11.glReadPixels(0, 0, w, h, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, blockFaceBuf);
+        } finally {
+            GL11.glMatrixMode(GL11.GL_MODELVIEW);
+            GL11.glPopMatrix();
+            GL11.glMatrixMode(GL11.GL_PROJECTION);
+            GL11.glPopMatrix();
+            GL11.glPopAttrib();
+            mc.getFramebuffer().bindFramebuffer(true);
+        }
+
+        BufferedImage img = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB);
+        boolean anyVisible = false;
+        for (int y = 0; y < h; y++) {
+            int srcY = h - 1 - y;
+            for (int x = 0; x < w; x++) {
+                int i = (srcY * w + x) * 4;
+                int r = blockFaceBuf.get(i) & 0xFF;
+                int g = blockFaceBuf.get(i + 1) & 0xFF;
+                int b = blockFaceBuf.get(i + 2) & 0xFF;
+                int a = blockFaceBuf.get(i + 3) & 0xFF;
+                if (a > 10) anyVisible = true;
+                img.setRGB(x, y, (a << 24) | (r << 16) | (g << 8) | b);
+            }
+        }
+        if (!anyVisible) return null;
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        ImageIO.write(img, "PNG", bos);
+        return bos.toByteArray();
+    }
+
+    private static void drawIconTile(int x, int y, int w, int h, IIcon icon, int rgb) {
+        if (icon == null) return;
+        float r = ((rgb >> 16) & 0xFF) / 255.0F;
+        float g = ((rgb >> 8) & 0xFF) / 255.0F;
+        float b = (rgb & 0xFF) / 255.0F;
+        GL11.glColor4f(r, g, b, 1.0F);
+        Tessellator tess = Tessellator.instance;
+        tess.startDrawingQuads();
+        tess.addVertexWithUV(x, y + h, 0, icon.getMinU(), icon.getMaxV());
+        tess.addVertexWithUV(x + w, y + h, 0, icon.getMaxU(), icon.getMaxV());
+        tess.addVertexWithUV(x + w, y, 0, icon.getMaxU(), icon.getMinV());
+        tess.addVertexWithUV(x, y, 0, icon.getMinU(), icon.getMinV());
+        tess.draw();
+    }
+
+    private static IIcon safeBlockIcon(Block block, int side, int meta) {
+        try {
+            return block.getIcon(side, meta);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static int resolveBlockFaceTint(Block block, int meta, int side) {
+        if (block == Blocks.grass) {
+            return side == 1 ? 0x7CBD6B : 0xFFFFFF;
+        }
+        if (block.getMaterial() == Material.leaves || block == Blocks.vine || block == Blocks.waterlily) {
+            return 0x5EA847;
+        }
+        if (block.getMaterial() == Material.water) {
+            return 0x3F76E4;
+        }
+        try {
+            int c = block.getRenderColor(meta) & 0xFFFFFF;
+            return c == 0 ? 0xFFFFFF : c;
+        } catch (Throwable ignored) {
+            return 0xFFFFFF;
+        }
+    }
+
+    private static Block resolveBlock(String regName) {
+        if (regName == null || regName.isEmpty()) return null;
+        int colon = regName.indexOf(':');
+        if (colon > 0) {
+            Block b = GameRegistry.findBlock(regName.substring(0, colon), regName.substring(colon + 1));
+            if (b != null) return b;
+        }
+        Object obj = Block.blockRegistry.getObject(regName);
+        return obj instanceof Block ? (Block) obj : null;
     }
 }
