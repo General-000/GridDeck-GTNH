@@ -22,6 +22,7 @@ export type CameraMode = 'ortho' | 'perspective';
 
 export interface RtsDroneOverlay {
   droneId: string;
+  vehicleClass?: string;
   name: string;
   tier: number;
   dim: number;
@@ -31,6 +32,7 @@ export interface RtsDroneOverlay {
   targetX: number;
   targetY: number;
   targetZ: number;
+  yaw?: number;
   mode: string;
   loaded: boolean;
   radius: number;
@@ -208,6 +210,7 @@ export class RtsSceneRenderer {
   private lastLeftClickTs = 0;
   private lastLeftClickPos: [number, number, number] | null = null;
   private readonly keysDown = new Set<string>();
+  private cameraKeysEnabled = true;
 
   private rafId = 0;
   private resizeRafId = 0;
@@ -375,6 +378,13 @@ export class RtsSceneRenderer {
   public setCameraMode(mode: CameraMode): void {
     this.cameraMode = mode;
     this.updateCameraTransform();
+  }
+
+  public setCameraKeysEnabled(enabled: boolean): void {
+    this.cameraKeysEnabled = enabled;
+    if (!enabled) {
+      this.keysDown.clear();
+    }
   }
 
   public setRenderQuality(quality: string): void {
@@ -634,39 +644,73 @@ export class RtsSceneRenderer {
       const ry = d.y - this.originY;
       const rz = d.z - this.originZ;
       const isSel = selSet.has(d.droneId);
-      const accent = isSel ? 0x34d399 : (d.tier >= 2 ? 0xe879f9 : 0x22d3ee);
+      const isGround = (d.vehicleClass || '').toLowerCase() === 'ground';
 
-      // Quad-rotor chassis silhouette (core + X-arms)
-      const coreGeo = new THREE.OctahedronGeometry(0.55, 0);
-      const coreMesh = new THREE.Mesh(coreGeo, new THREE.MeshBasicMaterial({ color: accent }));
-      coreMesh.position.set(rx, ry + 0.35, rz);
-      this.droneGroup.add(coreMesh);
+      if (isGround) {
+        // VEH-2 Armored Tracked Rover silhouette (distinct amber/cyan hull + twin treads + heading arrow)
+        const hullCol = isSel ? 0x34d399 : (d.tier >= 2 ? 0x22d3ee : 0xf59e0b);
+        const yawRad = -((d.yaw || 0) * Math.PI) / 180;
 
-      const armGeo = new THREE.BoxGeometry(1.5, 0.08, 0.14);
-      const armMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0 });
-      const arm1 = new THREE.Mesh(armGeo, armMat);
-      arm1.position.set(rx, ry + 0.35, rz);
-      arm1.rotation.y = Math.PI / 4;
-      this.droneGroup.add(arm1);
+        const body = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.55, 1.35), new THREE.MeshBasicMaterial({ color: hullCol }));
+        body.position.set(rx, ry + 0.35, rz);
+        body.rotation.y = yawRad;
+        this.droneGroup.add(body);
 
-      const arm2 = new THREE.Mesh(armGeo.clone(), armMat.clone());
-      arm2.position.set(rx, ry + 0.35, rz);
-      arm2.rotation.y = -Math.PI / 4;
-      this.droneGroup.add(arm2);
+        const treadGeo = new THREE.BoxGeometry(0.24, 0.32, 1.5);
+        const treadMat = new THREE.MeshBasicMaterial({ color: 0x1e293b });
+        const leftTread = new THREE.Mesh(treadGeo, treadMat);
+        leftTread.position.set(rx + Math.cos(yawRad) * 0.58, ry + 0.18, rz - Math.sin(yawRad) * 0.58);
+        leftTread.rotation.y = yawRad;
+        this.droneGroup.add(leftTread);
 
-      // Selection ground ring + vertical drop line
-      this.addCircleRingTo(this.droneGroup, d.x - this.originX - 0.5, ry + 0.05, d.z - this.originZ - 0.5, isSel ? 1.5 : 1.0, accent, 20);
+        const rightTread = new THREE.Mesh(treadGeo.clone(), treadMat.clone());
+        rightTread.position.set(rx - Math.cos(yawRad) * 0.58, ry + 0.18, rz + Math.sin(yawRad) * 0.58);
+        rightTread.rotation.y = yawRad;
+        this.droneGroup.add(rightTread);
 
-      // Flight path trajectory line while flying/patrolling/returning
+        // Forward heading indicator beam
+        const fwdX = -Math.sin(((d.yaw || 0) * Math.PI) / 180);
+        const fwdZ = Math.cos(((d.yaw || 0) * Math.PI) / 180);
+        const hdgGeo = new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(rx, ry + 0.68, rz),
+          new THREE.Vector3(rx + fwdX * 1.9, ry + 0.68, rz + fwdZ * 1.9)
+        ]);
+        this.droneGroup.add(new THREE.Line(hdgGeo, new THREE.LineBasicMaterial({ color: 0xfef08a })));
+
+        this.addCircleRingTo(this.droneGroup, d.x - this.originX - 0.5, ry + 0.08, d.z - this.originZ - 0.5, isSel ? 1.8 : 1.25, hullCol, 24);
+      } else {
+        const accent = isSel ? 0x34d399 : (d.tier >= 2 ? 0xe879f9 : 0x22d3ee);
+        // Quad-rotor chassis silhouette (core + X-arms)
+        const coreGeo = new THREE.OctahedronGeometry(0.55, 0);
+        const coreMesh = new THREE.Mesh(coreGeo, new THREE.MeshBasicMaterial({ color: accent }));
+        coreMesh.position.set(rx, ry + 0.35, rz);
+        this.droneGroup.add(coreMesh);
+
+        const armGeo = new THREE.BoxGeometry(1.5, 0.08, 0.14);
+        const armMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0 });
+        const arm1 = new THREE.Mesh(armGeo, armMat);
+        arm1.position.set(rx, ry + 0.35, rz);
+        arm1.rotation.y = Math.PI / 4;
+        this.droneGroup.add(arm1);
+
+        const arm2 = new THREE.Mesh(armGeo.clone(), armMat.clone());
+        arm2.position.set(rx, ry + 0.35, rz);
+        arm2.rotation.y = -Math.PI / 4;
+        this.droneGroup.add(arm2);
+
+        this.addCircleRingTo(this.droneGroup, d.x - this.originX - 0.5, ry + 0.05, d.z - this.originZ - 0.5, isSel ? 1.5 : 1.0, accent, 20);
+      }
+
+      // Flight / Drive path trajectory line while moving/patrolling/returning
       if (showFlightPath && (d.mode === 'moving' || d.mode === 'patrol' || d.mode === 'returning')) {
         const tx = d.targetX - this.originX;
         const ty = d.targetY - this.originY;
         const tz = d.targetZ - this.originZ;
         const lineGeo = new THREE.BufferGeometry().setFromPoints([
-          new THREE.Vector3(rx, ry + 0.35, rz),
-          new THREE.Vector3(tx, ty + 0.35, tz)
+          new THREE.Vector3(rx, ry + 0.45, rz),
+          new THREE.Vector3(tx, ty + 0.45, tz)
         ]);
-        const line = new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: isSel ? 0x34d399 : 0x38bdf8 }));
+        const line = new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: isSel ? 0x34d399 : (isGround ? 0xf59e0b : 0x38bdf8) }));
         this.droneGroup.add(line);
       }
     }
@@ -1108,6 +1152,7 @@ export class RtsSceneRenderer {
   private onKeyDown = (e: KeyboardEvent): void => {
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (!this.cameraKeysEnabled) return;
     const k = e.key.toLowerCase();
     if (k === 'r') {
       this.resetCamera();

@@ -45,7 +45,7 @@ registerPanel({
 
 registerPanel({
   key: 'vehicle.hangar',
-  title: '无人机机库',
+  title: '载具与无人机机库',
   extId: 'vehicle',
   render: (props) => <LazyPanel loader={loadVehiclePanel} props={props} />
 });

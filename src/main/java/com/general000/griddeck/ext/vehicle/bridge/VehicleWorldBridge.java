@@ -38,7 +38,7 @@ public interface VehicleWorldBridge {
 
     DroneInfo findDrone(String droneId, int maxMobileRadius);
 
-    ActionOutcome spawnDrone(int dim, double x, double y, double z, int tier, String owner, String name, int maxMobileRadius);
+    ActionOutcome spawnDrone(int dim, double x, double y, double z, int tier, String vehicleClass, String owner, String name, int maxMobileRadius);
 
     ActionOutcome commandMove(String droneId, double tx, double ty, double tz, int maxMobileRadius);
 
@@ -49,6 +49,8 @@ public interface VehicleWorldBridge {
     ActionOutcome commandSetPatrol(String droneId, List<DroneWaypoint> waypoints, int maxMobileRadius);
 
     ActionOutcome commandClearPatrol(String droneId, int maxMobileRadius);
+
+    ActionOutcome commandDirectDrive(String droneId, double throttle, double steer, boolean brake, int maxMobileRadius);
 
     ActionOutcome commandRecall(String droneId);
 

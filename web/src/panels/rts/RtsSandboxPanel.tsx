@@ -130,12 +130,17 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
   const [drones, setDrones] = useState<RtsDroneOverlay[]>([]);
   const [selectedDroneIds, setSelectedDroneIds] = useState<string[]>([]);
   const [followDroneId, setFollowDroneId] = useState<string | null>(null);
+  const [directDriveId, setDirectDriveId] = useState<string | null>(null);
   const dronesRef = useRef<RtsDroneOverlay[]>([]);
   const selectedDroneIdsRef = useRef<string[]>([]);
   const followDroneIdRef = useRef<string | null>(null);
+  const directDriveIdRef = useRef<string | null>(null);
+  const rtsDriveKeysRef = useRef<Set<string>>(new Set());
+  const rtsDrivePadRef = useRef<{ throttle: number; steer: number } | null>(null);
   dronesRef.current = drones;
   selectedDroneIdsRef.current = selectedDroneIds;
   followDroneIdRef.current = followDroneId;
+  directDriveIdRef.current = directDriveId;
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const rendererRef = useRef<RtsSceneRenderer | null>(null);
@@ -315,6 +320,73 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
   useEffect(() => {
     rendererRef.current?.updateDrones(drones, selectedDroneIds, showDronePaths);
   }, [drones, selectedDroneIds, showDronePaths, selectedAnchorId]);
+
+  // VEH-2 RTS 3D Direct-Drive WASD / Floating D-Pad controller
+  function sendRtsDrivePulse(droneId: string, throttle: number, steer: number, brake: boolean) {
+    void socket.request('ext.vehicle.vehicle.drive', {
+      payload: { droneId, throttle, steer, brake }
+    }, 2000).catch(() => {});
+  }
+
+  useEffect(() => {
+    rendererRef.current?.setCameraKeysEnabled(!directDriveId);
+    if (!directDriveId) {
+      rtsDriveKeysRef.current.clear();
+      rtsDrivePadRef.current = null;
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const k = e.key.toLowerCase();
+      if (k === 'escape') {
+        setDirectDriveId(null);
+        sendRtsDrivePulse(directDriveId, 0, 0, true);
+        return;
+      }
+      if (k === ' ') {
+        e.preventDefault();
+        rtsDriveKeysRef.current.clear();
+        sendRtsDrivePulse(directDriveId, 0, 0, true);
+        return;
+      }
+      if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
+        e.preventDefault();
+        rtsDriveKeysRef.current.add(k);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      rtsDriveKeysRef.current.delete(e.key.toLowerCase());
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    const timer = window.setInterval(() => {
+      const id = directDriveIdRef.current;
+      if (!id) return;
+      let thr = 0;
+      let str = 0;
+      const pad = rtsDrivePadRef.current;
+      if (pad) {
+        thr = pad.throttle;
+        str = pad.steer;
+      } else {
+        const ks = rtsDriveKeysRef.current;
+        if (ks.has('w') || ks.has('arrowup')) thr += 1;
+        if (ks.has('s') || ks.has('arrowdown')) thr -= 1;
+        if (ks.has('a') || ks.has('arrowleft')) str -= 1;
+        if (ks.has('d') || ks.has('arrowright')) str += 1;
+      }
+      if (thr !== 0 || str !== 0) {
+        sendRtsDrivePulse(id, thr, str, false);
+      }
+    }, 160);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.clearInterval(timer);
+      rendererRef.current?.setCameraKeysEnabled(true);
+    };
+  }, [directDriveId]);
 
   async function dispatchDronesTo(x: number, y: number, z: number, label: string) {
     if (!vehicleEnabled) return;
@@ -919,35 +991,60 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
 
           {vehicleEnabled && (
             <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border)">
-              <div class="rts-section-title">✈ 无人机编队 ({drones.filter((d) => d.loaded).length})</div>
+              <div class="rts-section-title">✈/🚜 载具编队 ({drones.filter((d) => d.loaded).length})</div>
               {drones.length === 0 ? (
-                <div class="muted" style="font-size:11.5px">暂无已部署无人机（在“无人机机库”或游戏内投放）</div>
+                <div class="muted" style="font-size:11.5px">暂无已部署载具（在“载具与无人机机库”或游戏内投放）</div>
               ) : (
                 <div style="display:flex;flex-direction:column;gap:5px">
                   {drones.map((d) => {
                     const sel = selectedDroneIds.includes(d.droneId);
                     const following = followDroneId === d.droneId;
+                    const driving = directDriveId === d.droneId;
+                    const isGround = (d.vehicleClass || '').toLowerCase() === 'ground';
                     const mobileAid = `mobile:vehicle:${d.droneId}`;
                     const hasMobileAnchor = anchors.some((a) => a.anchorId === mobileAid);
                     return (
-                      <div key={d.droneId} class={`rts-drone-item ${sel ? 'selected' : ''}`}>
+                      <div key={d.droneId} class={`rts-drone-item ${sel || driving ? 'selected' : ''}`}>
                         <div class="row" style="justify-content:space-between;gap:4px">
                           <button
                             class="btn"
                             style="flex:1;padding:2px 5px;font-size:11.5px;text-align:left;border:none;background:transparent"
                             onClick={() => setSelectedDroneIds((prev) => prev.includes(d.droneId) ? prev.filter((x) => x !== d.droneId) : [...prev, d.droneId])}
                           >
-                            <span style={`color:${sel ? '#34d399' : '#e879f9'};margin-right:4px`}>◆</span>
+                            <span style={`color:${sel ? '#34d399' : (isGround ? '#f59e0b' : '#e879f9')};margin-right:4px`}>{isGround ? '■' : '◆'}</span>
                             <strong>{d.name}</strong>
                           </button>
-                          <span class="muted" style="font-size:10.5px;font-family:var(--mono)">Mk.{d.tier}</span>
+                          <span class="muted" style="font-size:10.5px;font-family:var(--mono)">{isGround ? '陆' : '空'}{d.tier}</span>
                         </div>
-                        <div class="row" style="gap:3px;margin-top:3px">
+                        <div class="row" style="gap:3px;margin-top:3px;flex-wrap:wrap">
+                          {isGround && (
+                            <button
+                              class={`btn ${driving ? 'primary' : ''}`}
+                              style="padding:2px 5px;font-size:10.5px"
+                              disabled={!d.loaded}
+                              title="开启网页 WASD / 方向盘直控驾驶此陆地履带车并自动跟随视角"
+                              onClick={() => {
+                                if (driving) {
+                                  setDirectDriveId(null);
+                                  sendRtsDrivePulse(d.droneId, 0, 0, true);
+                                } else {
+                                  setDirectDriveId(d.droneId);
+                                  setFollowDroneId(d.droneId);
+                                  setSelectedDroneIds([d.droneId]);
+                                  if (activeAnchor) {
+                                    rendererRef.current?.panToRelative(d.x - activeAnchor.x, d.z - activeAnchor.z);
+                                  }
+                                }
+                              }}
+                            >
+                              {driving ? '🎮驾驶中' : '🎮直控'}
+                            </button>
+                          )}
                           <button
                             class={`btn ${following ? 'active' : ''}`}
                             style="padding:2px 5px;font-size:10.5px"
                             disabled={!d.loaded}
-                            title="锁定镜头实时跟随此无人机飞行"
+                            title="锁定镜头实时跟随此载具移动"
                             onClick={() => {
                               const next = following ? null : d.droneId;
                               setFollowDroneId(next);
@@ -962,7 +1059,7 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
                             <button
                               class={`btn ${selectedAnchorId === mobileAid ? 'active' : ''}`}
                               style="padding:2px 5px;font-size:10.5px"
-                              title="切换沙盘中心为此无人机的移动视野锚点"
+                              title="切换沙盘中心为此载具的移动视野锚点"
                               onClick={() => setSelectedAnchorId(mobileAid)}
                             >
                               📡视野
@@ -992,6 +1089,36 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
           )}
 
           {boxDragRect && <div class="rts-box-select" style={selBoxStyle} />}
+
+          {/* VEH-2 Floating RTS 3D Direct-Drive HUD */}
+          {directDriveId && (() => {
+            const drv = drones.find((x) => x.droneId === directDriveId);
+            if (!drv) return null;
+            const hold = (t: number, s: number) => { rtsDrivePadRef.current = { throttle: t, steer: s }; sendRtsDrivePulse(drv.droneId, t, s, false); };
+            const rel = () => { rtsDrivePadRef.current = null; sendRtsDrivePulse(drv.droneId, 0, 0, true); };
+            return (
+              <div class="rts-drive-hud">
+                <div class="row" style="justify-content:space-between;gap:6px">
+                  <strong style="font-size:12px;color:var(--amber)">🎮 {drv.name}</strong>
+                  <button class="btn" style="padding:1px 6px;font-size:10.5px" onClick={() => { setDirectDriveId(null); sendRtsDrivePulse(drv.droneId, 0, 0, true); }}>退出(Esc)</button>
+                </div>
+                <div class="muted" style="font-size:11px;font-family:var(--mono);margin-top:2px">
+                  ({drv.x.toFixed(1)}, {drv.y.toFixed(0)}, {drv.z.toFixed(1)}) · {Math.round(drv.yaw || 0)}°
+                </div>
+                <div class="veh-dpad">
+                  <div />
+                  <button class="btn" onPointerDown={() => hold(1, 0)} onPointerUp={rel} onPointerLeave={rel} onClick={() => sendRtsDrivePulse(drv.droneId, 1, 0, false)}>▲ W</button>
+                  <div />
+                  <button class="btn" onPointerDown={() => hold(0, -1)} onPointerUp={rel} onPointerLeave={rel} onClick={() => sendRtsDrivePulse(drv.droneId, 0, -1, false)}>◀ A</button>
+                  <button class="btn danger" onClick={() => sendRtsDrivePulse(drv.droneId, 0, 0, true)}>■</button>
+                  <button class="btn" onPointerDown={() => hold(0, 1)} onPointerUp={rel} onPointerLeave={rel} onClick={() => sendRtsDrivePulse(drv.droneId, 0, 1, false)}>▶ D</button>
+                  <div />
+                  <button class="btn" onPointerDown={() => hold(-1, 0)} onPointerUp={rel} onPointerLeave={rel} onClick={() => sendRtsDrivePulse(drv.droneId, -1, 0, false)}>▼ S</button>
+                  <div />
+                </div>
+              </div>
+            );
+          })()}
 
           <div class="rts-controls-hint">
             左键点选/拖框多选 · 双击选同类 · 右键指令菜单/拖拽旋转 · 中键或WASD平移 · O正交 · V贴图

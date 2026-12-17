@@ -10,3 +10,6 @@ item.griddeck.rts_upgrade_card.aelink.name=RTS 物流联动模块卡
 item.griddeck.scout_drone.mk1.name=侦察无人机 Mk.I（视野 12）
 item.griddeck.scout_drone.mk2.name=工业巡检无人机 Mk.II（视野 16）
 entity.griddeck.scout_drone.name=GridDeck 侦察无人机
+item.griddeck.ground_rover.mk1.name=重型履带巡逻车 Mk.I（视野 14）
+item.griddeck.ground_rover.mk2.name=重型工程勘探车 Mk.II（视野 18）
+entity.griddeck.ground_rover.name=GridDeck 重型履带工程车

@@ -10,3 +10,6 @@ item.griddeck.rts_upgrade_card.aelink.name=RTS AE Logistics Link Module Card
 item.griddeck.scout_drone.mk1.name=Scout Drone Mk.I (Radius 12)
 item.griddeck.scout_drone.mk2.name=Industrial Scout Drone Mk.II (Radius 16)
 entity.griddeck.scout_drone.name=GridDeck Scout Drone
+item.griddeck.ground_rover.mk1.name=Heavy Patrol Rover Mk.I (Radius 14)
+item.griddeck.ground_rover.mk2.name=Heavy Engineering Rover Mk.II (Radius 18)
+entity.griddeck.ground_rover.name=GridDeck Heavy Tracked Rover

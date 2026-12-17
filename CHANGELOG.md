@@ -2,6 +2,24 @@
 
 All notable changes to **GridDeck（网格中枢）** are documented in this file.
 
+## [1.0.0-alpha.9] - 2026-12-17 (`ext.vehicle` VEH-2 陆地履带载具、开阔地形路径点导航与网页方向直控)
+
+### Added
+- **`ext.vehicle` VEH-2 陆地载具与统一空地编队体系（Core 零改动、100% 向下兼容 VEH-1 存档与无人机）**：
+  - **游戏内陆地载具与渲染 (`ext/vehicle/bridge/` & `client/render/`)**：
+    - 注册 `ItemGroundRover`（`griddeck:ground_rover`：`meta 0` 重型履带巡逻车 Mk.I 视野 14 格 / 600K 能量；`meta 1` 重型工程勘探车 Mk.II 视野 18 格 / 1.5M 能量）与 `EntityGroundRover`（直接继承 `Entity`，规避 1.7.10 地面寻路死锁）。
+    - 实现确定性地面贴合物理：1 格台阶自动攀爬、温和下坡、前方高墙/熔岩/深水/>3 格陡崖安全制动（`OBSTACLE_HOLD`）、路径点 ±35°/±70° 自动侧向绕障、**未加载区块边缘零隐式加载护栏**（`EDGE_HOLD`）、基座 4 格自动快充（`+400/tick`）及潜行右键保留 NBT 安全回收。
+    - 新增客户端 `@SideOnly(Side.CLIENT)` 重型履带车渲染器 `RenderGroundRover`（双侧履带轮毂、装甲车体、双前照灯、顶置旋转雷达与模式 LED）。
+  - **统一载具桥接与网页方向直控 (`ext/vehicle/service/`)**：
+    - 新增 `GridDeckVehicleEntity` 统一抽象，空地载具共用 `<worldDir>/data/griddeck_vehicles.json` 持久化与 `rts.anchor.v1` 移动锚点同步（默认 `maxMobileRadius` 提升至 `18` 释放 Mk.II 陆地视野）。
+    - 新增低延迟直控 RPC **`ext.vehicle.vehicle.drive`**（`throttle`/`steer`/`brake`），内置 **650ms 失联/松键自动刹车护栏（Dead-Man Switch）**、独立高频限流桶（40 次/10 秒）、严格所有者/OP 归属校验与空中机型拒绝（`ground_only`）。
+    - `ext.vehicle.fleet.list` 与公开契约 `vehicle.fleet.v1` 新增 `vehicleClass`、`airCount`、`groundCount` 分类统计。
+  - **双网页面板直控驾驶体验**：
+    - `VehicleHangarPanel`（「载具与无人机机库」，`6.74 KiB gz`，主壳维持 `14.13 KiB gz < 15 KiB`）：新增全部/空中/陆地筛选、陆地载具 OP 投放、16 航点路径巡航编辑，以及支持键盘 WASD + 鼠标/触屏方向盘的**陆地载具方向直控驾驶台**。
+    - `RtsSandboxPanel` / `RtsSceneRenderer` / `RtsMinimap`：3D 沙盘以装甲履带车（双履带+航向指示束）区分空中四旋翼、小地图以琥珀色带航向方块标绘；左侧载具编队新增 **「🎮直控」** 模式，自动锁定 3D 跟随镜头并将 WASD 与左下角悬浮方向盘直接接管为实机履带车驾驶。
+  - **Verification**:
+    - 扩展 `VehicleServicesUnitTest` 覆盖空地混编统计、直控归属拦截、空中拒绝及制动状态。
+
 ## [1.0.0-alpha.8] - 2026-12-17 (`ext.vehicle` VEH-1 独立飞行/悬停无人机扩展与 RTS 移动锚点联动)
 
 ### Added

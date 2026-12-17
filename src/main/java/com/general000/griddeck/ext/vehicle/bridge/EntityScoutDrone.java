@@ -27,7 +27,7 @@ import com.general000.griddeck.ext.vehicle.model.DroneWaypoint;
  * boundary holds ({@code EDGE_HOLD}), automatic vertical obstacle clearance, home-pad auto-charging,
  * and owner-protected sneak-recall.
  */
-public class EntityScoutDrone extends Entity {
+public class EntityScoutDrone extends Entity implements GridDeckVehicleEntity {
 
     public static final int DW_MODE = 16;
     public static final int DW_ENERGY_PCT = 17;
@@ -436,7 +436,19 @@ public class EntityScoutDrone extends Entity {
 
     // ---- Getters & DTO Export ----
 
+    @Override
     public String getDroneId() { return droneId; }
+    @Override
+    public String getVehicleClass() { return "air"; }
+    @Override
+    public boolean isAliveAndLoaded() {
+        return !this.isDead && this.worldObj != null
+            && this.worldObj.blockExists((int) Math.floor(this.posX), (int) Math.floor(this.posY), (int) Math.floor(this.posZ));
+    }
+    @Override
+    public boolean issueDirectControl(double throttle, double steer, boolean brake) {
+        return false;
+    }
     public String getDroneName() { return droneName; }
     public String getOwnerName() { return ownerName; }
     public int getTier() { return tier; }
@@ -462,6 +474,7 @@ public class EntityScoutDrone extends Entity {
     public DroneInfo toDroneInfo(int maxMobileRadius) {
         DroneInfo d = new DroneInfo();
         d.droneId = this.droneId;
+        d.vehicleClass = "air";
         d.name = this.droneName;
         d.owner = this.ownerName;
         d.tier = this.tier;

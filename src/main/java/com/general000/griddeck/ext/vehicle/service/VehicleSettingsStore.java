@@ -27,7 +27,7 @@ public final class VehicleSettingsStore {
     public static final class Data {
         public int maxDronesPerPlayer = 4;
         public int maxDronesGlobal = 16;
-        public int maxMobileRadius = 16;
+        public int maxMobileRadius = 18;
         public int maxCommandDistance = 256;
         public boolean infiniteEnergy = false;
 

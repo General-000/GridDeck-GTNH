@@ -9,7 +9,9 @@ public enum DroneMode {
     PATROL(2, "patrol", "多点巡航"),
     RETURNING(3, "returning", "返航中"),
     EDGE_HOLD(4, "edge_hold", "区块边缘待命"),
-    LOW_BATTERY(5, "low_battery", "低电保护悬停");
+    LOW_BATTERY(5, "low_battery", "低电保护悬停"),
+    DIRECT_DRIVE(6, "direct_drive", "网页直控驾驶"),
+    OBSTACLE_HOLD(7, "obstacle_hold", "障碍/危险制动");
 
     public final int code;
     public final String id;

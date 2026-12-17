@@ -9,6 +9,7 @@ import java.util.List;
 public final class DroneInfo {
 
     public String droneId;
+    public String vehicleClass = "air"; // "air" (scout drone) or "ground" (tracked rover)
     public String name;
     public String owner;
     public int tier; // 1 = Mk.I (r=12), 2 = Mk.II (r=16, patrol)
@@ -41,6 +42,7 @@ public final class DroneInfo {
     public DroneInfo copy() {
         DroneInfo c = new DroneInfo();
         c.droneId = droneId;
+        c.vehicleClass = (vehicleClass != null && !vehicleClass.isEmpty()) ? vehicleClass : "air";
         c.name = name;
         c.owner = owner;
         c.tier = tier;

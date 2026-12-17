@@ -178,6 +178,51 @@ public final class VehicleServicesUnitTest {
         Map<String, Object> crData = (Map<String, Object>) cr.getData();
         Assert.assertEquals("example", crData.get("callerExt"));
         Assert.assertEquals(2, ((List<?>) crData.get("drones")).size());
+        Assert.assertEquals(Integer.valueOf(2), crData.get("airCount"));
+        Assert.assertEquals(Integer.valueOf(0), crData.get("groundCount"));
+    }
+
+    @Test
+    public void testGroundRoverDirectDriveOwnershipAndAirRejection() throws Exception {
+        File dir = tmp.newFolder("veh-rover");
+        VehicleSettingsStore settings = new VehicleSettingsStore(dir, null);
+        MockContext ctx = new MockContext(dir);
+        ctx.rtsAvailable = true;
+        MockWorldBridge bridge = new MockWorldBridge();
+        VehicleRtsAnchorSync sync = new VehicleRtsAnchorSync(ctx);
+        VehicleFleetCoordinator coord = new VehicleFleetCoordinator(ctx, bridge, settings, sync);
+
+        Map<String, Object> airSpawn = coord.handleSpawnDrone("Alice", true, 0, 0, 70, 0, 2, "air", "Sky-1");
+        Map<String, Object> gndSpawn = coord.handleSpawnDrone("Alice", true, 0, 4, 64, 0, 2, "ground", "Crawler-1");
+        Assert.assertEquals(Boolean.TRUE, airSpawn.get("ok"));
+        Assert.assertEquals(Boolean.TRUE, gndSpawn.get("ok"));
+        String airId = ((DroneInfo) airSpawn.get("drone")).droneId;
+        String gndId = ((DroneInfo) gndSpawn.get("drone")).droneId;
+        Assert.assertEquals("ground", ((DroneInfo) gndSpawn.get("drone")).vehicleClass);
+
+        // Mixed fleet counts reported cleanly
+        Map<String, Object> fleet = coord.handleFleetList();
+        Assert.assertEquals(Integer.valueOf(1), fleet.get("airCount"));
+        Assert.assertEquals(Integer.valueOf(1), fleet.get("groundCount"));
+
+        // Direct drive on air drone rejected cleanly with ground_only
+        Map<String, Object> airDrive = coord.handleDirectDrive("s-alice", "Alice", true, airId, 1.0D, 0.0D, false);
+        Assert.assertEquals(Boolean.FALSE, airDrive.get("ok"));
+        Assert.assertEquals("ground_only", airDrive.get("code"));
+
+        // Direct drive by non-owner non-OP rejected cleanly with forbidden
+        Map<String, Object> deniedDrive = coord.handleDirectDrive("s-bob", "Bob", false, gndId, 1.0D, 0.0D, false);
+        Assert.assertEquals(Boolean.FALSE, deniedDrive.get("ok"));
+        Assert.assertEquals("forbidden", deniedDrive.get("code"));
+
+        // Direct drive by owner succeeds & brake succeeds
+        Map<String, Object> okDrive = coord.handleDirectDrive("s-alice", "Alice", false, gndId, 1.0D, -0.5D, false);
+        Assert.assertEquals(Boolean.TRUE, okDrive.get("ok"));
+        Assert.assertEquals("direct_drive", ((DroneInfo) okDrive.get("drone")).mode);
+
+        Map<String, Object> okBrake = coord.handleDirectDrive("s-alice", "Alice", false, gndId, 0.0D, 0.0D, true);
+        Assert.assertEquals(Boolean.TRUE, okBrake.get("ok"));
+        Assert.assertEquals("idle_hover", ((DroneInfo) okBrake.get("drone")).mode);
     }
 
     private static DroneInfo makeDrone(String id, String owner, int tier, int dim, double x, double y, double z, boolean loaded) {
@@ -209,9 +254,12 @@ public final class VehicleServicesUnitTest {
             DroneInfo d = drones.get(droneId);
             return d != null ? d.copy() : null;
         }
-        @Override public ActionOutcome spawnDrone(int dim, double x, double y, double z, int tier, String owner, String name, int maxMobileRadius) {
-            String id = "drn_t" + seq.incrementAndGet();
+        @Override public ActionOutcome spawnDrone(int dim, double x, double y, double z, int tier, String vehicleClass, String owner, String name, int maxMobileRadius) {
+            boolean isGnd = "ground".equalsIgnoreCase(vehicleClass);
+            String id = (isGnd ? "rov_t" : "drn_t") + seq.incrementAndGet();
             DroneInfo d = makeDrone(id, owner, tier, dim, x, y, z, true);
+            d.vehicleClass = isGnd ? "ground" : "air";
+            d.radius = isGnd ? (tier >= 2 ? 18 : 14) : (tier >= 2 ? 16 : 12);
             if (name != null && !name.isEmpty()) d.name = name;
             drones.put(id, d);
             return ActionOutcome.success("spawned", d.copy());
@@ -246,6 +294,13 @@ public final class VehicleServicesUnitTest {
             if (d == null) return ActionOutcome.failure("not_found", "missing");
             d.waypoints.clear(); d.mode = "idle_hover";
             return ActionOutcome.success("cleared", d.copy());
+        }
+        @Override public ActionOutcome commandDirectDrive(String droneId, double throttle, double steer, boolean brake, int maxMobileRadius) {
+            DroneInfo d = drones.get(droneId);
+            if (d == null) return ActionOutcome.failure("not_found", "missing");
+            if (!"ground".equalsIgnoreCase(d.vehicleClass)) return ActionOutcome.failure("ground_only", "ground only");
+            d.mode = brake ? "idle_hover" : "direct_drive";
+            return ActionOutcome.success(brake ? "braked" : "driving", d.copy());
         }
         @Override public ActionOutcome commandRecall(String droneId) {
             drones.remove(droneId);

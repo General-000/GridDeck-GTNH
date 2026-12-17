@@ -22,16 +22,15 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 
 /**
- * Per-save isolated drone index stored at {@code <worldDir>/data/griddeck_vehicles.json},
- * merged with live loaded {@link EntityScoutDrone} references so both online and unloaded-chunk
- * drones remain visible without ever force-loading chunks.
+ * Per-save isolated mixed fleet index ({@code <worldDir>/data/griddeck_vehicles.json}) unifying
+ * both flying {@link EntityScoutDrone} and tracked {@link EntityGroundRover} live references.
  */
 public final class DroneSaveIndex {
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final String FILE_NAME = "griddeck_vehicles.json";
 
-    private static final ConcurrentHashMap<String, EntityScoutDrone> LIVE_ENTITIES = new ConcurrentHashMap<String, EntityScoutDrone>();
+    private static final ConcurrentHashMap<String, GridDeckVehicleEntity> LIVE_ENTITIES = new ConcurrentHashMap<String, GridDeckVehicleEntity>();
     private static final Map<String, DroneInfo> PERSISTED = new LinkedHashMap<String, DroneInfo>();
     private static volatile boolean infiniteEnergyGlobal = false;
     private static volatile File activeFile;
@@ -39,14 +38,19 @@ public final class DroneSaveIndex {
     private static volatile long lastSaveMs = 0L;
 
     public static final class FilePayload {
-        public int schemaVersion = 1;
+        public int schemaVersion = 2;
         public List<DroneInfo> drones = new ArrayList<DroneInfo>();
     }
 
     private DroneSaveIndex() {}
 
     public static String newDroneId() {
-        return "drn_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+        return newDroneId("drn");
+    }
+
+    public static String newDroneId(String prefix) {
+        String p = (prefix != null && !prefix.isEmpty()) ? prefix : "drn";
+        return p + "_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
     }
 
     public static boolean isInfiniteEnergy() {
@@ -77,15 +81,15 @@ public final class DroneSaveIndex {
         LIVE_ENTITIES.clear();
     }
 
-    public static void registerLive(EntityScoutDrone entity) {
-        if (entity == null || entity.worldObj == null || entity.worldObj.isRemote) return;
+    public static void registerLive(GridDeckVehicleEntity entity) {
+        if (entity == null) return;
         String id = entity.getDroneId();
         if (id == null || id.isEmpty()) return;
         LIVE_ENTITIES.put(id, entity);
         updateSnapshot(entity, false);
     }
 
-    public static void unregisterLive(EntityScoutDrone entity, boolean permanentlyRemoved) {
+    public static void unregisterLive(GridDeckVehicleEntity entity, boolean permanentlyRemoved) {
         if (entity == null) return;
         String id = entity.getDroneId();
         if (id == null || id.isEmpty()) return;
@@ -95,7 +99,7 @@ public final class DroneSaveIndex {
                 PERSISTED.remove(id);
                 saveLocked(true);
             } else {
-                DroneInfo snap = entity.toDroneInfo(16);
+                DroneInfo snap = entity.toDroneInfo(32);
                 snap.loaded = false;
                 PERSISTED.put(id, snap);
                 saveLocked(false);
@@ -103,19 +107,19 @@ public final class DroneSaveIndex {
         }
     }
 
-    public static void updateSnapshot(EntityScoutDrone entity, boolean forceSave) {
-        if (entity == null || entity.worldObj == null || entity.worldObj.isRemote) return;
-        DroneInfo snap = entity.toDroneInfo(16);
+    public static void updateSnapshot(GridDeckVehicleEntity entity, boolean forceSave) {
+        if (entity == null) return;
+        DroneInfo snap = entity.toDroneInfo(32);
         synchronized (DroneSaveIndex.class) {
             PERSISTED.put(snap.droneId, snap);
             saveLocked(forceSave);
         }
     }
 
-    public static EntityScoutDrone getLive(String droneId) {
+    public static GridDeckVehicleEntity getLive(String droneId) {
         if (droneId == null || droneId.isEmpty()) return null;
-        EntityScoutDrone e = LIVE_ENTITIES.get(droneId);
-        if (e != null && (e.isDead || e.worldObj == null || !e.worldObj.blockExists((int) Math.floor(e.posX), (int) Math.floor(e.posY), (int) Math.floor(e.posZ)))) {
+        GridDeckVehicleEntity e = LIVE_ENTITIES.get(droneId);
+        if (e != null && !e.isAliveAndLoaded()) {
             LIVE_ENTITIES.remove(droneId, e);
             return null;
         }
@@ -126,7 +130,7 @@ public final class DroneSaveIndex {
         List<DroneInfo> out = new ArrayList<DroneInfo>(PERSISTED.size());
         for (Map.Entry<String, DroneInfo> entry : PERSISTED.entrySet()) {
             String id = entry.getKey();
-            EntityScoutDrone live = getLive(id);
+            GridDeckVehicleEntity live = getLive(id);
             if (live != null) {
                 DroneInfo snap = live.toDroneInfo(maxMobileRadius);
                 PERSISTED.put(id, snap);
@@ -144,7 +148,7 @@ public final class DroneSaveIndex {
 
     public static synchronized DroneInfo find(String droneId, int maxMobileRadius) {
         if (droneId == null || droneId.isEmpty()) return null;
-        EntityScoutDrone live = getLive(droneId);
+        GridDeckVehicleEntity live = getLive(droneId);
         if (live != null) {
             DroneInfo snap = live.toDroneInfo(maxMobileRadius);
             PERSISTED.put(droneId, snap);
@@ -173,6 +177,9 @@ public final class DroneSaveIndex {
             if (fp != null && fp.drones != null) {
                 for (DroneInfo d : fp.drones) {
                     if (d != null && d.droneId != null && !d.droneId.isEmpty()) {
+                        if (d.vehicleClass == null || d.vehicleClass.isEmpty()) {
+                            d.vehicleClass = "air";
+                        }
                         d.loaded = false;
                         PERSISTED.put(d.droneId, d);
                     }

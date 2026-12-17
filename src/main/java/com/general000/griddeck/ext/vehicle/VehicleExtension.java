@@ -14,7 +14,9 @@ import com.general000.griddeck.core.spi.GridDeckContext;
 import com.general000.griddeck.core.spi.GridDeckExtension;
 import com.general000.griddeck.core.spi.ParamDescriptor;
 import com.general000.griddeck.core.spi.RegistrationContext;
+import com.general000.griddeck.ext.vehicle.bridge.EntityGroundRover;
 import com.general000.griddeck.ext.vehicle.bridge.EntityScoutDrone;
+import com.general000.griddeck.ext.vehicle.bridge.ItemGroundRover;
 import com.general000.griddeck.ext.vehicle.bridge.ItemScoutDrone;
 import com.general000.griddeck.ext.vehicle.bridge.Vehicle1_7_WorldBridge;
 import com.general000.griddeck.ext.vehicle.bridge.VehicleWorldBridge;
@@ -52,12 +54,12 @@ public final class VehicleExtension implements GridDeckExtension {
 
     @Override
     public String displayName() {
-        return "飞行载具与无人机";
+        return "飞行与陆地载具";
     }
 
     @Override
     public String version() {
-        return "1.0.0-alpha.8";
+        return "1.0.0-alpha.9";
     }
 
     @Override
@@ -77,6 +79,10 @@ public final class VehicleExtension implements GridDeckExtension {
             ItemScoutDrone item = new ItemScoutDrone();
             reg.registerItem(item, "scout_drone");
             EntityRegistry.registerModEntity(EntityScoutDrone.class, "scout_drone", 0, GridDeckMod.instance, 96, 2, true);
+
+            ItemGroundRover roverItem = new ItemGroundRover();
+            reg.registerItem(roverItem, "ground_rover");
+            EntityRegistry.registerModEntity(EntityGroundRover.class, "ground_rover", 1, GridDeckMod.instance, 96, 2, true);
         }
     }
 
@@ -111,8 +117,18 @@ public final class VehicleExtension implements GridDeckExtension {
             double y = dblVal(obj, "y", 65.0D);
             double z = dblVal(obj, "z", 0.0D);
             int tier = intVal(obj, "tier", 1);
+            String vehicleClass = str(obj, "vehicleClass");
             String name = str(obj, "name");
-            return coordinator.handleSpawnDrone(user, op, dim, x, y, z, tier, name);
+            return coordinator.handleSpawnDrone(user, op, dim, x, y, z, tier, vehicleClass, name);
+        });
+
+        ctx.registerHandler("vehicle.drive", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            String droneId = str(obj, "droneId");
+            double throttle = dblVal(obj, "throttle", 0.0D);
+            double steer = dblVal(obj, "steer", 0.0D);
+            Boolean brk = optBool(obj, "brake");
+            return coordinator.handleDirectDrive(sid, user, op, droneId, throttle, steer, brk != null && brk.booleanValue());
         });
 
         ctx.registerHandler("drone.command", (sid, user, op, payload) -> {
@@ -179,7 +195,10 @@ public final class VehicleExtension implements GridDeckExtension {
         Set<String> caps = new LinkedHashSet<String>();
         caps.add("vehicle.drone.mk1");
         caps.add("vehicle.drone.mk2");
+        caps.add("vehicle.rover.mk1");
+        caps.add("vehicle.rover.mk2");
         caps.add("vehicle.patrol");
+        caps.add("vehicle.direct_drive");
         if (anchorSync != null && anchorSync.isRtsAvailable()) {
             caps.add("vehicle.rts_mobile_anchor");
         }

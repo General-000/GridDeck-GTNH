@@ -29,12 +29,14 @@ public final class VehicleFleetCoordinator {
     public static final int MAX_BATCH_DRONES = 16;
     private static final int RATE_LIMIT_WINDOW_MS = 10_000;
     private static final int RATE_LIMIT_MAX = 15;
+    private static final int DRIVE_RATE_LIMIT_MAX = 40;
 
     private final GridDeckContext ctx;
     private final VehicleWorldBridge worldBridge;
     private final VehicleSettingsStore settingsStore;
     private final VehicleRtsAnchorSync anchorSync;
     private final ConcurrentHashMap<String, Deque<Long>> rateBuckets = new ConcurrentHashMap<String, Deque<Long>>();
+    private final ConcurrentHashMap<String, Deque<Long>> driveRateBuckets = new ConcurrentHashMap<String, Deque<Long>>();
 
     private ScheduledExecutorService scheduler;
     private volatile long lastTelemetryPushMs = 0L;
@@ -75,6 +77,7 @@ public final class VehicleFleetCoordinator {
         }
         anchorSync.unregisterAll();
         rateBuckets.clear();
+        driveRateBuckets.clear();
     }
 
     private void tickLoop() {
@@ -138,10 +141,19 @@ public final class VehicleFleetCoordinator {
         anchorSync.syncDrones(drones, cfg.maxMobileRadius);
         enrichAnchorIds(drones);
 
+        int airCount = 0;
+        int groundCount = 0;
+        for (DroneInfo d : drones) {
+            if ("ground".equalsIgnoreCase(d.vehicleClass)) groundCount++;
+            else airCount++;
+        }
+
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("ok", Boolean.TRUE);
         out.put("drones", drones);
         out.put("total", Integer.valueOf(drones.size()));
+        out.put("airCount", Integer.valueOf(airCount));
+        out.put("groundCount", Integer.valueOf(groundCount));
         out.put("rtsAvailable", Boolean.valueOf(anchorSync.isRtsAvailable()));
         out.put("settings", settingsStore.toMap());
         return out;
@@ -149,48 +161,99 @@ public final class VehicleFleetCoordinator {
 
     public Map<String, Object> handleSpawnDrone(String username, boolean isOp, int dim, double x, double y, double z,
         int tier, String name) {
+        return handleSpawnDrone(username, isOp, dim, x, y, z, tier, "air", name);
+    }
+
+    public Map<String, Object> handleSpawnDrone(String username, boolean isOp, int dim, double x, double y, double z,
+        int tier, String vehicleClass, String name) {
         if (!isOp) {
-            throw new SecurityException("仅服务器 OP 可通过网页远程投放无人机");
+            throw new SecurityException("仅服务器 OP 可通过网页远程投放载具");
         }
+        String vClass = "ground".equalsIgnoreCase(vehicleClass) ? "ground" : "air";
         if (!isFinite(x) || !isFinite(y) || !isFinite(z) || y < 1.0D || y > 254.0D) {
             return err("bad_request", "投放坐标必须为有限数且 Y 在 1..254 范围内");
         }
         VehicleSettingsStore.Data cfg = settingsStore.snapshot();
         List<DroneInfo> existing = worldBridge.listAllDrones(cfg.maxMobileRadius);
         if (existing.size() >= cfg.maxDronesGlobal) {
-            return err("quota_exceeded", "全局无人机数量已达上限 (" + cfg.maxDronesGlobal + ")");
+            return err("quota_exceeded", "全局载具数量已达上限 (" + cfg.maxDronesGlobal + ")");
         }
         int ownCount = 0;
         for (DroneInfo d : existing) {
             if (d.owner != null && d.owner.equalsIgnoreCase(username)) ownCount++;
         }
         if (ownCount >= cfg.maxDronesPerPlayer) {
-            return err("quota_exceeded", "个人无人机数量已达上限 (" + cfg.maxDronesPerPlayer + ")");
+            return err("quota_exceeded", "个人载具数量已达上限 (" + cfg.maxDronesPerPlayer + ")");
         }
 
         VehicleWorldBridge.ActionOutcome outcome;
         try {
             outcome = ctx.runOnMainThread(() ->
-                worldBridge.spawnDrone(dim, x, y, z, tier >= 2 ? 2 : 1, username, name, cfg.maxMobileRadius)
+                worldBridge.spawnDrone(dim, x, y, z, tier >= 2 ? 2 : 1, vClass, username, name, cfg.maxMobileRadius)
             ).get(4, TimeUnit.SECONDS);
         } catch (Exception e) {
-            return err("exec_timeout", "主线程投放无人机超时: " + e.getMessage());
+            return err("exec_timeout", "主线程投放载具超时: " + e.getMessage());
         }
         if (!outcome.ok) {
             return err(outcome.code, outcome.message);
         }
 
-        // Immediately sync rts.anchor.v1 lease so RTS sees the new drone right away
+        // Immediately sync rts.anchor.v1 lease so RTS sees the new vehicle right away
         List<DroneInfo> after = worldBridge.listAllDrones(cfg.maxMobileRadius);
         anchorSync.syncDrones(after, cfg.maxMobileRadius);
         if (outcome.drone != null) {
             outcome.drone.anchorId = anchorSync.getLinkedAnchorId(outcome.drone.droneId);
         }
         if (ctx.logger() != null) {
-            ctx.logger().info("[ext.vehicle][AUDIT] spawn user={} tier={} pos=D{}({},{},{}) id={}",
-                username, Integer.valueOf(tier >= 2 ? 2 : 1), Integer.valueOf(dim),
+            ctx.logger().info("[ext.vehicle][AUDIT] spawn user={} class={} tier={} pos=D{}({},{},{}) id={}",
+                username, vClass, Integer.valueOf(tier >= 2 ? 2 : 1), Integer.valueOf(dim),
                 Double.valueOf(x), Double.valueOf(y), Double.valueOf(z),
                 outcome.drone != null ? outcome.drone.droneId : "");
+        }
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        out.put("ok", Boolean.TRUE);
+        out.put("message", outcome.message);
+        out.put("drone", outcome.drone);
+        return out;
+    }
+
+    /** Low-latency Web direct manual driving handler for ground rovers (separate rate bucket). */
+    public Map<String, Object> handleDirectDrive(String sessionId, String username, boolean isOp,
+        String droneId, double throttle, double steer, boolean brake) {
+        if (droneId == null || droneId.trim().isEmpty()) {
+            return err("bad_request", "缺少 droneId");
+        }
+        if (!isFinite(throttle) || !isFinite(steer)) {
+            return err("bad_request", "throttle 与 steer 必须为有限数");
+        }
+        if (!checkAndRecordRateLimit(driveRateBuckets, sessionId != null ? sessionId : username, DRIVE_RATE_LIMIT_MAX)) {
+            return err("rate_limited", "直控频率超限，请稍候");
+        }
+        VehicleSettingsStore.Data cfg = settingsStore.snapshot();
+        DroneInfo cur = worldBridge.findDrone(droneId.trim(), cfg.maxMobileRadius);
+        if (cur == null) {
+            return err("not_found", "未找到指定载具");
+        }
+        boolean ownerMatch = cur.owner != null && !cur.owner.isEmpty() && cur.owner.equalsIgnoreCase(username);
+        if (!isOp && !ownerMatch) {
+            return err("forbidden", "仅载具所有者 (" + cur.owner + ") 或 OP 可直控驾驶");
+        }
+        if (!"ground".equalsIgnoreCase(cur.vehicleClass)) {
+            return err("ground_only", "仅陆地履带载具支持网页 WASD 方向直控");
+        }
+
+        double clT = Math.max(-1.0D, Math.min(1.0D, throttle));
+        double clS = Math.max(-1.0D, Math.min(1.0D, steer));
+        VehicleWorldBridge.ActionOutcome outcome;
+        try {
+            outcome = ctx.runOnMainThread(() ->
+                worldBridge.commandDirectDrive(droneId.trim(), clT, clS, brake, cfg.maxMobileRadius)
+            ).get(2, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            return err("exec_timeout", "直控驾驶执行超时: " + e.getMessage());
+        }
+        if (!outcome.ok) {
+            return err(outcome.code, outcome.message);
         }
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("ok", Boolean.TRUE);
@@ -405,9 +468,17 @@ public final class VehicleFleetCoordinator {
         if ("list".equals(action)) {
             List<DroneInfo> list = worldBridge.listAllDrones(cfg.maxMobileRadius);
             enrichAnchorIds(list);
+            int air = 0;
+            int ground = 0;
+            for (DroneInfo d : list) {
+                if ("ground".equalsIgnoreCase(d.vehicleClass)) ground++;
+                else air++;
+            }
             Map<String, Object> out = new LinkedHashMap<String, Object>();
             out.put("callerExt", callerExt);
             out.put("drones", list);
+            out.put("airCount", Integer.valueOf(air));
+            out.put("groundCount", Integer.valueOf(ground));
             out.put("rtsAvailable", Boolean.valueOf(anchorSync.isRtsAvailable()));
             return ContractResult.ok(out);
         }
@@ -456,14 +527,18 @@ public final class VehicleFleetCoordinator {
     }
 
     private boolean checkAndRecordRateLimit(String key) {
+        return checkAndRecordRateLimit(rateBuckets, key, RATE_LIMIT_MAX);
+    }
+
+    private boolean checkAndRecordRateLimit(ConcurrentHashMap<String, Deque<Long>> buckets, String key, int maxInWindow) {
         String k = key != null ? key : "_anon";
         long now = System.currentTimeMillis();
-        Deque<Long> q = rateBuckets.computeIfAbsent(k, ignored -> new ArrayDeque<Long>());
+        Deque<Long> q = buckets.computeIfAbsent(k, ignored -> new ArrayDeque<Long>());
         synchronized (q) {
             while (!q.isEmpty() && (now - q.peekFirst().longValue()) > RATE_LIMIT_WINDOW_MS) {
                 q.pollFirst();
             }
-            if (q.size() >= RATE_LIMIT_MAX) {
+            if (q.size() >= maxInWindow) {
                 return false;
             }
             q.addLast(Long.valueOf(now));

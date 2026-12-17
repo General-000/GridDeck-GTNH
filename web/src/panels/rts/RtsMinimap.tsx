@@ -162,7 +162,7 @@ export function RtsMinimap(props: RtsMinimapProps) {
       }
     }
 
-    // 7b. Live flying scout drones + flight vector lines (VEH-1 optional overlay)
+    // 7b. Live flying drones (diamond) & ground rovers (amber square + heading) + path lines
     if (props.drones && props.drones.length > 0) {
       const selSet = new Set(props.selectedDroneIds || []);
       for (const d of props.drones) {
@@ -170,24 +170,37 @@ export function RtsMinimap(props: RtsMinimapProps) {
         const dx = cx + (d.x - props.originX) * scale;
         const dy = cy + (d.z - props.originZ) * scale;
         const isSel = selSet.has(d.droneId);
+        const isGround = (d.vehicleClass || '').toLowerCase() === 'ground';
         if (d.mode === 'moving' || d.mode === 'patrol' || d.mode === 'returning') {
           const tx = cx + (d.targetX - props.originX) * scale;
           const ty = cy + (d.targetZ - props.originZ) * scale;
-          ctx.strokeStyle = isSel ? '#34d399' : 'rgba(232, 121, 249, 0.8)';
+          ctx.strokeStyle = isSel ? '#34d399' : (isGround ? 'rgba(245, 158, 11, 0.85)' : 'rgba(232, 121, 249, 0.8)');
           ctx.lineWidth = 1.2;
           ctx.beginPath();
           ctx.moveTo(dx, dy);
           ctx.lineTo(tx, ty);
           ctx.stroke();
         }
-        ctx.fillStyle = isSel ? '#34d399' : '#f0abfc';
-        ctx.beginPath();
-        ctx.moveTo(dx, dy - 4);
-        ctx.lineTo(dx + 4, dy);
-        ctx.lineTo(dx, dy + 4);
-        ctx.lineTo(dx - 4, dy);
-        ctx.closePath();
-        ctx.fill();
+        if (isGround) {
+          ctx.fillStyle = isSel ? '#34d399' : '#f59e0b';
+          ctx.fillRect(dx - 3.5, dy - 3.5, 7, 7);
+          const yawRad = ((d.yaw || 0) * Math.PI) / 180;
+          ctx.strokeStyle = '#fef08a';
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.moveTo(dx, dy);
+          ctx.lineTo(dx - Math.sin(yawRad) * 6.5, dy + Math.cos(yawRad) * 6.5);
+          ctx.stroke();
+        } else {
+          ctx.fillStyle = isSel ? '#34d399' : '#f0abfc';
+          ctx.beginPath();
+          ctx.moveTo(dx, dy - 4);
+          ctx.lineTo(dx + 4, dy);
+          ctx.lineTo(dx, dy + 4);
+          ctx.lineTo(dx - 4, dy);
+          ctx.closePath();
+          ctx.fill();
+        }
       }
     }
 
