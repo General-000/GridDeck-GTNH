@@ -172,7 +172,7 @@ public final class VehicleServicesUnitTest {
         Assert.assertTrue("Formation targets must be spaced apart", sep >= 2.0D);
 
         // Public host-verified vehicle.fleet.v1 contract
-        ContractCallContext exCtx = () -> "example";
+        ContractCallContext exCtx = new ContractCallContext("example", "vehicle.fleet.v1", true);
         ContractResult cr = coord.handleFleetContract(exCtx, Collections.singletonMap("action", "list"));
         Assert.assertTrue(cr.isOk());
         Map<String, Object> crData = (Map<String, Object>) cr.getData();
