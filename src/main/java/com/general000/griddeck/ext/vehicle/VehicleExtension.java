@@ -13,6 +13,7 @@ import com.general000.griddeck.core.spi.ExecutionMode;
 import com.general000.griddeck.core.spi.GridDeckContext;
 import com.general000.griddeck.core.spi.GridDeckExtension;
 import com.general000.griddeck.core.spi.ParamDescriptor;
+import com.general000.griddeck.core.spi.RegistrationContext;
 import com.general000.griddeck.ext.vehicle.bridge.EntityScoutDrone;
 import com.general000.griddeck.ext.vehicle.bridge.ItemScoutDrone;
 import com.general000.griddeck.ext.vehicle.bridge.Vehicle1_7_WorldBridge;
@@ -26,7 +27,6 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
 import cpw.mods.fml.common.registry.EntityRegistry;
-import cpw.mods.fml.common.registry.GameRegistry;
 
 /**
  * {@code ext.vehicle} — VEH-1 Flying/Hovering Scout Drone Extension.
@@ -71,11 +71,11 @@ public final class VehicleExtension implements GridDeckExtension {
     }
 
     @Override
-    public void onRegister() {
+    public void onRegister(RegistrationContext reg) {
         if (!registered) {
             registered = true;
             ItemScoutDrone item = new ItemScoutDrone();
-            GameRegistry.registerItem(item, "scout_drone");
+            reg.registerItem(item, "scout_drone");
             EntityRegistry.registerModEntity(EntityScoutDrone.class, "scout_drone", 0, GridDeckMod.instance, 96, 2, true);
         }
     }
