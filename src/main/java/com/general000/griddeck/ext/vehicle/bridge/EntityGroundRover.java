@@ -64,6 +64,7 @@ public class EntityGroundRover extends Entity implements GridDeckVehicleEntity {
     private int waypointIndex = 0;
     private int tickCounter = 0;
     private boolean permanentlyRecalled = false;
+    private volatile long lastServerTickMs = System.currentTimeMillis();
 
     // Direct manual drive state (with 650ms dead-man auto-brake)
     private double driveThrottle = 0.0D;
@@ -102,6 +103,7 @@ public class EntityGroundRover extends Entity implements GridDeckVehicleEntity {
         this.targetZ = hz;
         this.mode = DroneMode.IDLE_HOVER;
         this.statusNote = "驻车待命";
+        this.lastServerTickMs = System.currentTimeMillis();
         syncWatchers();
     }
 
@@ -159,6 +161,7 @@ public class EntityGroundRover extends Entity implements GridDeckVehicleEntity {
         if (tickCounter == 0) {
             DroneSaveIndex.registerLive(this);
         }
+        this.lastServerTickMs = System.currentTimeMillis();
         tickCounter++;
 
         tickPowerAndCharging();
@@ -613,8 +616,7 @@ public class EntityGroundRover extends Entity implements GridDeckVehicleEntity {
     @Override public int getTier() { return tier; }
     @Override
     public boolean isAliveAndLoaded() {
-        return !this.isDead && this.worldObj != null
-            && this.worldObj.blockExists((int) Math.floor(this.posX), (int) Math.floor(this.posY), (int) Math.floor(this.posZ));
+        return !this.isDead && this.worldObj != null && (System.currentTimeMillis() - this.lastServerTickMs) < 5_000L;
     }
     public String getDroneName() { return droneName; }
     public String getOwnerName() { return ownerName; }

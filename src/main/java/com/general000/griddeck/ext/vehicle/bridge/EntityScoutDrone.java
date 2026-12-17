@@ -62,6 +62,7 @@ public class EntityScoutDrone extends Entity implements GridDeckVehicleEntity {
     private int waypointIndex = 0;
     private int tickCounter = 0;
     private boolean permanentlyRecalled = false;
+    private volatile long lastServerTickMs = System.currentTimeMillis();
 
     // Client-side smooth visual animation state
     public float rotorAngle = 0.0F;
@@ -93,6 +94,7 @@ public class EntityScoutDrone extends Entity implements GridDeckVehicleEntity {
         this.targetZ = hz;
         this.mode = DroneMode.IDLE_HOVER;
         this.statusNote = "悬停待命";
+        this.lastServerTickMs = System.currentTimeMillis();
         syncWatchers();
     }
 
@@ -151,6 +153,7 @@ public class EntityScoutDrone extends Entity implements GridDeckVehicleEntity {
         if (tickCounter == 0) {
             DroneSaveIndex.registerLive(this);
         }
+        this.lastServerTickMs = System.currentTimeMillis();
         tickCounter++;
 
         tickPowerAndCharging();
@@ -442,8 +445,7 @@ public class EntityScoutDrone extends Entity implements GridDeckVehicleEntity {
     public String getVehicleClass() { return "air"; }
     @Override
     public boolean isAliveAndLoaded() {
-        return !this.isDead && this.worldObj != null
-            && this.worldObj.blockExists((int) Math.floor(this.posX), (int) Math.floor(this.posY), (int) Math.floor(this.posZ));
+        return !this.isDead && this.worldObj != null && (System.currentTimeMillis() - this.lastServerTickMs) < 5_000L;
     }
     @Override
     public boolean issueDirectControl(double throttle, double steer, boolean brake) {
