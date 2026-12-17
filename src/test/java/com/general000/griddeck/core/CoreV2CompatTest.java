@@ -108,7 +108,7 @@ public class CoreV2CompatTest {
             @Override public Set<String> capabilities() { return Collections.emptySet(); }
         };
 
-        host.registerDiscovered(legacyExt);
+        host.discoverExtensions(Collections.singletonList(legacyExt));
         host.runPreInitRegistration();
         host.startAllForServer();
         assertEquals(ExtensionState.ENABLED, host.getContainer("legacy_v1").getState());
