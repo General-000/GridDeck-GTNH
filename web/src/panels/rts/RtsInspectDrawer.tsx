@@ -66,6 +66,10 @@ function formatBigEu(raw?: string): string {
   return `${neg ? '-' : ''}${v.toFixed(v >= 100 ? 1 : 2)} ${units[u]}`;
 }
 
+function stripMcFmt(s?: string): string {
+  return s ? s.replace(/§[0-9a-fk-or]/gi, '') : '';
+}
+
 function IconThumb({ iconKey, label }: { iconKey?: string; label: string }) {
   const [failed, setFailed] = useState(false);
   if (!iconKey || failed) {
@@ -78,7 +82,7 @@ function IconThumb({ iconKey, label }: { iconKey?: string; label: string }) {
   return (
     <img
       class="rts-icon-img"
-      src={`/api/assets/icon?key=${encodeURIComponent(iconKey)}`}
+      src={`/api/assets/icons?key=${encodeURIComponent(iconKey)}`}
       alt={label}
       onError={() => setFailed(true)}
     />
@@ -130,11 +134,11 @@ export function RtsInspectDrawer({
           {block && (
             <div class="rts-block-card">
               <div class="row" style="align-items:flex-start;gap:10px">
-                <IconThumb key={block.iconKey || block.regName} iconKey={block.iconKey} label={block.displayName} />
+                <IconThumb key={block.iconKey || block.regName} iconKey={block.iconKey} label={stripMcFmt(block.displayName)} />
                 <div style="flex:1;min-width:0">
-                  <div style="font-weight:700;font-size:15px;word-break:break-word">{block.displayName}</div>
+                  <div style="font-weight:700;font-size:15px;word-break:break-word">{stripMcFmt(block.displayName)}</div>
                   {block.enName && block.enName !== block.displayName && (
-                    <div class="muted" style="font-size:12px">{block.enName}</div>
+                    <div class="muted" style="font-size:12px">{stripMcFmt(block.enName)}</div>
                   )}
                   <div class="muted" style="font-family:var(--mono);font-size:11.5px;margin-top:3px">
                     D{block.dim} · ({block.x}, {block.y}, {block.z})
@@ -202,14 +206,14 @@ export function RtsInspectDrawer({
                       {block.machine.recipeMessage && (
                         <div class="rts-note-box">
                           <div class="muted" style="font-size:11.5px">最近配方检查</div>
-                          <div style="font-size:12.5px;margin-top:2px">{block.machine.recipeMessage}</div>
+                          <div style="font-size:12.5px;margin-top:2px">{stripMcFmt(block.machine.recipeMessage)}</div>
                         </div>
                       )}
 
                       {block.machine.shutDownReason && (
                         <div class="rts-err-box" style="margin-top:8px">
                           <div style="font-weight:600;font-size:12px">停机原因</div>
-                          <div style="font-size:12.5px;margin-top:2px">{block.machine.shutDownReason}</div>
+                          <div style="font-size:12.5px;margin-top:2px">{stripMcFmt(block.machine.shutDownReason)}</div>
                         </div>
                       )}
 
@@ -253,7 +257,7 @@ export function RtsInspectDrawer({
               >
                 <div class="row" style="justify-content:space-between;width:100%">
                   <span style="font-weight:600;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:170px">
-                    {m.displayName}
+                    {stripMcFmt(m.displayName)}
                   </span>
                   <span class={`badge ${statusBadgeClass(m.status)}`}>{statusLabel(m.status)}</span>
                 </div>

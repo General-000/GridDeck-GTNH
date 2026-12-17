@@ -25,18 +25,21 @@ function LazyPanel({ loader, props }: { loader: () => Promise<{ default: Compone
   return <Comp {...props} />;
 }
 
+const loadAePanel = () => import('./panels/ae/AeTerminalPanel');
+const loadRtsPanel = () => import('./panels/rts/RtsSandboxPanel');
+
 registerPanel({
   key: 'ae.terminal',
   title: 'AE 终端',
   extId: 'ae',
-  render: (props) => <LazyPanel loader={() => import('./panels/ae/AeTerminalPanel')} props={props} />
+  render: (props) => <LazyPanel loader={loadAePanel} props={props} />
 });
 
 registerPanel({
   key: 'rts.sandbox',
   title: 'RTS 指挥沙盘',
   extId: 'rts',
-  render: (props) => <LazyPanel loader={() => import('./panels/rts/RtsSandboxPanel')} props={props} />
+  render: (props) => <LazyPanel loader={loadRtsPanel} props={props} />
 });
 
 registerPanel({
