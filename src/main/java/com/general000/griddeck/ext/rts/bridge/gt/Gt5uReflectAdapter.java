@@ -1,5 +1,7 @@
 package com.general000.griddeck.ext.rts.bridge.gt;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.concurrent.ConcurrentHashMap;
 
 import net.minecraft.item.Item;
