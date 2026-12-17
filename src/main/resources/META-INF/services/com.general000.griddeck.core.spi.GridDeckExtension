@@ -1,3 +1,4 @@
 com.general000.griddeck.ext.ae.AeExtension
 com.general000.griddeck.ext.example.ExampleExtension
 com.general000.griddeck.ext.rts.RtsExtension
+com.general000.griddeck.ext.vehicle.VehicleExtension

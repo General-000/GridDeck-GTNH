@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'preact/hooks';
 import { RtsAnchorInfo, RtsEntityMarker, RtsMachineOverlay, RtsMarkerInfo } from './RtsBinaryDecoder';
 import { FogColumn } from './RtsFogMemory';
+import { RtsDroneOverlay } from './RtsSceneRenderer';
 
 interface RtsMinimapProps {
   originX: number;
@@ -18,6 +19,8 @@ interface RtsMinimapProps {
   entities: RtsEntityMarker[];
   markers: RtsMarkerInfo[];
   mobileAnchors: RtsAnchorInfo[];
+  drones?: RtsDroneOverlay[];
+  selectedDroneIds?: string[];
   renderTick: number;
   onJumpToRelative: (relX: number, relZ: number) => void;
 }
@@ -155,6 +158,35 @@ export function RtsMinimap(props: RtsMinimapProps) {
         const my = cy + (mk.z - props.originZ) * scale;
         ctx.beginPath();
         ctx.arc(mx, my, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // 7b. Live flying scout drones + flight vector lines (VEH-1 optional overlay)
+    if (props.drones && props.drones.length > 0) {
+      const selSet = new Set(props.selectedDroneIds || []);
+      for (const d of props.drones) {
+        if (!d.loaded || d.dim !== props.dim) continue;
+        const dx = cx + (d.x - props.originX) * scale;
+        const dy = cy + (d.z - props.originZ) * scale;
+        const isSel = selSet.has(d.droneId);
+        if (d.mode === 'moving' || d.mode === 'patrol' || d.mode === 'returning') {
+          const tx = cx + (d.targetX - props.originX) * scale;
+          const ty = cy + (d.targetZ - props.originZ) * scale;
+          ctx.strokeStyle = isSel ? '#34d399' : 'rgba(232, 121, 249, 0.8)';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.moveTo(dx, dy);
+          ctx.lineTo(tx, ty);
+          ctx.stroke();
+        }
+        ctx.fillStyle = isSel ? '#34d399' : '#f0abfc';
+        ctx.beginPath();
+        ctx.moveTo(dx, dy - 4);
+        ctx.lineTo(dx + 4, dy);
+        ctx.lineTo(dx, dy + 4);
+        ctx.lineTo(dx - 4, dy);
+        ctx.closePath();
         ctx.fill();
       }
     }

@@ -7,3 +7,6 @@ item.griddeck.rts_upgrade_card.chunk.name=RTS Persistent Chunk Loader Card
 item.griddeck.rts_upgrade_card.mallet.name=RTS Soft Mallet Control Module Card
 item.griddeck.rts_upgrade_card.tool.name=RTS Maintenance & Tool Module Card
 item.griddeck.rts_upgrade_card.aelink.name=RTS AE Logistics Link Module Card
+item.griddeck.scout_drone.mk1.name=Scout Drone Mk.I (Radius 12)
+item.griddeck.scout_drone.mk2.name=Industrial Scout Drone Mk.II (Radius 16)
+entity.griddeck.scout_drone.name=GridDeck Scout Drone

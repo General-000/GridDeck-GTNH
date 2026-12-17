@@ -20,6 +20,22 @@ import { RtsTextureAtlas } from './RtsTextureAtlas';
 export type VisualMode = 'textures' | 'tactical';
 export type CameraMode = 'ortho' | 'perspective';
 
+export interface RtsDroneOverlay {
+  droneId: string;
+  name: string;
+  tier: number;
+  dim: number;
+  x: number;
+  y: number;
+  z: number;
+  targetX: number;
+  targetY: number;
+  targetZ: number;
+  mode: string;
+  loaded: boolean;
+  radius: number;
+}
+
 export interface LayerFilter {
   terrain: boolean;
   building: boolean;
@@ -143,6 +159,7 @@ export class RtsSceneRenderer {
   private readonly unloadedGroup = new THREE.Group();
   private readonly ringGroup = new THREE.Group();
   private readonly markerGroup = new THREE.Group();
+  private readonly droneGroup = new THREE.Group();
 
   private readonly chunks = new Map<string, ChunkMeshRecord>();
   private readonly sliceChunks = new Map<string, ChunkMeshRecord>();
@@ -268,6 +285,7 @@ export class RtsSceneRenderer {
     this.scene.add(this.unloadedGroup);
     this.scene.add(this.ringGroup);
     this.scene.add(this.markerGroup);
+    this.scene.add(this.droneGroup);
     this.scene.add(this.selectionMesh);
 
     this.updateCameraTransform();
@@ -602,6 +620,56 @@ export class RtsSceneRenderer {
   public setMarkers(markers: RtsMarkerInfo[]): void {
     this.markers = markers;
     this.rebuildMarkers();
+  }
+
+  public updateDrones(drones: RtsDroneOverlay[], selectedIds: string[], showFlightPath: boolean): void {
+    if (this.disposed) return;
+    this.clearGroup(this.droneGroup, true);
+    if (!drones || drones.length === 0) return;
+
+    const selSet = new Set(selectedIds);
+    for (const d of drones) {
+      if (!d.loaded || d.dim !== this.primaryDim) continue;
+      const rx = d.x - this.originX;
+      const ry = d.y - this.originY;
+      const rz = d.z - this.originZ;
+      const isSel = selSet.has(d.droneId);
+      const accent = isSel ? 0x34d399 : (d.tier >= 2 ? 0xe879f9 : 0x22d3ee);
+
+      // Quad-rotor chassis silhouette (core + X-arms)
+      const coreGeo = new THREE.OctahedronGeometry(0.55, 0);
+      const coreMesh = new THREE.Mesh(coreGeo, new THREE.MeshBasicMaterial({ color: accent }));
+      coreMesh.position.set(rx, ry + 0.35, rz);
+      this.droneGroup.add(coreMesh);
+
+      const armGeo = new THREE.BoxGeometry(1.5, 0.08, 0.14);
+      const armMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0 });
+      const arm1 = new THREE.Mesh(armGeo, armMat);
+      arm1.position.set(rx, ry + 0.35, rz);
+      arm1.rotation.y = Math.PI / 4;
+      this.droneGroup.add(arm1);
+
+      const arm2 = new THREE.Mesh(armGeo.clone(), armMat.clone());
+      arm2.position.set(rx, ry + 0.35, rz);
+      arm2.rotation.y = -Math.PI / 4;
+      this.droneGroup.add(arm2);
+
+      // Selection ground ring + vertical drop line
+      this.addCircleRingTo(this.droneGroup, d.x - this.originX - 0.5, ry + 0.05, d.z - this.originZ - 0.5, isSel ? 1.5 : 1.0, accent, 20);
+
+      // Flight path trajectory line while flying/patrolling/returning
+      if (showFlightPath && (d.mode === 'moving' || d.mode === 'patrol' || d.mode === 'returning')) {
+        const tx = d.targetX - this.originX;
+        const ty = d.targetY - this.originY;
+        const tz = d.targetZ - this.originZ;
+        const lineGeo = new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(rx, ry + 0.35, rz),
+          new THREE.Vector3(tx, ty + 0.35, tz)
+        ]);
+        const line = new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: isSel ? 0x34d399 : 0x38bdf8 }));
+        this.droneGroup.add(line);
+      }
+    }
   }
 
   private rebuildMarkers(): void {
@@ -1191,6 +1259,7 @@ export class RtsSceneRenderer {
     this.clearAllWorldMeshes();
     this.clearGroup(this.ringGroup, true);
     this.clearGroup(this.markerGroup, true);
+    this.clearGroup(this.droneGroup, true);
     this.scene.remove(this.selectionMesh);
     this.atlas.dispose();
     this.sharedBoxGeo.dispose();

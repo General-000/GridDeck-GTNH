@@ -11,7 +11,7 @@
 
 | 分支 / 标签 | 说明 |
 |---|---|
-| `main`（当前 `1.0.0-alpha.7`） | 新一代 **GridDeck Core 微内核平台（Core API v2）+ `ext.ae`（AE-1/2/3）+ `ext.rts`（RTS-1/2 完整网页 RTS 3D 沙盘、真实贴图、GT5U 调度与 `rts.anchor.v1` / `rts.marker.v1`）** |
+| `main`（当前 `1.0.0-alpha.8`） | 新一代 **GridDeck Core 微内核平台（Core API v2）+ `ext.ae`（AE-1/2/3）+ `ext.rts`（RTS-1/2 网页 RTS 沙盘）+ `ext.vehicle`（VEH-1 飞行/悬停无人机扩展）** |
 | `legacy/v0.3` / 标签 `v0.3.0` | 早期单体型 WebAE 原型归档（完整保留，可随时切回或下载 Release JAR） |
 
 ---
@@ -45,7 +45,8 @@
 | **AE-3** | ✅ 已完成 (`v1.0.0-alpha.5`) | `ext.ae` 网页合成与样板终端：实体终端严格联动解锁（含 OP 覆盖）、网页 3×3 工作台合成（含配方库一键填入、MODULATE 失败回滚、容器/GT 工具返还）、网页写工作台/多槽物品+流体样板并按稳定 `interfaceId` 一键直塞 ME 接口、接口样板载入重编与移出/洗白（Core 零改动） |
 | **RTS-1** | ✅ 已完成 (`v1.0.0-alpha.6`) | Core API v2 兼容增量 + `ext.rts` 只读 3D 沙盘：可升级范围节点（T1 16 / T2 32 / T3 64 + 区块常驻卡）、按存档隔离索引、多票引用计数治理、水平圆柱零隐式加载扫描与按需 Y 剖面补片、GT5U 反射识别、一会话一高熵随机主题二进制流 v2、Three.js 懒加载 3D 渲染、公开宿主可信 `rts.anchor.v1` |
 | **RTS-2** | ✅ 已完成 (`v1.0.0-alpha.7`) | `ext.rts` 网页 RTS 强化：客户端真实方块贴图图集 ↔ 工业战术简模双视觉切换、45° 正交/自由透视双相机、左键框选/双击同类/1..9 编队/右键战术菜单、右下角 2D 战术小地图与 IndexedDB 3 级战争迷雾、节点插件化工具模块卡（软锤/检修/AE 联动）、GT5U 批量调度、跨扩展 `ae.craft.v1` 补货与持久化战术标记 `rts.marker.v1` |
-| **VEH-1 / 2** | ⏳ 规划中 | `ext.vehicle` 独立载具扩展：飞行/悬停无人机（移动小半径锚点、框选编队/跟随视角）→ 陆地载具 |
+| **VEH-1** | ✅ 已完成 (`v1.0.0-alpha.8`) | `ext.vehicle` 独立飞行/悬停无人机扩展（Core 零改动、零 `ext.rts` 耦合）：`EntityScoutDrone` 四旋翼越障悬停（零隐式加载护栏）、Mk.I/Mk.II 部署物品与客户端渲染、按存档持久化索引、归属/电量/返航充电/配额校验、经由 `rts.anchor.v1` 自动同步移动视野锚点、公开 `vehicle.fleet.v1`、独立懒加载「无人机机库」与 RTS 沙盘 3D 跟随/右键派遣联动 |
+| **VEH-2** | ⏳ 规划中 | `ext.vehicle` 陆地载具：路径点导航、开阔地形移动、网页方向直控 |
 | **P5+ 生态** | ⏳ 规划中 | `ext.gt` 无线电网、`ext.screen` 光影友好拼接大屏、`ext.alerts` 规则告警、外置 JAR 加载器 |
 
 ---
@@ -100,5 +101,6 @@ cd web && npm install && npm run build && cd ..
 - [AE-3 网页合成与样板终端实施任务书](docs/GridDeck-Ext-AE-3-任务书.md)
 - [RTS-1 只读 3D 沙盘实施任务书](docs/GridDeck-Ext-RTS-1-任务书.md)
 - [RTS-2 网页 RTS 沙盘强化与工厂调度任务书](docs/GridDeck-Ext-RTS-2-任务书.md)
+- [VEH-1 飞行/悬停无人机扩展实施任务书](docs/GridDeck-Ext-VEH-1-任务书.md)
 - [GTNH 多版本实况与可行性调研报告](docs/GTNH多版本实况与GridDeck可行性调研报告.md)
 - [版本更新日志](CHANGELOG.md)

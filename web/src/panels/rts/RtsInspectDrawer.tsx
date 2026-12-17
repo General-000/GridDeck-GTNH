@@ -23,6 +23,7 @@ interface RtsInspectDrawerProps {
   onOpenAeRestockForBlock: (label: string) => void;
   onFocusMarker: (mk: RtsMarkerInfo) => void;
   onDeleteMarker: (id: string) => void;
+  onDispatchDronesToPos?: (x: number, y: number, z: number, label: string) => void;
 }
 
 const MAINT_TOOLS: Array<[string, string]> = [
@@ -130,7 +131,8 @@ export function RtsInspectDrawer({
   onQuickMachineAction,
   onOpenAeRestockForBlock,
   onFocusMarker,
-  onDeleteMarker
+  onDeleteMarker,
+  onDispatchDronesToPos
 }: RtsInspectDrawerProps) {
   const [tab, setTab] = useState<'inspect' | 'machines' | 'markers'>('inspect');
 
@@ -410,7 +412,19 @@ export function RtsInspectDrawer({
                     <span style={`color:${mk.color || '#22d3ee'};margin-right:5px`}>●</span>
                     <strong>{mk.name}</strong>
                   </button>
-                  <button class="btn danger" style="padding:2px 6px;font-size:11px" onClick={() => onDeleteMarker(mk.id)}>删除</button>
+                  <div class="row" style="gap:4px">
+                    {onDispatchDronesToPos && (
+                      <button
+                        class="btn"
+                        style="padding:2px 6px;font-size:11px;color:var(--cyan)"
+                        title="派遣无人机飞往该标记点上方巡检"
+                        onClick={() => onDispatchDronesToPos(mk.x + 0.5, Math.min(252, mk.y + 3), mk.z + 0.5, mk.name)}
+                      >
+                        ✈ 派机
+                      </button>
+                    )}
+                    <button class="btn danger" style="padding:2px 6px;font-size:11px" onClick={() => onDeleteMarker(mk.id)}>删除</button>
+                  </div>
                 </div>
                 <div class="row" style="justify-content:space-between;width:100%;font-size:11.5px;margin-top:3px">
                   <span class="muted">{mk.kind} · D{mk.dim} ({mk.x}, {mk.y}, {mk.z})</span>

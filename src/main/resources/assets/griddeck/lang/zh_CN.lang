@@ -7,3 +7,6 @@ item.griddeck.rts_upgrade_card.chunk.name=RTS 区块常驻升级卡
 item.griddeck.rts_upgrade_card.mallet.name=RTS 软锤控制模块卡
 item.griddeck.rts_upgrade_card.tool.name=RTS 维护与调校模块卡
 item.griddeck.rts_upgrade_card.aelink.name=RTS 物流联动模块卡
+item.griddeck.scout_drone.mk1.name=侦察无人机 Mk.I（视野 12）
+item.griddeck.scout_drone.mk2.name=工业巡检无人机 Mk.II（视野 16）
+entity.griddeck.scout_drone.name=GridDeck 侦察无人机

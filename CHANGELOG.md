@@ -2,6 +2,24 @@
 
 All notable changes to **GridDeck（网格中枢）** are documented in this file.
 
+## [1.0.0-alpha.8] - 2026-12-17 (`ext.vehicle` VEH-1 独立飞行/悬停无人机扩展与 RTS 移动锚点联动)
+
+### Added
+- **全新独立扩展 `ext.vehicle`（Core 零改动、零 `ext.rts` 硬耦合，遵循 v1.4 决议 D2）**：
+  - **游戏内无人机实体、物品与渲染 (`ext/vehicle/bridge/` & `client/render/`)**：
+    - 注册 `ItemScoutDrone`（`griddeck:scout_drone`：`meta 0` 侦察无人机 Mk.I 视野 12 格 / 100K 能量、`meta 1` 工业巡检无人机 Mk.II 视野 16 格 / 400K 能量 / 支持多点自动巡航）与 `EntityScoutDrone`（直接继承 `Entity`，彻底规避 1.7.10 原版地面寻路在密集 GT 管道中卡死的问题）。
+    - 实现确定性 3D 悬停与自动爬升越障飞控、**零隐式加载区块护栏**（飞至未加载区块边缘自动进入 `EDGE_HOLD` 安全悬停）、基座 3.5 格自动充电（`+250/tick`）、低于 15% 低电自动返航、所有者/OP 潜行右键安全回收（保留完整 NBT）及按存档隔离持久化索引 `<worldDir>/data/griddeck_vehicles.json`。
+    - 新增客户端 `@SideOnly(Side.CLIENT)` 四旋翼工业模型渲染器 `RenderScoutDrone`（旋转桨叶、型号涂装、飞行模式 LED 指示灯与悬停呼吸动画）。
+  - **服务端调度治理与 `rts.anchor.v1` 零耦合联动 (`ext/vehicle/service/`)**：
+    - `VehicleRtsAnchorSync` 严格经由 Core `ContractBus` 调用 `rts.anchor.v1`，为每台在线加载的无人机自动注册移动锚点 `mobile:vehicle:<droneId>`，按移动/改名/10s 心跳单调递增 `updateSeq` 续租，并在 `ext.rts` 禁用或重载时优雅降级与自动重连，回收/卸载/停服时立即注销。
+    - `VehicleFleetCoordinator` 强制执行归属权校验、单玩家/全服配额、单次航程上限、1..16 架编队扇形防重叠偏移、每会话 15 次/10 秒限流、服务端审计日志与零订阅休眠遥测推送（`ext.vehicle:fleet:live`，注册 `telemetryHz` / `showFlightPath` 档位参数）。
+    - 公开宿主校验跨扩展契约 **`vehicle.fleet.v1`**（附 `ExampleExtension` OP 专享 `ext.example.test_vehicle_fleet` 验收入口）。
+  - **前端独立机库面板与 RTS 沙盘可选联动**：
+    - 新增独立懒加载面板 `vehicle.hangar`（「无人机机库」，`5.12 KiB gz`，主壳保持 `14.12 KiB gz < 15 KiB`）：即使禁用 `ext.rts` 也可完整管理无人机编队（1..9 机队槽位）、坐标飞行、多点循环巡航编辑、一键悬停/返航/改名/回收与 OP 投放/配额配置。
+    - `RtsSandboxPanel` / `RtsSceneRenderer` / `RtsMinimap` 新增零耦合可选无人机层：3D 四旋翼与飞行航迹渲染、小地图菱形标绘、左侧无人机编队快捷栏（一键 **🎥 跟随视角** 与 **📡 切入移动视野**）、右键地形/机器 **✈ 派遣无人机飞往此处**、以及战术标记 **✈ 派机巡检**。
+  - **Verification**:
+    - 新增 `VehicleServicesUnitTest` 单元测试套件（设置钳制、移动锚点租约同步与重载重连、归属权/航程/配额/编队偏移与 `vehicle.fleet.v1` 契约）。
+
 ## [1.0.0-alpha.7] - 2026-12-17 (`ext.rts` RTS-2 Web RTS 沙盘强化、真实方块贴图、插件化工具模块与 GT5U 调度)
 
 ### Added & Changed

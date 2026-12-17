@@ -27,6 +27,7 @@ function LazyPanel({ loader, props }: { loader: () => Promise<{ default: Compone
 
 const loadAePanel = () => import('./panels/ae/AeTerminalPanel');
 const loadRtsPanel = () => import('./panels/rts/RtsSandboxPanel');
+const loadVehiclePanel = () => import('./panels/vehicle/VehicleHangarPanel');
 
 registerPanel({
   key: 'ae.terminal',
@@ -40,6 +41,13 @@ registerPanel({
   title: 'RTS 指挥沙盘',
   extId: 'rts',
   render: (props) => <LazyPanel loader={loadRtsPanel} props={props} />
+});
+
+registerPanel({
+  key: 'vehicle.hangar',
+  title: '无人机机库',
+  extId: 'vehicle',
+  render: (props) => <LazyPanel loader={loadVehiclePanel} props={props} />
 });
 
 registerPanel({

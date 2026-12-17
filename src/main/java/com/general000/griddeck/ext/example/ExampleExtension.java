@@ -224,6 +224,18 @@ public final class ExampleExtension implements GridDeckExtension {
             return contractResultToMap(r);
         });
 
+        // V8 verification caller (OP-only): invokes vehicle.fleet.v1 strictly through Core ContractBus (zero ext.vehicle import)
+        ctx.registerHandler("test_vehicle_fleet", (sessionId, username, op, payload) -> {
+            if (!op) {
+                throw new SecurityException("仅服务器 OP 可调用 test_vehicle_fleet 契约验证接口");
+            }
+            JsonObject obj = (payload != null && payload.isJsonObject()) ? payload.getAsJsonObject() : new JsonObject();
+            Map<String, Object> req = new LinkedHashMap<String, Object>();
+            req.put("action", obj.has("action") && !obj.get("action").isJsonNull() ? obj.get("action").getAsString() : "list");
+            ContractResult r = ctx.contracts().call("vehicle.fleet.v1", req, 2000L).get(3, TimeUnit.SECONDS);
+            return contractResultToMap(r);
+        });
+
         // 5. Register inbound binary handler
         ctx.registerBinaryHandler((sessionId, subTopic, op, seq, flags, payload) -> {
             String text = new String(payload, StandardCharsets.UTF_8);

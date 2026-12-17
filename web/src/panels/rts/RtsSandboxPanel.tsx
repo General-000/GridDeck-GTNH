@@ -15,6 +15,7 @@ import {
   BoxSelectRect,
   CameraMode,
   LayerFilter,
+  RtsDroneOverlay,
   RtsSceneRenderer,
   VisualMode
 } from './RtsSceneRenderer';
@@ -121,6 +122,20 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
   const [settings, setSettings] = useState<RtsSettings | null>(null);
   const [settingsSaving, setSettingsSaving] = useState<boolean>(false);
   const [banner, setBanner] = useState<string>('');
+
+  // Optional zero-coupling VEH-1 Drone Fleet linkage (active ONLY when ext.vehicle is enabled)
+  const vehicleEnabled = hello.extensions.some((e) => e.id === 'vehicle');
+  const vehTierParams = (effectiveParams?.vehicle || {}) as Record<string, unknown>;
+  const showDronePaths = vehTierParams.showFlightPath !== false;
+  const [drones, setDrones] = useState<RtsDroneOverlay[]>([]);
+  const [selectedDroneIds, setSelectedDroneIds] = useState<string[]>([]);
+  const [followDroneId, setFollowDroneId] = useState<string | null>(null);
+  const dronesRef = useRef<RtsDroneOverlay[]>([]);
+  const selectedDroneIdsRef = useRef<string[]>([]);
+  const followDroneIdRef = useRef<string | null>(null);
+  dronesRef.current = drones;
+  selectedDroneIdsRef.current = selectedDroneIds;
+  followDroneIdRef.current = followDroneId;
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const rendererRef = useRef<RtsSceneRenderer | null>(null);
@@ -248,6 +263,98 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
       rendererRef.current?.setAnchorOrigin(anchor.dim, anchor.x, anchor.y, anchor.z, nextEff);
     }
   }, [tierPreset, rtsTierParams.maxVisibleRadius, rtsTierParams.showPipes]);
+
+  // Optional VEH-1 drone telemetry subscription & follow-camera tracking
+  useEffect(() => {
+    if (!vehicleEnabled) {
+      setDrones([]);
+      setSelectedDroneIds([]);
+      setFollowDroneId(null);
+      rendererRef.current?.updateDrones([], [], false);
+      return;
+    }
+    let subscribed = false;
+    void socket.request('ext.vehicle.fleet.list', { payload: {} }, 4000)
+      .then((res) => {
+        const p = (res.payload || res) as Record<string, unknown>;
+        if (p.ok && Array.isArray(p.drones)) {
+          setDrones(p.drones as RtsDroneOverlay[]);
+        }
+      })
+      .catch(() => {});
+    void socket.request('subscribe', { topic: 'ext.vehicle:fleet:live' }, 4000)
+      .then(() => { subscribed = true; })
+      .catch(() => {});
+
+    const offText = socket.onText((msg) => {
+      if (msg.type === 'ext.vehicle.fleet.telemetry') {
+        const p = (msg.payload || msg) as Record<string, unknown>;
+        if (Array.isArray(p.drones)) {
+          const list = p.drones as RtsDroneOverlay[];
+          setDrones(list);
+          const fId = followDroneIdRef.current;
+          const anchor = activeAnchorRef.current;
+          if (fId && anchor) {
+            const targetDrone = list.find((d) => d.droneId === fId && d.loaded && d.dim === anchor.dim);
+            if (targetDrone) {
+              rendererRef.current?.panToRelative(targetDrone.x - anchor.x, targetDrone.z - anchor.z);
+            }
+          }
+        }
+      }
+    });
+
+    return () => {
+      offText();
+      if (subscribed) {
+        void socket.request('unsubscribe', { topic: 'ext.vehicle:fleet:live' }, 2000).catch(() => {});
+      }
+    };
+  }, [vehicleEnabled]);
+
+  useEffect(() => {
+    rendererRef.current?.updateDrones(drones, selectedDroneIds, showDronePaths);
+  }, [drones, selectedDroneIds, showDronePaths, selectedAnchorId]);
+
+  async function dispatchDronesTo(x: number, y: number, z: number, label: string) {
+    if (!vehicleEnabled) return;
+    const anchor = activeAnchorRef.current;
+    let ids = selectedDroneIdsRef.current;
+    if (ids.length === 0) {
+      const online = dronesRef.current.filter((d) => d.loaded && (!anchor || d.dim === anchor.dim));
+      if (online.length === 0) {
+        setBanner('当前维度暂无在线无人机可派遣');
+        return;
+      }
+      ids = [online[0].droneId];
+      setSelectedDroneIds(ids);
+    }
+    setCtxMenu(null);
+    try {
+      const res = await socket.request('ext.vehicle.drone.command', {
+        payload: { droneIds: ids, action: 'move', x, y: Math.max(2, Math.min(253, y)), z }
+      }, 5000);
+      const p = (res.payload || res) as Record<string, unknown>;
+      if (!p.ok) {
+        setBanner(`派遣无人机失败: ${String(p.message || p.code || '')}`);
+      } else {
+        setBanner(`已派遣 ${Number(p.succeeded || 0)} 架无人机飞往 ${label}`);
+      }
+    } catch (e: unknown) {
+      setBanner(`派遣请求异常: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  async function quickDroneAction(droneId: string, action: 'hover' | 'rth') {
+    if (!vehicleEnabled) return;
+    try {
+      const res = await socket.request('ext.vehicle.drone.command', {
+        payload: { droneIds: [droneId], action }
+      }, 4000);
+      const p = (res.payload || res) as Record<string, unknown>;
+      setBanner(p.ok ? `无人机指令 ${action} 已下发` : `指令失败: ${String(p.message || '')}`);
+    } catch { /* ignore */ }
+  }
 
   // ---- 2. Poll Anchors, Settings & Markers ----
   async function fetchSettingsQuiet() {
@@ -809,6 +916,68 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
               </label>
             ))}
           </div>
+
+          {vehicleEnabled && (
+            <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border)">
+              <div class="rts-section-title">✈ 无人机编队 ({drones.filter((d) => d.loaded).length})</div>
+              {drones.length === 0 ? (
+                <div class="muted" style="font-size:11.5px">暂无已部署无人机（在“无人机机库”或游戏内投放）</div>
+              ) : (
+                <div style="display:flex;flex-direction:column;gap:5px">
+                  {drones.map((d) => {
+                    const sel = selectedDroneIds.includes(d.droneId);
+                    const following = followDroneId === d.droneId;
+                    const mobileAid = `mobile:vehicle:${d.droneId}`;
+                    const hasMobileAnchor = anchors.some((a) => a.anchorId === mobileAid);
+                    return (
+                      <div key={d.droneId} class={`rts-drone-item ${sel ? 'selected' : ''}`}>
+                        <div class="row" style="justify-content:space-between;gap:4px">
+                          <button
+                            class="btn"
+                            style="flex:1;padding:2px 5px;font-size:11.5px;text-align:left;border:none;background:transparent"
+                            onClick={() => setSelectedDroneIds((prev) => prev.includes(d.droneId) ? prev.filter((x) => x !== d.droneId) : [...prev, d.droneId])}
+                          >
+                            <span style={`color:${sel ? '#34d399' : '#e879f9'};margin-right:4px`}>◆</span>
+                            <strong>{d.name}</strong>
+                          </button>
+                          <span class="muted" style="font-size:10.5px;font-family:var(--mono)">Mk.{d.tier}</span>
+                        </div>
+                        <div class="row" style="gap:3px;margin-top:3px">
+                          <button
+                            class={`btn ${following ? 'active' : ''}`}
+                            style="padding:2px 5px;font-size:10.5px"
+                            disabled={!d.loaded}
+                            title="锁定镜头实时跟随此无人机飞行"
+                            onClick={() => {
+                              const next = following ? null : d.droneId;
+                              setFollowDroneId(next);
+                              if (next && activeAnchor) {
+                                rendererRef.current?.panToRelative(d.x - activeAnchor.x, d.z - activeAnchor.z);
+                              }
+                            }}
+                          >
+                            {following ? '🎥跟随中' : '🎥跟随'}
+                          </button>
+                          {hasMobileAnchor && (
+                            <button
+                              class={`btn ${selectedAnchorId === mobileAid ? 'active' : ''}`}
+                              style="padding:2px 5px;font-size:10.5px"
+                              title="切换沙盘中心为此无人机的移动视野锚点"
+                              onClick={() => setSelectedAnchorId(mobileAid)}
+                            >
+                              📡视野
+                            </button>
+                          )}
+                          <button class="btn" style="padding:2px 5px;font-size:10.5px" disabled={!d.loaded} onClick={() => void quickDroneAction(d.droneId, 'hover')}>停</button>
+                          <button class="btn" style="padding:2px 5px;font-size:10.5px" disabled={!d.loaded} onClick={() => void quickDroneAction(d.droneId, 'rth')}>返</button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </aside>
 
         {/* Center 3D WebGL Viewport + Box Selection Marquee + Floating Toast + 2D Tactical Minimap */}
@@ -845,6 +1014,8 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
               entities={liveEntities}
               markers={markers}
               mobileAnchors={anchors}
+              drones={drones}
+              selectedDroneIds={selectedDroneIds}
               renderTick={minimapTick}
               onJumpToRelative={(rx, rz) => rendererRef.current?.panToRelative(rx, rz)}
             />
@@ -888,6 +1059,7 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
           onOpenAeRestockForBlock={(label) => setAeRestockTarget(label)}
           onFocusMarker={(mk) => rendererRef.current?.focusWorldBlock(mk.x, mk.y, mk.z)}
           onDeleteMarker={(id) => void deleteTacticalMarker(id)}
+          onDispatchDronesToPos={vehicleEnabled ? (x, y, z, lbl) => void dispatchDronesTo(x, y, z, `标记「${lbl}」`) : undefined}
         />
       </div>
 
@@ -931,6 +1103,19 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
                 <button class="btn primary" disabled={!hasAeLink} onClick={() => { setCtxMenu(null); setAeRestockTarget(`批量选中 ${selectedMachines.length} 台机器`); }}>✦ 联动 AE 补货下单</button>
               )}
             </>
+          )}
+          {vehicleEnabled && ctxMenu.worldPos && (
+            <button
+              class="btn primary"
+              onClick={() => void dispatchDronesTo(
+                ctxMenu.worldPos!.x + 0.5,
+                Math.min(252, ctxMenu.worldPos!.y + 3),
+                ctxMenu.worldPos!.z + 0.5,
+                `(${ctxMenu.worldPos!.x}, ${ctxMenu.worldPos!.y + 3}, ${ctxMenu.worldPos!.z})`
+              )}
+            >
+              ✈ 派遣{selectedDroneIds.length > 0 ? ` ${selectedDroneIds.length} 架` : ''}无人机飞往此处
+            </button>
           )}
           <button class="btn" onClick={() => void createTacticalMarker('rally', ctxMenu.worldPos)}>🚩 在此插集结点</button>
           <button class="btn" onClick={() => void createTacticalMarker('alert', ctxMenu.worldPos)}>⚠ 在此插警报标记</button>
