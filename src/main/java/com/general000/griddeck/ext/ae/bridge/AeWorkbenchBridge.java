@@ -1,11 +1,13 @@
 package com.general000.griddeck.ext.ae.bridge;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
 import com.general000.griddeck.core.spi.AssetRegistry;
 import com.general000.griddeck.ext.ae.model.AeCatalogEntry;
 import com.general000.griddeck.ext.ae.model.AePatternEncodeResult;
+import com.general000.griddeck.ext.ae.model.AePatternInfo;
 import com.general000.griddeck.ext.ae.model.AeRecipeSummary;
 import com.general000.griddeck.ext.ae.model.AeTerminalAccess;
 import com.general000.griddeck.ext.ae.model.AeWorkbenchCraftResult;
@@ -42,6 +44,70 @@ public interface AeWorkbenchBridge {
         }
     }
 
+    final class SwapOutcome {
+        public final boolean swapped;
+        public final String message;
+
+        public SwapOutcome(boolean swapped, String message) {
+            this.swapped = swapped;
+            this.message = message;
+        }
+    }
+
+    final class ExtractedPattern {
+        public final boolean extracted;
+        public final String nbtBase64;
+        public final boolean craftable;
+        public final String primaryOutputName;
+        public final String primaryOutputKey;
+        public final String primaryOutputIconKey;
+        public final String sourceInterfaceId;
+        public final String sourceInterfaceName;
+        public final int sourceSlot;
+        public final List<AePatternInfo.StackRef> inputs;
+        public final List<AePatternInfo.StackRef> outputs;
+        public final String message;
+
+        public ExtractedPattern(boolean extracted, String nbtBase64, boolean craftable, String primaryOutputName,
+            String primaryOutputKey, String primaryOutputIconKey, String sourceInterfaceId, String sourceInterfaceName,
+            int sourceSlot, List<AePatternInfo.StackRef> inputs, List<AePatternInfo.StackRef> outputs, String message) {
+            this.extracted = extracted;
+            this.nbtBase64 = nbtBase64;
+            this.craftable = craftable;
+            this.primaryOutputName = primaryOutputName;
+            this.primaryOutputKey = primaryOutputKey;
+            this.primaryOutputIconKey = primaryOutputIconKey;
+            this.sourceInterfaceId = sourceInterfaceId;
+            this.sourceInterfaceName = sourceInterfaceName;
+            this.sourceSlot = sourceSlot;
+            this.inputs = inputs != null ? inputs : new ArrayList<AePatternInfo.StackRef>();
+            this.outputs = outputs != null ? outputs : new ArrayList<AePatternInfo.StackRef>();
+            this.message = message;
+        }
+
+        public static ExtractedPattern fail(String message) {
+            return new ExtractedPattern(false, null, false, "", "", "", "", "", -1,
+                new ArrayList<AePatternInfo.StackRef>(), new ArrayList<AePatternInfo.StackRef>(), message);
+        }
+    }
+
+    final class InsertPatternOutcome {
+        public final boolean inserted;
+        public final int slot;
+        public final String interfaceId;
+        public final String interfaceName;
+        public final String message;
+
+        public InsertPatternOutcome(boolean inserted, int slot, String interfaceId, String interfaceName,
+            String message) {
+            this.inserted = inserted;
+            this.slot = slot;
+            this.interfaceId = interfaceId;
+            this.interfaceName = interfaceName;
+            this.message = message;
+        }
+    }
+
     boolean isAvailable();
 
     Set<String> probedCapabilities();
@@ -66,4 +132,51 @@ public interface AeWorkbenchBridge {
 
     RemovePatternOutcome removeInterfacePatternOnMainThread(String bridgeId, String interfaceId, int slot,
         boolean clearToBlank);
+
+    /**
+     * Overwrites an existing encoded pattern slot IN-PLACE without consuming a new blank pattern.
+     */
+    default AePatternEncodeResult overwritePatternInSlot(String bridgeId, String interfaceId, int slot, String mode,
+        List<SlotInput> inputs, List<SlotInput> outputs, boolean allowSubstitute, boolean beSubstitute) {
+        return overwritePatternInSlot(bridgeId, interfaceId, slot, mode, inputs, outputs, allowSubstitute,
+            beSubstitute, null, null);
+    }
+
+    default AePatternEncodeResult overwritePatternInSlot(String bridgeId, String interfaceId, int slot, String mode,
+        List<SlotInput> inputs, List<SlotInput> outputs, boolean allowSubstitute, boolean beSubstitute, String author,
+        AssetRegistry assets) {
+        AePatternEncodeResult r = new AePatternEncodeResult();
+        r.encoded = false;
+        r.message = "当前 AE2 桥接不支持原地覆写样板";
+        return r;
+    }
+
+    /**
+     * Atomically moves or swaps the physical ItemStack between two ME Interface pattern slots.
+     */
+    default SwapOutcome swapInterfacePatternSlots(String bridgeId, String srcInterfaceId, int srcSlot,
+        String dstInterfaceId, int dstSlot) {
+        return new SwapOutcome(false, "当前 AE2 桥接不支持接口槽位交换");
+    }
+
+    /**
+     * Physically removes an encoded pattern from an interface slot and returns its Base64 compressed NBT + metadata.
+     */
+    default ExtractedPattern extractPatternNbtFromSlot(String bridgeId, String interfaceId, int slot) {
+        return extractPatternNbtFromSlot(bridgeId, interfaceId, slot, null);
+    }
+
+    default ExtractedPattern extractPatternNbtFromSlot(String bridgeId, String interfaceId, int slot,
+        AssetRegistry assets) {
+        return ExtractedPattern.fail("当前 AE2 桥接不支持暂存样板提取");
+    }
+
+    /**
+     * Deserializes exact ItemStack from Base64 compressed NBT and inserts into specified empty slot
+     * (or first empty slot if {@code slot < 0}); returns inserted slot index or {@code -1} if full/occupied.
+     */
+    default InsertPatternOutcome insertPatternNbtToSlot(String bridgeId, String interfaceId, int slot,
+        String nbtBase64) {
+        return new InsertPatternOutcome(false, -1, interfaceId, "", "当前 AE2 桥接不支持样板写回");
+    }
 }

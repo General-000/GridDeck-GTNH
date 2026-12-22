@@ -1,7 +1,7 @@
 import { ComponentType } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { socket } from './core/GridDeckSocket';
-import { getPanel, PanelErrorBoundary, PanelProps, registerPanel, RouteHint } from './core/panelRegistry';
+import { getPanel, PanelErrorBoundary, PanelProps, registerPanel, RouteHint, RtsFocusTarget } from './core/panelRegistry';
 import { HelloMessage, isProtocolCompatible, NetworkDirectoryItem, ScaleReportMessage, TierPreset } from './core/protocol';
 import { t } from './core/i18n';
 import { applyThemeToDocument, DashboardWidgetConfig, loadUiPrefs, saveUiPrefs, THEME_PRESETS, ThemePresetId, UiPrefs } from './core/uiPrefs';
@@ -35,6 +35,15 @@ const loadDashboardPanel = () => import('./panels/dashboard/DashboardPanel');
 const loadAdminConsolePanel = () => import('./panels/admin/AdminConsolePanel');
 const loadSettingsPanel = () => import('./panels/settings/SettingsPanel');
 const loadAePanel = () => import('./panels/ae/AeTerminalPanel');
+const loadAeFluidPanel = () => import('./panels/ae/AeFluidPanel');
+const loadAeEssentiaPanel = () => import('./panels/ae/AeEssentiaPanel');
+const loadAeTopologyPanel = () => import('./panels/ae/AeTopologyPanel');
+const loadAeCpuAnalyticsPanel = () => import('./panels/ae/AeCpuAnalyticsPanel');
+const loadAePatternWorkbenchPanel = () => import('./panels/ae/AePatternWorkbenchPanel');
+const loadAeOrderingPanel = () => import('./panels/ae/AeOrderingPanel');
+const loadGtPowerPanel = () => import('./panels/gt/PowerPanel');
+const loadGtMachinesPanel = () => import('./panels/gt/GtMachinesPanel');
+const loadGtScannerPanel = () => import('./panels/gt/LinkScannerPanel');
 const loadRtsPanel = () => import('./panels/rts/RtsSandboxPanel');
 const loadVehiclePanel = () => import('./panels/vehicle/VehicleHangarPanel');
 
@@ -79,19 +88,19 @@ const NAV_ITEMS: NavItemDef[] = [
   { id: 'dashboard', icon: 'dashboard', section: 'overview' },
   { id: 'rts', icon: 'rts', section: 'overview' },
   { id: 'vehicles', icon: 'vehicles', section: 'overview' },
-  // AE2 & Logistics
+  // AE2 & Logistics (all LIVE in Wave 2)
   { id: 'storage', icon: 'storage', section: 'ae' },
   { id: 'fluids', icon: 'fluids', section: 'ae' },
   { id: 'essentia', icon: 'essentia', section: 'ae' },
   { id: 'cpus', icon: 'cpus', section: 'ae' },
-  { id: 'topology', icon: 'topology', section: 'ae', waveBadge: 'W2' },
+  { id: 'topology', icon: 'topology', section: 'ae' },
   { id: 'patterns', icon: 'patterns', section: 'ae' },
   { id: 'ordering', icon: 'ordering', section: 'ae' },
-  // GregTech & Industry
-  { id: 'power', icon: 'power', section: 'gt', waveBadge: 'W2' },
-  { id: 'gt', icon: 'gt', section: 'gt', waveBadge: 'W2' },
+  // GregTech & Industry (Power, GT Machines, Link Scanner LIVE in Wave 2)
+  { id: 'power', icon: 'power', section: 'gt' },
+  { id: 'gt', icon: 'gt', section: 'gt' },
   { id: 'recipes', icon: 'recipes', section: 'gt', waveBadge: 'W3' },
-  { id: 'scanner', icon: 'scanner', section: 'gt', waveBadge: 'W2' },
+  { id: 'scanner', icon: 'scanner', section: 'gt' },
   { id: 'monitors', icon: 'monitors', section: 'gt', waveBadge: 'W3' },
   { id: 'planner', icon: 'planner', section: 'gt', waveBadge: 'W3' },
   { id: 'quests', icon: 'quests', section: 'gt', waveBadge: 'W3' },
@@ -111,13 +120,14 @@ export function App() {
   const [authed, setAuthed] = useState(false);
   const [allowLocal, setAllowLocal] = useState(false);
   const [wsEndpoint, setWsEndpoint] = useState('');
-  const [modVersion, setModVersion] = useState('2.0.0-alpha.1');
+  const [modVersion, setModVersion] = useState('2.0.0-alpha.2');
 
   const [prefs, setPrefs] = useState<UiPrefs>(() => loadUiPrefs());
   const [wsStatus, setWsStatus] = useState<'connecting' | 'open' | 'closed'>('closed');
   const [hello, setHello] = useState<HelloMessage | null>(null);
   const [activeNav, setActiveNav] = useState<string>('dashboard');
   const [routeHint, setRouteHint] = useState<RouteHint | undefined>(undefined);
+  const [rtsFocusTarget, setRtsFocusTarget] = useState<RtsFocusTarget | null>(null);
   const [networks, setNetworks] = useState<NetworkDirectoryItem[]>([]);
   const [selectedNetworkId, setSelectedNetworkId] = useState<string>('');
   const [tierPreset, setTierPreset] = useState<TierPreset>('L2');
@@ -230,6 +240,12 @@ export function App() {
     setRouteHint(hint);
   }
 
+  function focusInRts(target: RtsFocusTarget) {
+    setRtsFocusTarget({ ...target });
+    setActiveNav('rts');
+    setRouteHint(undefined);
+  }
+
   function toggleFullscreen() {
     if (!document.fullscreenElement) {
       document.documentElement.requestFullscreen?.().catch(() => {});
@@ -259,7 +275,9 @@ export function App() {
     selectedNetworkId,
     networks,
     routeHint,
+    rtsFocusTarget,
     onNavigate: navigate,
+    onFocusInRts: focusInRts,
     onSelectNetwork: (id) => setSelectedNetworkId(id),
     onOpenTierDrawer: () => setDrawerOpen(true)
   };
@@ -327,26 +345,54 @@ export function App() {
       );
     }
 
-    // AE2 sidebar items map directly to live GridDeck AE Terminal with smart sub-tab & filter presets
-    const aeRouteMap: Record<string, RouteHint> = {
-      storage: { subTab: 'storage', stackFilter: 'all', craftableOnly: false },
-      fluids: { subTab: 'storage', stackFilter: 'fluid', craftableOnly: false },
-      essentia: { subTab: 'storage', stackFilter: 'essentia', craftableOnly: false },
-      cpus: { subTab: 'cpus' },
-      patterns: { subTab: 'pattern' },
-      ordering: { subTab: 'storage', stackFilter: 'all', craftableOnly: true }
-    };
-    if (aeRouteMap[activeNav]) {
+    // Wave 2 Dedicated GT Panels (ext.gt)
+    if (activeNav === 'power' || activeNav === 'gt' || activeNav === 'scanner') {
+      if (!activeExtSet.has('gt')) {
+        return <div class="card muted">扩展 <code>gt</code> 当前未启用，可在管理控制台启用。</div>;
+      }
+      const gtLoader = activeNav === 'power'
+        ? loadGtPowerPanel
+        : activeNav === 'gt'
+          ? loadGtMachinesPanel
+          : loadGtScannerPanel;
+      return (
+        <PanelErrorBoundary key={`gt-${activeNav}`} panelKey={`gt-${activeNav}`}>
+          <LazyPanel key={`lazy-gt-${activeNav}`} loader={gtLoader} props={sharedPanelProps} />
+        </PanelErrorBoundary>
+      );
+    }
+
+    // Wave 2 Dedicated AE2 Panels (ext.ae)
+    if (activeNav === 'storage') {
       if (!activeExtSet.has('ae')) {
         return <div class="card muted">扩展 <code>ae</code> 当前未启用，可在管理控制台启用。</div>;
       }
       const mergedProps: PanelProps = {
         ...sharedPanelProps,
-        routeHint: { ...aeRouteMap[activeNav], ...(routeHint || {}) }
+        routeHint: { subTab: 'storage', stackFilter: 'all', craftableOnly: false, ...(routeHint || {}) }
       };
       return (
-        <PanelErrorBoundary key="ae.terminal" panelKey={`ae-${activeNav}`}>
+        <PanelErrorBoundary key="ae.terminal" panelKey="ae-storage">
           {getPanel('ae.terminal')!.render(mergedProps)}
+        </PanelErrorBoundary>
+      );
+    }
+
+    const aeDedicatedMap: Record<string, () => Promise<{ default: ComponentType<PanelProps> }>> = {
+      fluids: loadAeFluidPanel,
+      essentia: loadAeEssentiaPanel,
+      cpus: loadAeCpuAnalyticsPanel,
+      topology: loadAeTopologyPanel,
+      patterns: loadAePatternWorkbenchPanel,
+      ordering: loadAeOrderingPanel
+    };
+    if (aeDedicatedMap[activeNav]) {
+      if (!activeExtSet.has('ae')) {
+        return <div class="card muted">扩展 <code>ae</code> 当前未启用，可在管理控制台启用。</div>;
+      }
+      return (
+        <PanelErrorBoundary key={`ae-${activeNav}`} panelKey={`ae-${activeNav}`}>
+          <LazyPanel key={`lazy-ae-${activeNav}`} loader={aeDedicatedMap[activeNav]} props={sharedPanelProps} />
         </PanelErrorBoundary>
       );
     }

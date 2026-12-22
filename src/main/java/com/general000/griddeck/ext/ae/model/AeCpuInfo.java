@@ -14,6 +14,7 @@ public final class AeCpuInfo {
     public int coProcessors;
     public String outputName;
     public String outputEnName;
+    public String outputKey;
     public String outputIconKey;
     public String outputStackType;
     public String outputUnit;

@@ -93,6 +93,7 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
             caps.add("ext.ae.craft.ignore_missing");
         }
         caps.add("ext.ae.cpu.read");
+        caps.add("ext.ae.cpu.analytics");
         if (hasCpuControl) {
             caps.add("ext.ae.cpu.control");
         }
@@ -645,6 +646,7 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
                 StackMetaResolved m = describeStack(out, assets);
                 info.outputName = m.displayName;
                 info.outputEnName = m.enName;
+                info.outputKey = m.key;
                 info.outputIconKey = m.iconKey;
                 info.outputStackType = m.stackType;
                 info.outputUnit = m.unit;

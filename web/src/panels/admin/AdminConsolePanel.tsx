@@ -72,8 +72,6 @@ interface ProfilerReport {
 
 interface ProfilerStatus {
   builtinReady: boolean;
-  sparkDetected: boolean;
-  lagGogglesDetected: boolean;
   opisDetected: boolean;
   running: boolean;
   activeRun?: { id: string; durationSec: number; elapsedSec: number; remainingSec: number; samples: number; targetThread: string };
@@ -555,6 +553,7 @@ export default function AdminConsolePanel({ lang, routeHint }: PanelProps) {
               {isEn ? 'Force Refresh All Extensions' : '一键刷新全部扩展快照'}
             </button>
             <button class="btn" disabled={busy} onClick={() => triggerOpsRefresh('ae')}>仅刷新 AE</button>
+            <button class="btn" disabled={busy} onClick={() => triggerOpsRefresh('gt')}>仅刷新 GT</button>
             <button class="btn" disabled={busy} onClick={() => triggerOpsRefresh('rts')}>仅刷新 RTS</button>
             <button class="btn" disabled={busy} onClick={() => triggerOpsRefresh('vehicle')}>仅刷新载具</button>
           </div>
@@ -806,17 +805,15 @@ export default function AdminConsolePanel({ lang, routeHint }: PanelProps) {
         </div>
       )}
 
-      {/* TAB 5: Spark / 内置 JVM 性能分析 */}
+      {/* TAB 5: 内置 JVM 热点性能分析 */}
       {tab === 'profiler' && (
         <div>
           <div class="card">
             <div class="row" style="justify-content:space-between;margin-bottom:10px">
-              <h3 style="margin:0">{isEn ? 'Server Thread Hotspot Profiler' : 'Spark / 内置 JVM 主线程热点采样器'}</h3>
+              <h3 style="margin:0">{isEn ? 'Server Thread Hotspot Profiler' : '内置 JVM 主线程热点采样器'}</h3>
               <div class="row">
                 <span class="badge b-ok">内置 JVM 采样器 · 就绪</span>
-                <span class={`badge ${profiler?.sparkDetected ? 'b-ok' : ''}`}>Spark {profiler?.sparkDetected ? '已检测' : '未安装'}</span>
-                <span class={`badge ${profiler?.lagGogglesDetected ? 'b-info' : ''}`}>LagGoggles {profiler?.lagGogglesDetected ? '已检测' : '未安装'}</span>
-                <span class={`badge ${profiler?.opisDetected ? 'b-info' : ''}`}>Opis {profiler?.opisDetected ? '已检测' : '未安装'}</span>
+                <span class={`badge ${profiler?.opisDetected ? 'b-info' : ''}`}>GTNH Opis {profiler?.opisDetected ? '已检测' : '未加载'}</span>
               </div>
             </div>
             <div class="row">

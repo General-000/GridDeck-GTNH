@@ -13,3 +13,4 @@ entity.griddeck.scout_drone.name=GridDeck 侦察无人机
 item.griddeck.ground_rover.mk1.name=重型履带巡逻车 Mk.I（视野 14）
 item.griddeck.ground_rover.mk2.name=重型工程勘探车 Mk.II（视野 18）
 entity.griddeck.ground_rover.name=GridDeck 重型履带工程车
+item.griddeck.link_scanner.name=网格链接扫描器（GridDeck）

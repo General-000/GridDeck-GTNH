@@ -1,7 +1,9 @@
 package com.general000.griddeck.ext.ae.bridge.impl;
 
+import java.io.ByteArrayInputStream;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
@@ -25,6 +27,7 @@ import net.minecraft.item.crafting.CraftingManager;
 import net.minecraft.item.crafting.IRecipe;
 import net.minecraft.item.crafting.ShapedRecipes;
 import net.minecraft.item.crafting.ShapelessRecipes;
+import net.minecraft.nbt.CompressedStreamTools;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.nbt.NBTTagList;
 import net.minecraft.world.World;
@@ -57,6 +60,7 @@ import appeng.api.implementations.ICraftingPatternItem;
 import appeng.api.networking.IGrid;
 import appeng.api.networking.IGridHost;
 import appeng.api.networking.IGridNode;
+import appeng.api.networking.crafting.ICraftingPatternDetails;
 import appeng.api.networking.storage.IStorageGrid;
 import appeng.api.parts.ICraftingTerminal;
 import appeng.api.parts.IInterfaceTerminal;
@@ -144,6 +148,7 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
         }
         if (hasInterfaces) {
             caps.add("ext.ae.interfaces.manage");
+            caps.add("ext.ae.pattern.buffer");
         }
         return caps;
     }
@@ -867,6 +872,480 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
             true,
             true,
             clearToBlank ? "已洗白为空白样板并存入 ME 存储" : "已将样板移出并存入 ME 存储");
+    }
+
+    @Override
+    public AePatternEncodeResult overwritePatternInSlot(String bridgeId, String interfaceId, int slot, String mode,
+        List<SlotInput> inputs, List<SlotInput> outputs, boolean allowSubstitute, boolean beSubstitute, String author,
+        AssetRegistry assets) {
+        AePatternEncodeResult res = new AePatternEncodeResult();
+        if (!hasInterfaces) {
+            res.encoded = false;
+            res.message = "当前服务端不支持 ME 接口样板写入";
+            return res;
+        }
+        TileAeBridge te = requireActiveBridge(bridgeId);
+        IGrid grid = te.getActiveGrid();
+        IStorageGrid sg = grid.getCache(IStorageGrid.class);
+        IMEMonitor<IAEItemStack> itemMon = getItemMonitor(sg);
+        World world = te.getWorldObj();
+        if (itemMon == null) {
+            res.encoded = false;
+            res.message = "AE2 物品存储不可用";
+            return res;
+        }
+
+        IInterfaceViewable targetIv = findInterfaceById(grid, interfaceId);
+        if (targetIv == null) {
+            res.encoded = false;
+            res.message = "未找到指定的 ME 接口或样板总线: " + interfaceId;
+            return res;
+        }
+        IInventory targetInv = targetIv.getPatterns();
+        if (targetInv == null || slot < 0 || slot >= targetInv.getSizeInventory()) {
+            res.encoded = false;
+            res.message = "槽位编号无效: " + slot;
+            return res;
+        }
+        ItemStack existing = targetInv.getStackInSlot(slot);
+        if (existing == null || !(existing.getItem() instanceof ICraftingPatternItem)) {
+            res.encoded = false;
+            res.message = "该槽位当前没有已编码样板，原地覆写已拦截（不会凭空生成样板）";
+            return res;
+        }
+
+        String targetIvName = stripColor(safeString(targetIv.getName()));
+        if (targetIvName.isEmpty()) targetIvName = "ME 接口";
+
+        BuiltPattern built = buildValidatedPatternStack(
+            sg, itemMon, world, mode, inputs, outputs, allowSubstitute, beSubstitute, author);
+        if (built.stack == null) {
+            res.encoded = false;
+            res.message = built.error;
+            return res;
+        }
+
+        // Overwrite existing pattern slot IN-PLACE without deducting any blank pattern!
+        targetInv.setInventorySlotContents(slot, built.stack);
+        targetInv.markDirty();
+
+        res.encoded = true;
+        res.destination = "interface";
+        res.interfaceId = interfaceId;
+        res.interfaceName = targetIvName;
+        res.slot = slot;
+        res.blankPatternsRemaining = getBlankPatternCount(grid);
+        res.message = "已原地覆写「" + targetIvName + "」槽位 #" + slot + "（未消耗新空白样板）";
+        return res;
+    }
+
+    @Override
+    public SwapOutcome swapInterfacePatternSlots(String bridgeId, String srcInterfaceId, int srcSlot,
+        String dstInterfaceId, int dstSlot) {
+        if (!hasInterfaces) {
+            return new SwapOutcome(false, "当前服务端不支持 ME 接口样板管理");
+        }
+        TileAeBridge te = requireActiveBridge(bridgeId);
+        IGrid grid = te.getActiveGrid();
+
+        IInterfaceViewable srcIv = findInterfaceById(grid, srcInterfaceId);
+        if (srcIv == null) {
+            return new SwapOutcome(false, "未找到源 ME 接口: " + srcInterfaceId);
+        }
+        IInterfaceViewable dstIv = findInterfaceById(grid, dstInterfaceId);
+        if (dstIv == null) {
+            return new SwapOutcome(false, "未找到目标 ME 接口: " + dstInterfaceId);
+        }
+        IInventory srcInv = srcIv.getPatterns();
+        IInventory dstInv = dstIv.getPatterns();
+        if (srcInv == null || srcSlot < 0 || srcSlot >= srcInv.getSizeInventory()) {
+            return new SwapOutcome(false, "源槽位编号无效: " + srcSlot);
+        }
+        if (dstInv == null || dstSlot < 0 || dstSlot >= dstInv.getSizeInventory()) {
+            return new SwapOutcome(false, "目标槽位编号无效: " + dstSlot);
+        }
+        if (srcInv == dstInv && srcSlot == dstSlot) {
+            return new SwapOutcome(true, "源与目标槽位相同，无需变更");
+        }
+
+        ItemStack srcStack = srcInv.getStackInSlot(srcSlot);
+        ItemStack dstStack = dstInv.getStackInSlot(dstSlot);
+        if (srcStack == null && dstStack == null) {
+            return new SwapOutcome(false, "源槽位与目标槽位均为空");
+        }
+        if (srcStack != null && !(srcStack.getItem() instanceof ICraftingPatternItem)) {
+            return new SwapOutcome(false, "源槽位物品不是有效的编码样板");
+        }
+        if (dstStack != null && !(dstStack.getItem() instanceof ICraftingPatternItem)) {
+            return new SwapOutcome(false, "目标槽位物品不是有效的编码样板");
+        }
+
+        ItemStack srcCopy = srcStack != null ? srcStack.copy() : null;
+        ItemStack dstCopy = dstStack != null ? dstStack.copy() : null;
+        srcInv.setInventorySlotContents(srcSlot, dstCopy);
+        dstInv.setInventorySlotContents(dstSlot, srcCopy);
+        srcInv.markDirty();
+        if (dstInv != srcInv) {
+            dstInv.markDirty();
+        }
+        return new SwapOutcome(true, dstCopy == null ? "样板已移动至目标槽位" : "两个槽位的样板已完成对调");
+    }
+
+    @Override
+    public ExtractedPattern extractPatternNbtFromSlot(String bridgeId, String interfaceId, int slot,
+        AssetRegistry assets) {
+        if (!hasInterfaces) {
+            return ExtractedPattern.fail("当前服务端不支持 ME 接口样板管理");
+        }
+        TileAeBridge te = requireActiveBridge(bridgeId);
+        IGrid grid = te.getActiveGrid();
+        World world = te.getWorldObj();
+
+        IInterfaceViewable iv = findInterfaceById(grid, interfaceId);
+        if (iv == null) {
+            return ExtractedPattern.fail("未找到指定的 ME 接口: " + interfaceId);
+        }
+        IInventory inv = iv.getPatterns();
+        if (inv == null || slot < 0 || slot >= inv.getSizeInventory()) {
+            return ExtractedPattern.fail("槽位编号无效: " + slot);
+        }
+        ItemStack existing = inv.getStackInSlot(slot);
+        if (existing == null || !(existing.getItem() instanceof ICraftingPatternItem)) {
+            return ExtractedPattern.fail("该槽位当前没有已编码样板");
+        }
+
+        String ivName = stripColor(safeString(iv.getName()));
+        if (ivName.isEmpty()) ivName = "ME 接口";
+
+        // 1. Serialize exact ItemStack to Base64 GZIP-compressed NBT and verify round-trip BEFORE mutating world!
+        String b64;
+        try {
+            ItemStack single = existing.copy();
+            single.stackSize = 1;
+            NBTTagCompound tag = new NBTTagCompound();
+            single.writeToNBT(tag);
+            byte[] compressed = CompressedStreamTools.compress(tag);
+            if (compressed == null || compressed.length == 0) {
+                return ExtractedPattern.fail("样板 NBT 压缩失败");
+            }
+            NBTTagCompound verifyTag = CompressedStreamTools.readCompressed(new ByteArrayInputStream(compressed));
+            ItemStack verifyStack = ItemStack.loadItemStackFromNBT(verifyTag);
+            if (verifyStack == null || !(verifyStack.getItem() instanceof ICraftingPatternItem)) {
+                return ExtractedPattern.fail("样板 NBT 往返校验失败，已中止提取以防丢失");
+            }
+            b64 = Base64.getEncoder().encodeToString(compressed);
+        } catch (Exception e) {
+            return ExtractedPattern.fail("样板序列化失败: " + e.getMessage());
+        }
+
+        // 2. Inspect pattern summary metadata
+        boolean craftable = false;
+        List<AePatternInfo.StackRef> inputs = new ArrayList<AePatternInfo.StackRef>();
+        List<AePatternInfo.StackRef> outputs = new ArrayList<AePatternInfo.StackRef>();
+        String primaryName = "";
+        String primaryKey = "";
+        String primaryIconKey = "";
+        try {
+            ICraftingPatternDetails details = ((ICraftingPatternItem) existing.getItem())
+                .getPatternForItem(existing, world);
+            if (details != null) {
+                craftable = details.isCraftable();
+                IAEStack<?>[] outs = details.getCondensedAEOutputs();
+                if (outs != null) {
+                    for (IAEStack<?> o : outs) {
+                        if (o == null) continue;
+                        AePatternInfo.StackRef ref = toPatternStackRef(o, assets);
+                        if (ref != null) outputs.add(ref);
+                    }
+                }
+                IAEStack<?>[] ins = details.getCondensedAEInputs();
+                if (ins != null) {
+                    for (IAEStack<?> in : ins) {
+                        if (in == null) continue;
+                        AePatternInfo.StackRef ref = toPatternStackRef(in, assets);
+                        if (ref != null) inputs.add(ref);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        if (!outputs.isEmpty()) {
+            AePatternInfo.StackRef p = outputs.get(0);
+            primaryName = p.displayName != null ? p.displayName : "";
+            primaryKey = p.key != null ? p.key : "";
+            primaryIconKey = p.iconKey != null ? p.iconKey : "";
+        }
+        if (primaryName.isEmpty()) {
+            try {
+                primaryName = stripColor(existing.getDisplayName());
+            } catch (Throwable ignored) {}
+        }
+
+        // 3. Physically remove from ME interface slot
+        inv.setInventorySlotContents(slot, null);
+        inv.markDirty();
+
+        return new ExtractedPattern(true, b64, craftable, primaryName, primaryKey, primaryIconKey,
+            interfaceId, ivName, slot, inputs, outputs, "已将样板移入物理暂存区");
+    }
+
+    @Override
+    public InsertPatternOutcome insertPatternNbtToSlot(String bridgeId, String interfaceId, int slot,
+        String nbtBase64) {
+        if (!hasInterfaces) {
+            return new InsertPatternOutcome(false, -1, interfaceId, "", "当前服务端不支持 ME 接口样板管理");
+        }
+        if (nbtBase64 == null || nbtBase64.trim().isEmpty()) {
+            return new InsertPatternOutcome(false, -1, interfaceId, "", "样板 NBT 数据为空");
+        }
+        ItemStack restored;
+        try {
+            byte[] compressed = Base64.getDecoder().decode(nbtBase64.trim());
+            NBTTagCompound tag = CompressedStreamTools.readCompressed(new ByteArrayInputStream(compressed));
+            restored = ItemStack.loadItemStackFromNBT(tag);
+        } catch (Exception e) {
+            return new InsertPatternOutcome(false, -1, interfaceId, "", "样板 NBT 反序列化失败: " + e.getMessage());
+        }
+        if (restored == null || !(restored.getItem() instanceof ICraftingPatternItem)) {
+            return new InsertPatternOutcome(false, -1, interfaceId, "", "反序列化结果不是有效的 AE2 编码样板");
+        }
+        restored.stackSize = 1;
+
+        TileAeBridge te = requireActiveBridge(bridgeId);
+        IGrid grid = te.getActiveGrid();
+        IInterfaceViewable iv = findInterfaceById(grid, interfaceId);
+        if (iv == null) {
+            return new InsertPatternOutcome(false, -1, interfaceId, "", "未找到指定的 ME 接口: " + interfaceId);
+        }
+        IInventory inv = iv.getPatterns();
+        if (inv == null) {
+            return new InsertPatternOutcome(false, -1, interfaceId, "", "目标 ME 接口不支持写入样板");
+        }
+        String ivName = stripColor(safeString(iv.getName()));
+        if (ivName.isEmpty()) ivName = "ME 接口";
+
+        int targetSlot;
+        if (slot >= 0) {
+            if (slot >= inv.getSizeInventory()) {
+                return new InsertPatternOutcome(false, -1, interfaceId, ivName, "目标槽位越界: " + slot);
+            }
+            if (inv.getStackInSlot(slot) != null) {
+                return new InsertPatternOutcome(false, -1, interfaceId, ivName, "目标槽位 #" + slot + " 已被占用");
+            }
+            targetSlot = slot;
+        } else {
+            targetSlot = findFirstEmptySlot(inv);
+            if (targetSlot < 0) {
+                return new InsertPatternOutcome(false, -1, interfaceId, ivName, "目标 ME 接口已满，没有空样板槽位");
+            }
+        }
+
+        inv.setInventorySlotContents(targetSlot, restored);
+        inv.markDirty();
+        if (inv.getStackInSlot(targetSlot) == null) {
+            return new InsertPatternOutcome(false, -1, interfaceId, ivName, "目标 ME 接口拒绝了该样板写入");
+        }
+        return new InsertPatternOutcome(true, targetSlot, interfaceId, ivName,
+            "已将样板写回「" + ivName + "」槽位 #" + targetSlot);
+    }
+
+    private static final class BuiltPattern {
+        final ItemStack stack;
+        final String error;
+
+        BuiltPattern(ItemStack stack, String error) {
+            this.stack = stack;
+            this.error = error;
+        }
+    }
+
+    private BuiltPattern buildValidatedPatternStack(IStorageGrid sg, IMEMonitor<IAEItemStack> itemMon, World world,
+        String mode, List<SlotInput> inputs, List<SlotInput> outputs, boolean substitute, boolean beSubstitute,
+        String author) {
+        boolean isCrafting = "crafting".equalsIgnoreCase(mode);
+        ItemStack encodedStack;
+        NBTTagCompound encodedTag = new NBTTagCompound();
+        NBTTagList inTag = new NBTTagList();
+        NBTTagList outTag = new NBTTagList();
+
+        if (isCrafting) {
+            encodedStack = AEApi.instance().definitions().items().encodedPattern().maybeStack(1).orNull();
+            if (encodedStack == null) {
+                return new BuiltPattern(null, "无法创建 AE2 编码样板物品");
+            }
+            InventoryCrafting inv = new InventoryCrafting(DUMMY_CONTAINER, 3, 3);
+            IAEStack<?>[] gridAe = new IAEStack<?>[9];
+            if (inputs != null) {
+                for (SlotInput si : inputs) {
+                    if (si == null || si.slot < 0 || si.slot > 8 || si.key == null || si.key.trim().isEmpty()) continue;
+                    IAEItemStack ae = resolveItemStack(itemMon, si.key.trim());
+                    if (ae == null) {
+                        return new BuiltPattern(null, "无法解析原料: " + si.key);
+                    }
+                    ae = ae.copy();
+                    ae.setStackSize(1L);
+                    gridAe[si.slot] = ae;
+                    ItemStack is = ae.getItemStack();
+                    is.stackSize = 1;
+                    inv.setInventorySlotContents(si.slot, is);
+                }
+            }
+            ItemStack matchedOut = CraftingManager.getInstance().findMatchingRecipe(inv, world);
+            if (matchedOut == null || matchedOut.getItem() == null || matchedOut.stackSize <= 0) {
+                return new BuiltPattern(null, "工作台样板的 3×3 摆法无有效合成配方");
+            }
+            for (int i = 0; i < 9; i++) {
+                inTag.appendTag(gridAe[i] != null ? gridAe[i].toNBTGeneric() : new NBTTagCompound());
+            }
+            IAEItemStack outAe = AEApi.instance().storage().createItemStack(matchedOut.copy());
+            outTag.appendTag(outAe.toNBTGeneric());
+            encodedTag.setBoolean("crafting", true);
+        } else {
+            boolean hasFluidOrGeneric = false;
+            List<IAEStack<?>> resolvedIns = new ArrayList<IAEStack<?>>();
+            List<IAEStack<?>> resolvedOuts = new ArrayList<IAEStack<?>>();
+
+            if (inputs != null) {
+                for (SlotInput si : inputs) {
+                    if (si == null || si.key == null || si.key.trim().isEmpty()) continue;
+                    IAEStack<?> ae = resolveAnyStack(sg, si.key.trim(), si.count);
+                    if (ae == null) {
+                        return new BuiltPattern(null, "无法解析处理原料: " + si.key);
+                    }
+                    if (!ae.isItem()) hasFluidOrGeneric = true;
+                    resolvedIns.add(ae);
+                }
+            }
+            if (outputs != null) {
+                for (SlotInput so : outputs) {
+                    if (so == null || so.key == null || so.key.trim().isEmpty()) continue;
+                    IAEStack<?> ae = resolveAnyStack(sg, so.key.trim(), so.count);
+                    if (ae == null) {
+                        return new BuiltPattern(null, "无法解析处理产物: " + so.key);
+                    }
+                    if (!ae.isItem()) hasFluidOrGeneric = true;
+                    resolvedOuts.add(ae);
+                }
+            }
+            if (resolvedIns.isEmpty() || resolvedOuts.isEmpty()) {
+                return new BuiltPattern(null, "处理样板必须至少包含 1 个原料和 1 个产物");
+            }
+
+            if (hasUltimatePattern) {
+                encodedStack = AEApi.instance().definitions().items().encodedUltimatePattern().maybeStack(1).orNull();
+            } else {
+                if (hasFluidOrGeneric) {
+                    return new BuiltPattern(null, "当前 AE2 版本未探测到多态流体处理样板 (encodedUltimatePattern)");
+                }
+                encodedStack = AEApi.instance().definitions().items().encodedPattern().maybeStack(1).orNull();
+            }
+            if (encodedStack == null) {
+                return new BuiltPattern(null, "无法创建 AE2 处理样板物品");
+            }
+            for (IAEStack<?> inAe : resolvedIns) {
+                inTag.appendTag(inAe.toNBTGeneric());
+            }
+            for (IAEStack<?> outAe : resolvedOuts) {
+                outTag.appendTag(outAe.toNBTGeneric());
+            }
+            encodedTag.setBoolean("crafting", false);
+        }
+
+        encodedTag.setTag("in", inTag);
+        encodedTag.setTag("out", outTag);
+        encodedTag.setBoolean("substitute", substitute);
+        encodedTag.setBoolean("beSubstitute", beSubstitute);
+        if (author != null && !author.trim().isEmpty()) {
+            encodedTag.setString("author", author.trim());
+        }
+        encodedStack.setTagCompound(encodedTag);
+
+        if (!(encodedStack.getItem() instanceof ICraftingPatternItem)
+            || ((ICraftingPatternItem) encodedStack.getItem()).getPatternForItem(encodedStack, world) == null) {
+            return new BuiltPattern(null, "样板编码自检未通过（AE2 拒绝解析）");
+        }
+        return new BuiltPattern(encodedStack, null);
+    }
+
+    private AePatternInfo.StackRef toPatternStackRef(IAEStack<?> stack, AssetRegistry assets) {
+        if (stack == null) return null;
+        AePatternInfo.StackRef ref = new AePatternInfo.StackRef();
+        String typeId = "item";
+        String unit = "";
+        try {
+            IAEStackType<?> st = stack.getStackType();
+            if (st != null) {
+                typeId = normalizeTypeId(st.getId());
+                unit = st.getDisplayUnit() != null ? st.getDisplayUnit() : ("fluid".equals(typeId) ? "mB" : "");
+            } else if (stack.isFluid()) {
+                typeId = "fluid";
+                unit = "mB";
+            }
+        } catch (Throwable ignored) {
+            if (stack.isFluid()) {
+                typeId = "fluid";
+                unit = "mB";
+            }
+        }
+        ref.stackType = typeId;
+        ref.unit = unit;
+        ref.count = Math.max(0L, stack.getStackSize());
+
+        String regName = "";
+        int meta = 0;
+        String iconKind = "item";
+        String enName = "";
+        if (stack instanceof IAEItemStack) {
+            ItemStack is = ((IAEItemStack) stack).getItemStack();
+            if (is != null && is.getItem() != null) {
+                regName = getItemRegistryName(is.getItem());
+                meta = is.getItemDamage();
+                try { enName = stripColor(is.getDisplayName()); } catch (Throwable ignored) {}
+            }
+        } else if (stack instanceof IAEFluidStack) {
+            iconKind = "fluid";
+            FluidStack fs = ((IAEFluidStack) stack).getFluidStack();
+            if (fs != null && fs.getFluid() != null) {
+                regName = fs.getFluid().getName();
+                try { enName = stripColor(fs.getLocalizedName()); } catch (Throwable ignored) {}
+            }
+        } else {
+            try { enName = stripColor(stack.getDisplayName()); } catch (Throwable ignored) {}
+            try {
+                ItemStack nei = stack.getItemStackForNEI();
+                if (nei != null && nei.getItem() != null) {
+                    regName = getItemRegistryName(nei.getItem());
+                    meta = nei.getItemDamage();
+                }
+            } catch (Throwable ignored) {}
+            if (regName.isEmpty()) {
+                regName = stack.getUnlocalizedName() != null ? stack.getUnlocalizedName() : "unknown";
+            }
+        }
+        if (enName == null || enName.isEmpty()) enName = regName;
+
+        String nbtSuffix = (stack.hasTagCompound() && stack.getTagCompound() != null)
+            ? ("#" + Integer.toHexString(stack.getTagCompound().hashCode()))
+            : "";
+        if ("fluid".equals(iconKind)) {
+            ref.key = "fluid:" + regName + nbtSuffix;
+            ref.iconKey = "fluid:" + regName;
+        } else {
+            ref.key = typeId + ":" + regName + "@" + meta + nbtSuffix;
+            ref.iconKey = "item:" + regName + "@" + meta;
+        }
+        ref.enName = enName;
+        ref.displayName = enName;
+        if (assets != null && regName != null && !regName.isEmpty()) {
+            assets.registerIconDescriptor(ref.iconKey, iconKind, regName, meta);
+            String zh = assets.getLocalizedName(ref.iconKey);
+            if (zh != null && !zh.isEmpty()) {
+                ref.displayName = zh;
+            } else {
+                assets.requestLocalizedName(ref.iconKey, iconKind, regName, meta);
+            }
+        }
+        return ref;
     }
 
     // ---- Internal Helpers & Lazy Caches ----

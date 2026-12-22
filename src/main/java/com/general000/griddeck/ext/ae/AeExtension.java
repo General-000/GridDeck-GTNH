@@ -18,6 +18,7 @@ import com.general000.griddeck.core.spi.ParamDescriptor;
 import com.general000.griddeck.core.spi.RegistrationContext;
 import com.general000.griddeck.ext.ae.bridge.AeBridge;
 import com.general000.griddeck.ext.ae.bridge.AeCraftBridge;
+import com.general000.griddeck.ext.ae.bridge.AeTopologyBridge;
 import com.general000.griddeck.ext.ae.bridge.AeWorkbenchBridge;
 import com.general000.griddeck.ext.ae.bridge.block.BlockAeBridge;
 import com.general000.griddeck.ext.ae.bridge.block.ItemBlockAeBridge;
@@ -27,6 +28,7 @@ import com.general000.griddeck.ext.ae.service.AeCraftCoordinator;
 import com.general000.griddeck.ext.ae.service.AeNetworkManager;
 import com.general000.griddeck.ext.ae.service.AeSettingsStore;
 import com.general000.griddeck.ext.ae.service.AeTerminalWorkbenchService;
+import com.general000.griddeck.ext.ae.service.AeTopologyService;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -45,10 +47,12 @@ public final class AeExtension implements GridDeckExtension {
     private AeBridge bridge;
     private AeCraftBridge craftBridge;
     private AeWorkbenchBridge workbenchBridge;
+    private AeTopologyBridge topologyBridge;
     private AeNetworkManager manager;
     private AeCraftCoordinator craftCoordinator;
     private AeSettingsStore settingsStore;
     private AeTerminalWorkbenchService workbenchService;
+    private AeTopologyService topologyService;
 
     @Override
     public String id() {
@@ -80,12 +84,14 @@ public final class AeExtension implements GridDeckExtension {
         this.bridge = AeApiProbe.createBridge(ctx.logger());
         this.craftBridge = AeApiProbe.createCraftBridge(ctx.logger());
         this.workbenchBridge = AeApiProbe.createWorkbenchBridge(ctx.logger());
+        this.topologyBridge = AeApiProbe.createTopologyBridge(ctx.logger());
         this.settingsStore = new AeSettingsStore(ctx.dataDir(), ctx.logger());
         this.manager = new AeNetworkManager(ctx, bridge);
         this.manager.attachActivityListeners();
         this.craftCoordinator = new AeCraftCoordinator(ctx, craftBridge);
         this.craftCoordinator.attachActivityListeners();
         this.workbenchService = new AeTerminalWorkbenchService(ctx, workbenchBridge, settingsStore);
+        this.topologyService = new AeTopologyService(ctx, topologyBridge);
 
         // 4 orthogonal tier parameters (syncMode is governed strictly by L1 / MEGA rule)
         ctx.tiers().registerParams(Arrays.asList(
@@ -332,6 +338,125 @@ public final class AeExtension implements GridDeckExtension {
             return workbenchService.removeInterfacePattern(bridgeId, interfaceId, slot, clearToBlank);
         });
 
+        // ---- Wave 2: Multi-Network Overview, Fluid Trend, Essentia Aspect, CPU Analytics, Pattern Buffer & Topology ----
+        ctx.registerHandler("storage.overview", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            List<String> bridgeIds = parseStringList(obj.get("bridgeIds"));
+            String mode = str(obj, "mode");
+            return manager.getStorageOverview(bridgeIds, mode);
+        });
+
+        ctx.registerHandler("fluids.list", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            String bridgeId = str(obj, "bridgeId");
+            if (bridgeId == null) throw new IllegalArgumentException("缺少 bridgeId");
+            String query = str(obj, "query");
+            return manager.listFluids(bridgeId, query);
+        });
+
+        ctx.registerHandler("fluids.pin", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            String bridgeId = str(obj, "bridgeId");
+            String key = str(obj, "key");
+            boolean pinned = bool(obj, "pinned", true);
+            if (bridgeId == null || key == null) throw new IllegalArgumentException("缺少 bridgeId 或 key");
+            return manager.pinFluid(bridgeId, key, pinned);
+        });
+
+        ctx.registerHandler("fluids.history", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            String bridgeId = str(obj, "bridgeId");
+            if (bridgeId == null) throw new IllegalArgumentException("缺少 bridgeId");
+            List<String> keys = parseStringList(obj.get("keys"));
+            return manager.getFluidHistory(bridgeId, keys);
+        });
+
+        ctx.registerHandler("essentia.list", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            String bridgeId = str(obj, "bridgeId");
+            if (bridgeId == null) throw new IllegalArgumentException("缺少 bridgeId");
+            String query = str(obj, "query");
+            String filter = str(obj, "filter");
+            return manager.listEssentia(bridgeId, query, filter);
+        });
+
+        ctx.registerHandler("cpu.analytics", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            String bridgeId = str(obj, "bridgeId");
+            if (bridgeId == null) throw new IllegalArgumentException("缺少 bridgeId");
+            int windowHours = intVal(obj, "windowHours", 24);
+            String statusFilter = str(obj, "statusFilter");
+            return craftCoordinator.getCpuAnalytics(bridgeId, windowHours, statusFilter);
+        });
+
+        ctx.registerHandler("pattern.overwrite", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            String bridgeId = str(obj, "bridgeId");
+            String interfaceId = str(obj, "interfaceId");
+            int slot = intVal(obj, "slot", -1);
+            if (bridgeId == null || interfaceId == null || slot < 0) {
+                throw new IllegalArgumentException("缺少 bridgeId、interfaceId 或有效 slot");
+            }
+            String mode = str(obj, "mode");
+            boolean allowSubstitute = obj.has("allowSubstitute")
+                ? bool(obj, "allowSubstitute", false) : bool(obj, "substitute", false);
+            boolean beSubstitute = bool(obj, "beSubstitute", false);
+            List<AeWorkbenchBridge.SlotInput> ins = parseSlots(obj.get("inputs"));
+            List<AeWorkbenchBridge.SlotInput> outs = parseSlots(obj.get("outputs"));
+            return workbenchService.overwritePattern(
+                bridgeId, interfaceId, slot, mode, ins, outs, allowSubstitute, beSubstitute, user);
+        });
+
+        ctx.registerHandler("pattern.swap", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            String bridgeId = str(obj, "bridgeId");
+            String srcInterfaceId = str(obj, "srcInterfaceId");
+            int srcSlot = intVal(obj, "srcSlot", -1);
+            String dstInterfaceId = str(obj, "dstInterfaceId");
+            int dstSlot = intVal(obj, "dstSlot", -1);
+            if (bridgeId == null || srcInterfaceId == null || dstInterfaceId == null || srcSlot < 0 || dstSlot < 0) {
+                throw new IllegalArgumentException("缺少 bridgeId、源/目标接口或有效槽位");
+            }
+            return workbenchService.swapInterfacePatternSlots(bridgeId, srcInterfaceId, srcSlot, dstInterfaceId, dstSlot);
+        });
+
+        ctx.registerHandler("pattern.buffer.list", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            String bridgeId = str(obj, "bridgeId");
+            if (bridgeId == null) throw new IllegalArgumentException("缺少 bridgeId");
+            return workbenchService.listPatternBuffer(user, bridgeId);
+        });
+
+        ctx.registerHandler("pattern.buffer.stash", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            String bridgeId = str(obj, "bridgeId");
+            String interfaceId = str(obj, "interfaceId");
+            int slot = intVal(obj, "slot", -1);
+            if (bridgeId == null || interfaceId == null || slot < 0) {
+                throw new IllegalArgumentException("缺少 bridgeId、interfaceId 或有效 slot");
+            }
+            return workbenchService.stashPatternToBuffer(user, bridgeId, interfaceId, slot);
+        });
+
+        ctx.registerHandler("pattern.buffer.pop", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            String bridgeId = str(obj, "bridgeId");
+            String bufferId = str(obj, "bufferId");
+            String interfaceId = str(obj, "interfaceId");
+            int slot = intVal(obj, "slot", -1);
+            if (bridgeId == null || bufferId == null || interfaceId == null) {
+                throw new IllegalArgumentException("缺少 bridgeId、bufferId 或 interfaceId");
+            }
+            return workbenchService.popPatternFromBuffer(user, bridgeId, bufferId, interfaceId, slot);
+        });
+
+        ctx.registerHandler("topology.snapshot", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            String bridgeId = str(obj, "bridgeId");
+            if (bridgeId == null) throw new IllegalArgumentException("缺少 bridgeId");
+            return topologyService.getSnapshot(bridgeId);
+        });
+
         // ---- Public Cross-Extension Contracts ----
         // 1. Read-only contract: ae.storage.query.v1 (MAIN_THREAD)
         ctx.contracts().provide("storage.query", 1, ExecutionMode.MAIN_THREAD, payload -> {
@@ -350,6 +475,10 @@ public final class AeExtension implements GridDeckExtension {
 
         // 2. Write contract: ae.craft.v1 (ASYNC, Scheme A: 15s internal timeout managed in AeCraftCoordinator)
         ctx.contracts().provide("craft", 1, ExecutionMode.ASYNC, payload -> craftCoordinator.handleCraftContract(payload));
+
+        // 3. Read-only contract: ae.power.query.v1 (MAIN_THREAD, for cross-extension Power Monitor)
+        ctx.contracts().provide("power.query", 1, ExecutionMode.MAIN_THREAD,
+            payload -> CompletableFuture.completedFuture(ContractResult.ok(manager.queryPowerOnMainThread(payload))));
     }
 
     @Override
@@ -366,6 +495,8 @@ public final class AeExtension implements GridDeckExtension {
             manager.shutdown();
             manager = null;
         }
+        topologyService = null;
+        topologyBridge = null;
         workbenchBridge = null;
         craftBridge = null;
         bridge = null;
@@ -383,7 +514,22 @@ public final class AeExtension implements GridDeckExtension {
         if (bridge != null) caps.addAll(bridge.probedCapabilities());
         if (craftBridge != null) caps.addAll(craftBridge.probedCapabilities());
         if (workbenchBridge != null) caps.addAll(workbenchBridge.probedCapabilities());
+        if (topologyBridge != null) caps.addAll(topologyBridge.probedCapabilities());
         return caps;
+    }
+
+    private static List<String> parseStringList(JsonElement el) {
+        if (el == null || !el.isJsonArray()) return Collections.emptyList();
+        JsonArray arr = el.getAsJsonArray();
+        List<String> out = new ArrayList<String>(arr.size());
+        for (JsonElement item : arr) {
+            if (item == null || item.isJsonNull()) continue;
+            String s = item.getAsString();
+            if (s != null && !s.trim().isEmpty()) {
+                out.add(s.trim());
+            }
+        }
+        return out;
     }
 
     private static List<AeWorkbenchBridge.SlotInput> parseSlots(JsonElement el) {

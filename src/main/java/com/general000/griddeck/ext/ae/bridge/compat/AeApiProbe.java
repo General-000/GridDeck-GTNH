@@ -4,9 +4,11 @@ import org.apache.logging.log4j.Logger;
 
 import com.general000.griddeck.ext.ae.bridge.AeBridge;
 import com.general000.griddeck.ext.ae.bridge.AeCraftBridge;
+import com.general000.griddeck.ext.ae.bridge.AeTopologyBridge;
 import com.general000.griddeck.ext.ae.bridge.AeWorkbenchBridge;
 import com.general000.griddeck.ext.ae.bridge.impl.Ae2_9x_Bridge;
 import com.general000.griddeck.ext.ae.bridge.impl.Ae2_9x_CraftBridge;
+import com.general000.griddeck.ext.ae.bridge.impl.Ae2_9x_TopologyBridge;
 import com.general000.griddeck.ext.ae.bridge.impl.Ae2_9x_WorkbenchBridge;
 
 import cpw.mods.fml.common.Loader;
@@ -120,6 +122,27 @@ public final class AeApiProbe {
             log.warn("[ext.ae] AE2 workbench/pattern probe failed ({}); falling back to FallbackAeWorkbenchBridge.",
                 t.getMessage());
             return new FallbackAeWorkbenchBridge();
+        }
+    }
+
+    public static AeTopologyBridge createTopologyBridge(Logger log) {
+        if (!Loader.isModLoaded("appliedenergistics2")) {
+            return new FallbackAeTopologyBridge();
+        }
+        try {
+            Class<?> gridCls = Class.forName("appeng.api.networking.IGrid");
+            gridCls.getMethod("getNodes");
+            Class<?> pathCls = Class.forName("appeng.api.networking.pathing.IPathingGrid");
+            pathCls.getMethod("getControllerState");
+            pathCls.getMethod("isNetworkBooting");
+            Class<?> nodeCls = Class.forName("appeng.api.networking.IGridNode");
+            nodeCls.getMethod("meetsChannelRequirements");
+            log.info("[ext.ae] Probed AE2 network topology APIs successfully.");
+            return new Ae2_9x_TopologyBridge();
+        } catch (Throwable t) {
+            log.warn("[ext.ae] AE2 topology probe failed ({}); falling back to FallbackAeTopologyBridge.",
+                t.getMessage());
+            return new FallbackAeTopologyBridge();
         }
     }
 }

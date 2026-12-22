@@ -2,6 +2,26 @@
 
 All notable changes to **GridDeck（网格中枢）** are documented in this file.
 
+## [2.0.0-alpha.2] - 2026-12-22 (Wave 2: 纯 GTNH 2.9.0 原版 · `ext.gt` 电力/全局机器/链接扫描器 + `ext.ae` 终极强化 + 3D RTS 跨面板定位联动)
+
+### Added & Changed
+- **纯 GTNH 2.9.0 原版边界净化**：
+  - 彻底移除 Wave 1 中对非原版额外 Mod（`Spark` / `LagGoggles`）的探测与标签文案，性能分析页专注于内置零依赖 JVM 热点采样器 + GTNH 2.9.0 原版 `Opis` 检测。
+- **全新独立扩展 `ext.gt`（零 `gregtech.*` 编译依赖、全反射桥接、零隐式加载区块）**：
+  - **电力监控 (`PowerPanel`, `7.05 KiB gz`)**：反射读取 GT5U 无线 EU（`WirelessNetworkManager` 含真实 ΔEU/t 速率）、兰波顿超级电容 LSC（`MTELapotronicSuperCapacitor` 存量/容量/入出速率/无线模式）与电池箱，并通过 `ContractBus` 可选消费 `ae.power.query.v1` 展示 AE2 电网；配备双序列 SVG 趋势图、本地阈值告警与一键 `🎯 3D 定位`。
+  - **全局 GT 机器监控 (`GtMachinesPanel`, `5.49 KiB gz`)**：安全扫描已加载区块内 GT 单方块/多方块机器，实时展示进度、EU/t、6 项维护故障明细、输入/输出物品与流体、远程安全启停（访客隐藏）与一键 `🎯 3D 定位`。
+  - **轻量游戏内链接扫描器 (`ItemLinkScanner` `griddeck:link_scanner` + `LinkScannerPanel`, `4.06 KiB gz`)**：零 TileEntity/零自定义 GL 渲染（0 崩溃风险），游戏内右键扫描收藏 GT 机器/LSC/AE 设备并持久化至 `<worldDir>/data/griddeck_scanner.json`，支持网页端分类筛选、别名编辑、手动添加、OP 安全传送与一键 `🎯 3D 定位`。
+  - 公开跨扩展契约：`gt.ops.refresh.v1`、`gt.power.query.v1`。
+- **`ext.ae` 终极强化（100% 纯原版 AE2 + AE2FC + ThaumicEnergistics/Thaumcraft，完全向下兼容 AE-1/2/3）**：
+  - **独立流体库存页 (`AeFluidPanel`, `5.72 KiB gz`)**：总量概览 + 钉选流体多序列 SVG 趋势图（`fluid-pins.json` 持久化、180 点历史）+ 流体明细与快速下单。
+  - **独立源质页 (`AeEssentiaPanel`, `3.56 KiB gz`)**：经 `ThaumcraftAspectProbe` 反射提取原版 `Aspect` 真实 RGB 色彩、本源/复合要素分类与合成要素标签。
+  - **合成处理器 14 天历史与容量规划 (`AeCpuAnalyticsPanel`)**：持久化记录最长 14 天 CPU 繁忙率与任务生命周期（重启用保守 `unknown` 标记、超限明确标出 `truncated`），提供 1h/6h/24h/7d/14d 窗口、并发峰值、P50/P95 耗时与只读推荐 CPU 数估算。
+  - **三栏样板工作台 (`AePatternWorkbenchPanel`, `8.10 KiB gz`)**：支持已有样板 **原槽位保存回写（不消耗新空白样板）**、跨接口 **槽位对调/移动**，以及 **54 格跨接口物理样板缓存区**（`pattern-buffer.json` 持久化，严格物理迁移绝不复制、失败自动回滚）。
+  - **独立 AE 下单中心 (`AeOrderingPanel`, `6.15 KiB gz`)**：可选指定 CPU、按样板 / 按物品 / 递归材料缺口树三标签页、实时进度与历史订单一键「再次下单」。
+  - **网络拓扑 4 视图 (`AeTopologyPanel`, `9.24 KiB gz`)**：频道预算逻辑图（控制器→32 致密干→4×8 智能车道→角色舱）、空间分区、P2P 频率配对表（支持 UTF-8 CSV 导出）及可缩放/平移 2D 世界坐标与 AE 透视层（控制器与 CPU 多方块自动聚合为 1 逻辑设备），**打通一键「在 3D RTS 沙盘中聚焦」**。
+  - 公开跨扩展契约：`ae.power.query.v1`。
+- **3D RTS 沙盘跨面板定位联动 (`RtsSandboxPanel`)**：支持从电力、GT 机器、链接扫描器与网络拓扑任意坐标一键跳转 3D 指挥沙盘，自动选择同维度最近锚点并将镜头聚焦到目标方块。
+
 ## [2.0.0-alpha.1] - 2026-12-22 (Wave 1: Core API v3 平台底座 2.0 + 赛博工业 UI 2.0 + 自由仪表盘 + 9 项管理控制台与 JVM 热点分析)
 
 ### Added

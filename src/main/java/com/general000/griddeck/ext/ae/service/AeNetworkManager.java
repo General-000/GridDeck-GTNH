@@ -1,11 +1,15 @@
 package com.general000.griddeck.ext.ae.service;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -14,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 import com.general000.griddeck.core.spi.GridDeckContext;
 import com.general000.griddeck.core.spi.ScaleLevel;
 import com.general000.griddeck.ext.ae.bridge.AeBridge;
+import com.general000.griddeck.ext.ae.bridge.compat.ThaumcraftAspectProbe;
 import com.general000.griddeck.ext.ae.model.AeMetricsPoint;
 import com.general000.griddeck.ext.ae.model.AeNetworkSummary;
 import com.general000.griddeck.ext.ae.model.AeSnapshotData;
@@ -43,6 +48,8 @@ public final class AeNetworkManager {
     private final AeBridge bridge;
     private final AeFlowRateTracker flowTracker = new AeFlowRateTracker();
     private final AeMetricsHistory metricsHistory = new AeMetricsHistory();
+    private final AeFluidTrendTracker fluidTrendTracker;
+    private final ThaumcraftAspectProbe.AspectLookup aspectLookup;
 
     private final Map<String, NetworkState> states = new ConcurrentHashMap<String, NetworkState>();
     private final Set<String> activeBridgeIds = ConcurrentHashMap.newKeySet();
@@ -50,8 +57,16 @@ public final class AeNetworkManager {
     private volatile boolean pollTaskScheduled = false;
 
     public AeNetworkManager(GridDeckContext ctx, AeBridge bridge) {
+        this(ctx, bridge, new AeFluidTrendTracker(ctx.dataDir(), ctx.logger()), ThaumcraftAspectProbe.INSTANCE);
+    }
+
+    public AeNetworkManager(GridDeckContext ctx, AeBridge bridge, AeFluidTrendTracker fluidTrendTracker,
+        ThaumcraftAspectProbe.AspectLookup aspectLookup) {
         this.ctx = ctx;
         this.bridge = bridge;
+        this.fluidTrendTracker = fluidTrendTracker != null
+            ? fluidTrendTracker : new AeFluidTrendTracker(ctx.dataDir(), ctx.logger());
+        this.aspectLookup = aspectLookup != null ? aspectLookup : ThaumcraftAspectProbe.INSTANCE;
     }
 
     public void attachActivityListeners() {
@@ -68,6 +83,7 @@ public final class AeNetworkManager {
         sessionPagedMode.clear();
         flowTracker.clearAll();
         metricsHistory.clearAll();
+        fluidTrendTracker.clearHistory();
         if (pollTaskScheduled) {
             ctx.cancelTask("ae_poll");
             pollTaskScheduled = false;
@@ -173,6 +189,365 @@ public final class AeNetworkManager {
 
     public List<AeMetricsPoint> getMetricsHistory(String bridgeId) {
         return metricsHistory.getSeries(bridgeId);
+    }
+
+    /**
+     * Multi-network storage overview ({@code ext.ae.storage.overview}) supporting {@code split} and {@code merged} views.
+     */
+    public Map<String, Object> getStorageOverview(List<String> bridgeIds, String mode) throws Exception {
+        String cleanMode = "merged".equalsIgnoreCase(mode) ? "merged" : "split";
+        List<AeNetworkSummary> discovered = listNetworks();
+        Map<String, AeNetworkSummary> byId = new LinkedHashMap<String, AeNetworkSummary>();
+        for (AeNetworkSummary n : discovered) {
+            if (n != null && n.bridgeId != null) {
+                byId.put(n.bridgeId, n);
+            }
+        }
+
+        List<AeNetworkSummary> selected = new ArrayList<AeNetworkSummary>();
+        if (bridgeIds != null && !bridgeIds.isEmpty()) {
+            Set<String> seen = new HashSet<String>();
+            for (String rawId : bridgeIds) {
+                if (rawId == null || rawId.trim().isEmpty()) continue;
+                String id = rawId.trim();
+                if (!seen.add(id)) continue;
+                AeNetworkSummary found = byId.get(id);
+                if (found != null) {
+                    selected.add(found);
+                }
+            }
+        } else {
+            selected.addAll(discovered);
+        }
+
+        List<Map<String, Object>> networkRows = new ArrayList<Map<String, Object>>(selected.size());
+        Set<String> mergedItemKeys = new HashSet<String>();
+        Set<String> mergedFluidKeys = new HashSet<String>();
+        Set<String> mergedEssentiaKeys = new HashSet<String>();
+        Set<String> mergedCraftableKeys = new HashSet<String>();
+        long mergedTotalItems = 0L;
+        long mergedTotalFluidsMb = 0L;
+        long mergedTotalEssentia = 0L;
+        int mergedNodeCount = 0;
+        double mergedAvgPower = 0.0D;
+        double mergedStoredPower = 0.0D;
+        double mergedMaxStoredPower = 0.0D;
+
+        for (AeNetworkSummary summary : selected) {
+            AeSnapshotData snap = null;
+            try {
+                snap = ensureFreshSnapshot(summary.bridgeId, false);
+            } catch (Exception ignored) {}
+            AeNetworkSummary ov = (snap != null && snap.overview != null) ? snap.overview : summary;
+            List<AeStackEntry> items = (snap != null && snap.items != null)
+                ? snap.items : Collections.<AeStackEntry>emptyList();
+
+            int itemTypes = 0;
+            int fluidTypes = 0;
+            int essentiaTypes = 0;
+            long totalItems = 0L;
+            long totalFluidsMb = 0L;
+            long totalEssentia = 0L;
+            int craftableCount = 0;
+
+            for (AeStackEntry e : items) {
+                if (e == null) continue;
+                String dedupKey = e.key != null ? e.key : (e.stackType + ":" + e.regName + "@" + e.meta);
+                long cnt = Math.max(0L, e.count);
+                if (e.craftable) {
+                    craftableCount++;
+                    mergedCraftableKeys.add(dedupKey);
+                }
+                if (isFluidStack(e)) {
+                    fluidTypes++;
+                    totalFluidsMb += cnt;
+                    mergedFluidKeys.add(dedupKey);
+                } else if (isEssentiaStack(e)) {
+                    essentiaTypes++;
+                    totalEssentia += cnt;
+                    mergedEssentiaKeys.add(dedupKey);
+                } else {
+                    itemTypes++;
+                    totalItems += cnt;
+                    mergedItemKeys.add(dedupKey);
+                }
+            }
+
+            Map<String, Object> row = new LinkedHashMap<String, Object>();
+            row.put("bridgeId", ov.bridgeId);
+            row.put("name", ov.name != null ? ov.name : ov.bridgeId);
+            row.put("active", Boolean.valueOf(ov.active));
+            row.put("powered", Boolean.valueOf(ov.powered));
+            row.put("itemTypes", Integer.valueOf(itemTypes));
+            row.put("fluidTypes", Integer.valueOf(fluidTypes));
+            row.put("essentiaTypes", Integer.valueOf(essentiaTypes));
+            row.put("totalItems", Long.valueOf(totalItems));
+            row.put("totalFluidsMb", Long.valueOf(totalFluidsMb));
+            row.put("totalEssentia", Long.valueOf(totalEssentia));
+            row.put("craftableCount", Integer.valueOf(craftableCount));
+            row.put("nodeCount", Integer.valueOf(ov.nodeCount));
+            row.put("avgPowerUsage", Double.valueOf(round1(ov.avgPowerUsage)));
+            row.put("storedPower", Double.valueOf(round1(ov.storedPower)));
+            row.put("maxStoredPower", Double.valueOf(round1(ov.maxStoredPower)));
+            networkRows.add(row);
+
+            mergedTotalItems += totalItems;
+            mergedTotalFluidsMb += totalFluidsMb;
+            mergedTotalEssentia += totalEssentia;
+            mergedNodeCount += ov.nodeCount;
+            mergedAvgPower += ov.avgPowerUsage;
+            mergedStoredPower += ov.storedPower;
+            mergedMaxStoredPower += ov.maxStoredPower;
+        }
+
+        Map<String, Object> merged = new LinkedHashMap<String, Object>();
+        merged.put("bridgeId", "merged");
+        merged.put("name", "Merged");
+        merged.put("networkCount", Integer.valueOf(networkRows.size()));
+        merged.put("itemTypes", Integer.valueOf(mergedItemKeys.size()));
+        merged.put("fluidTypes", Integer.valueOf(mergedFluidKeys.size()));
+        merged.put("essentiaTypes", Integer.valueOf(mergedEssentiaKeys.size()));
+        merged.put("totalItems", Long.valueOf(mergedTotalItems));
+        merged.put("totalFluidsMb", Long.valueOf(mergedTotalFluidsMb));
+        merged.put("totalEssentia", Long.valueOf(mergedTotalEssentia));
+        merged.put("craftableCount", Integer.valueOf(mergedCraftableKeys.size()));
+        merged.put("nodeCount", Integer.valueOf(mergedNodeCount));
+        merged.put("avgPowerUsage", Double.valueOf(round1(mergedAvgPower)));
+        merged.put("storedPower", Double.valueOf(round1(mergedStoredPower)));
+        merged.put("maxStoredPower", Double.valueOf(round1(mergedMaxStoredPower)));
+
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        out.put("mode", cleanMode);
+        out.put("networks", networkRows);
+        out.put("merged", merged);
+        return out;
+    }
+
+    /**
+     * Dedicated fluid listing ({@code ext.ae.fluids.list}) with pinned flags and trend ingestion.
+     */
+    public Map<String, Object> listFluids(String bridgeId, String query) throws Exception {
+        if (bridgeId == null || bridgeId.trim().isEmpty()) {
+            throw new IllegalArgumentException("缺少 bridgeId");
+        }
+        String cleanBridge = bridgeId.trim();
+        AeSnapshotData snap = ensureFreshSnapshot(cleanBridge, false);
+        if (snap == null) {
+            throw new IllegalArgumentException("未找到 AE 网络中枢: " + cleanBridge);
+        }
+        List<AeStackEntry> allItems = snap.items != null ? snap.items : Collections.<AeStackEntry>emptyList();
+        fluidTrendTracker.recordFromEntries(cleanBridge, allItems, System.currentTimeMillis());
+
+        String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+        List<String> pinnedKeys = fluidTrendTracker.getPinnedKeys(cleanBridge);
+        Set<String> pinnedSet = new HashSet<String>(pinnedKeys);
+
+        List<Map<String, Object>> fluids = new ArrayList<Map<String, Object>>();
+        long totalVolumeMb = 0L;
+
+        for (AeStackEntry e : allItems) {
+            if (e == null || !isFluidStack(e)) continue;
+            if (!q.isEmpty() && !matchesStackQuery(e, q)) continue;
+
+            boolean isPinned = e.key != null && pinnedSet.contains(e.key);
+            Map<String, Object> row = stackToMap(e);
+            row.put("pinned", Boolean.valueOf(isPinned));
+            fluids.add(row);
+            totalVolumeMb += Math.max(0L, e.count);
+        }
+
+        Collections.sort(fluids, new Comparator<Map<String, Object>>() {
+            @Override
+            public int compare(Map<String, Object> a, Map<String, Object> b) {
+                boolean pa = Boolean.TRUE.equals(a.get("pinned"));
+                boolean pb = Boolean.TRUE.equals(b.get("pinned"));
+                if (pa != pb) return pa ? -1 : 1;
+                long ca = ((Number) a.get("count")).longValue();
+                long cb = ((Number) b.get("count")).longValue();
+                int c = Long.compare(cb, ca);
+                if (c != 0) return c;
+                return String.valueOf(a.get("displayName")).compareToIgnoreCase(String.valueOf(b.get("displayName")));
+            }
+        });
+
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        out.put("fluids", fluids);
+        out.put("totalVolumeMb", Long.valueOf(totalVolumeMb));
+        out.put("fluidTypes", Integer.valueOf(fluids.size()));
+        out.put("pinnedKeys", pinnedKeys);
+        return out;
+    }
+
+    public Map<String, Object> pinFluid(String bridgeId, String key, boolean pinned) {
+        List<String> pinnedKeys = fluidTrendTracker.setPinned(bridgeId, key, pinned);
+        if (pinned && bridgeId != null && key != null) {
+            NetworkState st = states.get(bridgeId.trim());
+            if (st != null && st.latest != null && st.latest.items != null) {
+                long curAmount = 0L;
+                String cleanKey = key.trim();
+                for (AeStackEntry e : st.latest.items) {
+                    if (e != null && isFluidStack(e) && cleanKey.equals(e.key)) {
+                        curAmount = Math.max(0L, e.count);
+                        break;
+                    }
+                }
+                fluidTrendTracker.recordSingleFluid(bridgeId.trim(), cleanKey, curAmount, System.currentTimeMillis());
+            }
+        }
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        out.put("pinnedKeys", pinnedKeys);
+        return out;
+    }
+
+    public Map<String, Object> getFluidHistory(String bridgeId, List<String> keys) {
+        if (bridgeId == null || bridgeId.trim().isEmpty()) {
+            throw new IllegalArgumentException("缺少 bridgeId");
+        }
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        out.put("series", fluidTrendTracker.getHistory(bridgeId.trim(), keys));
+        return out;
+    }
+
+    /**
+     * Dedicated Essentia listing ({@code ext.ae.essentia.list}) enriched with Thaumcraft Aspect metadata.
+     */
+    public Map<String, Object> listEssentia(String bridgeId, String query, String filter) throws Exception {
+        if (bridgeId == null || bridgeId.trim().isEmpty()) {
+            throw new IllegalArgumentException("缺少 bridgeId");
+        }
+        String cleanBridge = bridgeId.trim();
+        AeSnapshotData snap = ensureFreshSnapshot(cleanBridge, false);
+        if (snap == null) {
+            throw new IllegalArgumentException("未找到 AE 网络中枢: " + cleanBridge);
+        }
+
+        String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+        String cleanFilter = (filter == null || filter.trim().isEmpty())
+            ? "all" : filter.trim().toLowerCase(Locale.ROOT);
+
+        List<Map<String, Object>> essentia = new ArrayList<Map<String, Object>>();
+        long totalEssentia = 0L;
+
+        List<AeStackEntry> allItems = snap.items != null ? snap.items : Collections.<AeStackEntry>emptyList();
+        for (AeStackEntry e : allItems) {
+            if (e == null || !isEssentiaStack(e)) continue;
+
+            ThaumcraftAspectProbe.AspectInfo aspect = resolveAspectForEntry(e);
+            String aspectTag;
+            String colorHex;
+            boolean primal;
+            List<String> components;
+
+            if (aspect != null) {
+                aspectTag = aspect.tag;
+                colorHex = aspect.colorHex;
+                primal = aspect.primal;
+                components = aspect.components.length > 0
+                    ? Arrays.asList(aspect.components) : Collections.<String>emptyList();
+            } else {
+                aspectTag = ThaumcraftAspectProbe.inferFallbackTag(e.displayName, e.enName, e.regName);
+                colorHex = "#8866cc";
+                primal = false;
+                components = Collections.emptyList();
+            }
+
+            if ("primal".equals(cleanFilter) && !primal) continue;
+            if ("compound".equals(cleanFilter) && primal) continue;
+
+            if (!q.isEmpty()) {
+                boolean hit = matchesStackQuery(e, q)
+                    || (aspectTag != null && aspectTag.toLowerCase(Locale.ROOT).contains(q));
+                if (!hit && !components.isEmpty()) {
+                    for (String c : components) {
+                        if (c != null && c.toLowerCase(Locale.ROOT).contains(q)) {
+                            hit = true;
+                            break;
+                        }
+                    }
+                }
+                if (!hit) continue;
+            }
+
+            Map<String, Object> row = stackToMap(e);
+            row.put("aspectTag", aspectTag);
+            row.put("colorHex", colorHex);
+            row.put("primal", Boolean.valueOf(primal));
+            row.put("components", components);
+            if (aspect != null && aspect.localizedName != null && !aspect.localizedName.isEmpty()
+                && (e.displayName == null || e.displayName.isEmpty() || e.displayName.equals(e.regName))) {
+                row.put("displayName", aspect.localizedName);
+            }
+            essentia.add(row);
+            totalEssentia += Math.max(0L, e.count);
+        }
+
+        Collections.sort(essentia, new Comparator<Map<String, Object>>() {
+            @Override
+            public int compare(Map<String, Object> a, Map<String, Object> b) {
+                long ca = ((Number) a.get("count")).longValue();
+                long cb = ((Number) b.get("count")).longValue();
+                int c = Long.compare(cb, ca);
+                if (c != 0) return c;
+                return String.valueOf(a.get("aspectTag")).compareToIgnoreCase(String.valueOf(b.get("aspectTag")));
+            }
+        });
+
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        out.put("essentia", essentia);
+        out.put("totalEssentia", Long.valueOf(totalEssentia));
+        out.put("aspectTypes", Integer.valueOf(essentia.size()));
+        return out;
+    }
+
+    /**
+     * Executes the {@code ae.power.query.v1} MAIN_THREAD cross-extension contract directly on the server thread,
+     * aggregating AE power metrics across all discovered active AE bridges (or a single bridgeId if provided).
+     */
+    public Map<String, Object> queryPowerOnMainThread(Object payload) {
+        if (!bridge.isAvailable()) {
+            Map<String, Object> unavailable = new LinkedHashMap<String, Object>();
+            unavailable.put("available", Boolean.FALSE);
+            unavailable.put("storedAe", Double.valueOf(0.0D));
+            unavailable.put("maxStoredAe", Double.valueOf(0.0D));
+            unavailable.put("avgUsageAePerTick", Double.valueOf(0.0D));
+            unavailable.put("networksCount", Integer.valueOf(0));
+            return unavailable;
+        }
+        String filterBridgeId = null;
+        if (payload instanceof Map) {
+            Object b = ((Map<?, ?>) payload).get("bridgeId");
+            if (b != null && !String.valueOf(b).trim().isEmpty()) {
+                filterBridgeId = String.valueOf(b).trim();
+            }
+        } else if (payload instanceof String && !((String) payload).trim().isEmpty()) {
+            filterBridgeId = ((String) payload).trim();
+        }
+
+        List<AeNetworkSummary> networks = bridge.listNetworks();
+        double storedAe = 0.0D;
+        double maxStoredAe = 0.0D;
+        double avgUsage = 0.0D;
+        int count = 0;
+
+        if (networks != null) {
+            for (AeNetworkSummary n : networks) {
+                if (n == null) continue;
+                if (filterBridgeId != null && !filterBridgeId.equals(n.bridgeId)) continue;
+                if (!n.active) continue;
+                storedAe += Math.max(0.0D, n.storedPower);
+                maxStoredAe += Math.max(0.0D, n.maxStoredPower);
+                avgUsage += Math.max(0.0D, n.avgPowerUsage);
+                count++;
+            }
+        }
+
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        out.put("available", Boolean.TRUE);
+        out.put("storedAe", Double.valueOf(round1(storedAe)));
+        out.put("maxStoredAe", Double.valueOf(round1(maxStoredAe)));
+        out.put("avgUsageAePerTick", Double.valueOf(round1(avgUsage)));
+        out.put("networksCount", Integer.valueOf(count));
+        return out;
     }
 
     /**
@@ -317,6 +692,7 @@ public final class AeNetworkManager {
         ctx.recordCacheCount("entries", raw.items.size());
 
         metricsHistory.record(st.bridgeId, raw.overview.avgPowerUsage, raw.overview.storedPower, raw.items.size(), now);
+        fluidTrendTracker.recordFromEntries(st.bridgeId, raw.items, now);
 
         AeDeltaEngine.Delta delta = st.deltaEngine.computeDelta(raw.items);
         st.latest = raw;
@@ -440,5 +816,61 @@ public final class AeNetworkManager {
         String rest = subTopic.substring("network:".length());
         int colon = rest.indexOf(':');
         return colon > 0 ? rest.substring(0, colon) : null;
+    }
+
+    private ThaumcraftAspectProbe.AspectInfo resolveAspectForEntry(AeStackEntry e) {
+        if (aspectLookup == null || !aspectLookup.isAvailable() || e == null) {
+            return null;
+        }
+        ThaumcraftAspectProbe.AspectInfo hit = aspectLookup.resolve(e.regName);
+        if (hit != null) return hit;
+        hit = aspectLookup.resolve(e.enName);
+        if (hit != null) return hit;
+        hit = aspectLookup.resolve(e.displayName);
+        if (hit != null) return hit;
+        return aspectLookup.resolve(e.key);
+    }
+
+    private static boolean isFluidStack(AeStackEntry e) {
+        return e.stackType != null && "fluid".equalsIgnoreCase(e.stackType.trim());
+    }
+
+    private static boolean isEssentiaStack(AeStackEntry e) {
+        if (e.stackType == null) return false;
+        String lower = e.stackType.trim().toLowerCase(Locale.ROOT);
+        return lower.contains("essentia") || lower.contains("aspect");
+    }
+
+    private static boolean matchesStackQuery(AeStackEntry e, String q) {
+        return containsLower(e.displayName, q)
+            || containsLower(e.enName, q)
+            || containsLower(e.regName, q)
+            || containsLower(e.key, q)
+            || containsLower(e.modId, q);
+    }
+
+    private static boolean containsLower(String s, String q) {
+        return s != null && s.toLowerCase(Locale.ROOT).contains(q);
+    }
+
+    private static Map<String, Object> stackToMap(AeStackEntry e) {
+        Map<String, Object> m = new LinkedHashMap<String, Object>();
+        m.put("key", e.key);
+        m.put("stackType", e.stackType);
+        m.put("unit", e.unit);
+        m.put("displayName", e.displayName);
+        m.put("enName", e.enName);
+        m.put("modId", e.modId);
+        m.put("regName", e.regName);
+        m.put("meta", Integer.valueOf(e.meta));
+        m.put("count", Long.valueOf(e.count));
+        m.put("craftable", Boolean.valueOf(e.craftable));
+        m.put("flowPerSec", Double.valueOf(e.flowPerSec));
+        m.put("iconKey", e.iconKey);
+        return m;
+    }
+
+    private static double round1(double v) {
+        return Math.round(v * 10.0D) / 10.0D;
     }
 }

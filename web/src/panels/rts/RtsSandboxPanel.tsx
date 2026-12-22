@@ -61,7 +61,7 @@ function saveGroups(anchorId: string, groups: ControlGroupMap): void {
   } catch { /* ignore */ }
 }
 
-export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: PanelProps) {
+export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams, rtsFocusTarget }: PanelProps) {
   const [anchors, setAnchors] = useState<RtsAnchorInfo[]>([]);
   const [selectedAnchorId, setSelectedAnchorId] = useState<string>('');
   const [activeAnchor, setActiveAnchor] = useState<RtsAnchorInfo | null>(null);
@@ -122,6 +122,37 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams }: 
   const [settings, setSettings] = useState<RtsSettings | null>(null);
   const [settingsSaving, setSettingsSaving] = useState<boolean>(false);
   const [banner, setBanner] = useState<string>('');
+  const lastAppliedFocusRef = useRef<string>('');
+
+  // Cross-panel 3D RTS focus linkage (from Power / GT Machines / Link Scanner / Topology)
+  useEffect(() => {
+    if (!rtsFocusTarget) return;
+    const key = `${rtsFocusTarget.dim}:${rtsFocusTarget.x}:${rtsFocusTarget.y}:${rtsFocusTarget.z}:${rtsFocusTarget.label || ''}`;
+    if (anchors.length > 0 && lastAppliedFocusRef.current !== key) {
+      const sameDim = anchors.filter((a) => a.dim === rtsFocusTarget.dim);
+      if (sameDim.length > 0) {
+        let nearest = sameDim[0];
+        let bestDist = Infinity;
+        for (const a of sameDim) {
+          const dx = a.x - rtsFocusTarget.x;
+          const dz = a.z - rtsFocusTarget.z;
+          const d = dx * dx + dz * dz;
+          if (d < bestDist) {
+            bestDist = d;
+            nearest = a;
+          }
+        }
+        if (nearest.anchorId !== selectedAnchorId) {
+          setSelectedAnchorId(nearest.anchorId);
+        }
+      }
+    }
+    if (rendererRef.current && activeAnchor && activeAnchor.dim === rtsFocusTarget.dim && lastAppliedFocusRef.current !== key) {
+      lastAppliedFocusRef.current = key;
+      rendererRef.current.focusWorldBlock(rtsFocusTarget.x, rtsFocusTarget.y, rtsFocusTarget.z);
+      setBanner(`🎯 已定位至目标: ${rtsFocusTarget.label || '坐标点'} (D${rtsFocusTarget.dim} ${rtsFocusTarget.x}, ${rtsFocusTarget.y}, ${rtsFocusTarget.z})`);
+    }
+  }, [rtsFocusTarget, anchors, activeAnchor, selectedAnchorId]);
 
   // Optional zero-coupling VEH-1 Drone Fleet linkage (active ONLY when ext.vehicle is enabled)
   const vehicleEnabled = hello.extensions.some((e) => e.id === 'vehicle');

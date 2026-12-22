@@ -91,6 +91,7 @@ public final class AeCraftCoordinator {
     private final GridDeckContext ctx;
     private final AeCraftBridge bridge;
     private final AeOrderHistoryStore history;
+    private final AeCpuHistoryStore cpuHistory;
     private final int maxCacheSize;
     private final long simTtlMs;
     private final long simTimeoutMs;
@@ -104,14 +105,22 @@ public final class AeCraftCoordinator {
 
     public AeCraftCoordinator(GridDeckContext ctx, AeCraftBridge bridge) {
         this(ctx, bridge, new AeOrderHistoryStore(ctx.dataDir(), ctx.logger()),
+            new AeCpuHistoryStore(ctx.dataDir(), ctx.logger()),
             DEFAULT_MAX_CACHE_SIZE, DEFAULT_SIM_TTL_MS, DEFAULT_SIM_TIMEOUT_MS);
     }
 
     public AeCraftCoordinator(GridDeckContext ctx, AeCraftBridge bridge, AeOrderHistoryStore history,
         int maxCacheSize, long simTtlMs, long simTimeoutMs) {
+        this(ctx, bridge, history, new AeCpuHistoryStore(ctx.dataDir(), ctx.logger()),
+            maxCacheSize, simTtlMs, simTimeoutMs);
+    }
+
+    public AeCraftCoordinator(GridDeckContext ctx, AeCraftBridge bridge, AeOrderHistoryStore history,
+        AeCpuHistoryStore cpuHistory, int maxCacheSize, long simTtlMs, long simTimeoutMs) {
         this.ctx = ctx;
         this.bridge = bridge;
         this.history = history;
+        this.cpuHistory = cpuHistory != null ? cpuHistory : new AeCpuHistoryStore(ctx.dataDir(), ctx.logger());
         this.maxCacheSize = Math.max(1, maxCacheSize);
         this.simTtlMs = Math.max(1000L, simTtlMs);
         this.simTimeoutMs = Math.max(200L, simTimeoutMs);
@@ -149,6 +158,7 @@ public final class AeCraftCoordinator {
         activeCpuBridgeIds.clear();
         stopReaperIfIdle(true);
         stopCpuPollerIfIdle(true);
+        cpuHistory.flush();
     }
 
     public CompletableFuture<AeCraftSimResult> simulateAsync(final String bridgeId, final String key, final long amount,
@@ -284,15 +294,35 @@ public final class AeCraftCoordinator {
 
     public List<AeCpuInfo> listCpus(final String bridgeId) throws Exception {
         if (!bridge.isAvailable()) return Collections.emptyList();
-        return ctx.runOnMainThread(() -> bridge.listCpusOnMainThread(bridgeId, ctx.assets()))
+        List<AeCpuInfo> cpus = ctx.runOnMainThread(() -> bridge.listCpusOnMainThread(bridgeId, ctx.assets()))
             .get(3, TimeUnit.SECONDS);
+        if (bridgeId != null && !bridgeId.trim().isEmpty()) {
+            cpuHistory.observeCpus(bridgeId, cpus, System.currentTimeMillis());
+        }
+        return cpus;
     }
 
     public boolean cancelCpu(final String bridgeId, final int cpuIndex) throws Exception {
         if (!bridge.isAvailable()) return false;
-        return Boolean.TRUE.equals(
+        boolean cancelled = Boolean.TRUE.equals(
             ctx.runOnMainThread(() -> Boolean.valueOf(bridge.cancelCpuOnMainThread(bridgeId, cpuIndex)))
                 .get(3, TimeUnit.SECONDS));
+        if (cancelled) {
+            cpuHistory.markCancelled(bridgeId, cpuIndex, System.currentTimeMillis());
+        }
+        return cancelled;
+    }
+
+    public Map<String, Object> getCpuAnalytics(final String bridgeId, int windowHours, String statusFilter) {
+        if (bridgeId == null || bridgeId.trim().isEmpty()) {
+            throw new IllegalArgumentException("缺少 bridgeId");
+        }
+        if (bridge.isAvailable()) {
+            try {
+                listCpus(bridgeId);
+            } catch (Exception ignored) {}
+        }
+        return cpuHistory.queryAnalytics(bridgeId, windowHours, statusFilter, System.currentTimeMillis());
     }
 
     public boolean toggleSuspendCpu(final String bridgeId, final int cpuIndex) throws Exception {

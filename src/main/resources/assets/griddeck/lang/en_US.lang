@@ -13,3 +13,4 @@ entity.griddeck.scout_drone.name=GridDeck Scout Drone
 item.griddeck.ground_rover.mk1.name=Heavy Patrol Rover Mk.I (Radius 14)
 item.griddeck.ground_rover.mk2.name=Heavy Engineering Rover Mk.II (Radius 18)
 entity.griddeck.ground_rover.name=GridDeck Heavy Tracked Rover
+item.griddeck.link_scanner.name=GridDeck Link Scanner

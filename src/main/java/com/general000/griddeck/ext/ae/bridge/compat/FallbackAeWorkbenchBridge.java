@@ -81,4 +81,32 @@ public final class FallbackAeWorkbenchBridge implements AeWorkbenchBridge {
         boolean clearToBlank) {
         return new RemovePatternOutcome(false, false, "AE2 接口桥接不可用");
     }
+
+    @Override
+    public AePatternEncodeResult overwritePatternInSlot(String bridgeId, String interfaceId, int slot, String mode,
+        List<SlotInput> inputs, List<SlotInput> outputs, boolean allowSubstitute, boolean beSubstitute, String author,
+        AssetRegistry assets) {
+        AePatternEncodeResult r = new AePatternEncodeResult();
+        r.encoded = false;
+        r.message = "AE2 样板覆写桥接不可用";
+        return r;
+    }
+
+    @Override
+    public SwapOutcome swapInterfacePatternSlots(String bridgeId, String srcInterfaceId, int srcSlot,
+        String dstInterfaceId, int dstSlot) {
+        return new SwapOutcome(false, "AE2 接口槽位交换桥接不可用");
+    }
+
+    @Override
+    public ExtractedPattern extractPatternNbtFromSlot(String bridgeId, String interfaceId, int slot,
+        AssetRegistry assets) {
+        return ExtractedPattern.fail("AE2 样板暂存提取桥接不可用");
+    }
+
+    @Override
+    public InsertPatternOutcome insertPatternNbtToSlot(String bridgeId, String interfaceId, int slot,
+        String nbtBase64) {
+        return new InsertPatternOutcome(false, -1, interfaceId, "", "AE2 样板写回桥接不可用");
+    }
 }

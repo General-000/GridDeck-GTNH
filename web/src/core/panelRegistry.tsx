@@ -10,6 +10,14 @@ export interface RouteHint {
   adminTab?: string;
 }
 
+export interface RtsFocusTarget {
+  dim: number;
+  x: number;
+  y: number;
+  z: number;
+  label?: string;
+}
+
 export interface PanelProps {
   hello: HelloMessage;
   tierPreset: TierPreset;
@@ -19,7 +27,9 @@ export interface PanelProps {
   selectedNetworkId?: string;
   networks?: NetworkDirectoryItem[];
   routeHint?: RouteHint;
+  rtsFocusTarget?: RtsFocusTarget | null;
   onNavigate?: (navId: string, hint?: RouteHint) => void;
+  onFocusInRts?: (target: RtsFocusTarget) => void;
   onSelectNetwork?: (networkId: string) => void;
   onOpenTierDrawer?: () => void;
 }

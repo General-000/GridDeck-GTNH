@@ -21,8 +21,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import cpw.mods.fml.common.Loader;
 
 /**
- * Built-in zero-dependency JVM Server-Thread hotspot sampler + optional reflection detector
- * for Spark / LagGoggles / Opis. Works out of the box on GTNH 2.9.0 even when Spark is not installed.
+ * Built-in zero-dependency JVM Server-Thread hotspot sampler + GTNH 2.9.0 native Opis detection.
+ * Works out of the box on vanilla GTNH 2.9.0 with zero external profiler mods required.
  */
 public final class JvmHotspotProfiler {
 
@@ -122,10 +122,6 @@ public final class JvmHotspotProfiler {
     public synchronized Map<String, Object> getStatus() {
         Map<String, Object> m = new LinkedHashMap<String, Object>();
         m.put("builtinReady", Boolean.TRUE);
-        m.put("sparkDetected", Boolean.valueOf(isModOrClassPresent("spark",
-            "me.lucko.spark.common.SparkPlatform", "me.lucko.spark.forge.ForgeSparkPlugin")));
-        m.put("lagGogglesDetected", Boolean.valueOf(isModOrClassPresent("laggoggles",
-            "com.falsepattern.laggoggles.mixin.plugin.TargetedMod", "com.github.terminatornl.laggoggles.Main")));
         m.put("opisDetected", Boolean.valueOf(isModOrClassPresent("Opis",
             "mcp.mobius.opis.modOpis", "mcp.mobius.opis.OpisMod")));
 

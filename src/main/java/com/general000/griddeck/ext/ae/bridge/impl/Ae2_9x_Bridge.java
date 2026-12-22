@@ -66,7 +66,9 @@ public final class Ae2_9x_Bridge implements AeBridge {
             "ext.ae.networks.read",
             "ext.ae.storage.read",
             "ext.ae.terminals.detect",
-            "ext.ae.metrics.read"));
+            "ext.ae.metrics.read",
+            "ext.ae.fluids.trend",
+            "ext.ae.essentia.read"));
     }
 
     @Override
