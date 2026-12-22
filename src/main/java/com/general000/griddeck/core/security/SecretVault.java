@@ -134,6 +134,14 @@ public final class SecretVault {
         return key != null && entries.containsKey(key.trim());
     }
 
+    public String getMasked(String key) {
+        if (key == null || key.trim().isEmpty()) {
+            return "";
+        }
+        StoredSecret rec = entries.get(key.trim());
+        return rec != null && rec.masked != null ? rec.masked : "";
+    }
+
     public List<Map<String, Object>> listMaskedMetadata() {
         List<Map<String, Object>> out = new ArrayList<Map<String, Object>>();
         for (Map.Entry<String, StoredSecret> e : entries.entrySet()) {

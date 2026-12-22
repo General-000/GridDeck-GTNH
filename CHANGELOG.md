@@ -2,6 +2,18 @@
 
 All notable changes to **GridDeck（网格中枢）** are documented in this file.
 
+## [2.0.0-alpha.4] - 2026-12-22 (Wave 4: 纯 GTNH 2.9.0 原版 · `ext.social` 双向聊天/截图共享 + `ext.alerts` 实时规则引擎与多通道告警)
+
+### Added & Changed
+- **Core API v3 向下兼容增补（`GridDeckContext` 默认方法，零破坏性）**：
+  - 暴露 `currentTps()` / `currentMspt()` / `perfVitals()` 供扩展读取服务端实时健康指标；暴露扩展命名空间隔离的 `putSecret`/`getSecret`/`getSecretMasked`/`hasSecret`/`deleteSecret`，将敏感密钥统一交由 Core AES-256-GCM `SecretVault` 加密持久化。
+- **全新独立扩展 `ext.social`（网页 ↔ 游戏双向聊天、在线玩家与认证截图）**：
+  - `McSocialChatBridge` 安全监听 `ServerChatEvent` 与玩家上下线事件（停用自动注销零泄漏），支持 `[Web] <user>: <msg>` 双向广播、每用户 10 条/10 秒滑动限流与控制字符/`§` 净化，200 条有界历史持久化落盘。
+  - 认证截图共享：严格校验 MIME 白名单与文件魔数（PNG/JPEG/WEBP）、单张上限 1.5 MiB、最多保留 30 张 FIFO 淘汰（旧记录自动标记过期），前端 `ChatPanel` 支持剪贴板粘贴/选图上传与全屏灯箱预览；在线玩家列表支持 OP/自身坐标一键 `🎯 3D 定位`；公开契约 `social.broadcast.v1`、`social.ops.refresh.v1`。
+- **全新独立扩展 `ext.alerts`（多源规则评估、告警历史与多通道投递）**：
+  - 经由 Core 与 `ContractBus` 跨扩展无耦合采集 6 项核心指标（`server_tps`、`server_mspt`、`gt_lsc_pct`、`gt_machine_issues`、`ae_power_usage`、`vehicle_min_battery_pct`），内置 4 条默认推荐规则（上限 64 条）、冷却防抖与 500 条持久化历史（按级别/状态筛选、单条/全部确认、OP 清空）。
+  - 多通道投递：全局实时 WS 推送（`ext.alerts:live` → 页面内顶部 Toast + 可选 Browser `Notification` API 桌面弹窗）、经 `social.broadcast.v1` 转发游戏内聊天、以及纯 Java 异步 HTTP Webhook（支持 `generic`/`discord`/`feishu`/`dingtalk` 四种模板，强制 `https://` 或回环地址，URL 由 OP 经 AES-256-GCM 加密存储且仅返回脱敏掩码）；QQ 群机器人继续保留 Core SPI 预留位；公开契约 `alerts.emit.v1`、`alerts.ops.refresh.v1`。
+
 ## [2.0.0-alpha.3] - 2026-12-22 (Wave 3: 纯 GTNH 2.9.0 原版 · `ext.recipe` 分块配方库 + `ext.quest` BetterQuesting 任务书 + `ext.planner` 计划器 + `ext.monitor` 监视器绑定)
 
 ### Added & Changed

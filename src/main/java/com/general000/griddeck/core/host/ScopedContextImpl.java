@@ -18,6 +18,7 @@ import com.general000.griddeck.core.net.ChannelAllocator;
 import com.general000.griddeck.core.network.NetworkRegistry;
 import com.general000.griddeck.core.perf.PerfDiagnosticsProbe;
 import com.general000.griddeck.core.scheduler.CoreScheduler;
+import com.general000.griddeck.core.security.SecretVault;
 import com.general000.griddeck.core.session.ClientSession;
 import com.general000.griddeck.core.session.SessionManager;
 import com.general000.griddeck.core.spi.AssetRegistry;
@@ -53,6 +54,7 @@ public final class ScopedContextImpl implements GridDeckContext {
     private final AssetCacheService assetCache;
     private final PerfDiagnosticsProbe perfProbe;
     private final NetworkRegistry networkRegistry;
+    private final SecretVault secretVault;
     private final Runnable capabilitiesChangedCallback;
     private final Logger extLogger;
 
@@ -60,13 +62,21 @@ public final class ScopedContextImpl implements GridDeckContext {
         CoreScheduler scheduler, SessionManager sessionManager, ContractBus contractBus,
         TierGovernor tierGovernor, AssetCacheService assetCache, Runnable capabilitiesChangedCallback) {
         this(coreApiVersion, container, config, scheduler, sessionManager, contractBus,
-            tierGovernor, assetCache, null, null, capabilitiesChangedCallback);
+            tierGovernor, assetCache, null, null, null, capabilitiesChangedCallback);
     }
 
     public ScopedContextImpl(int coreApiVersion, ExtensionContainer container, CoreConfig config,
         CoreScheduler scheduler, SessionManager sessionManager, ContractBus contractBus,
         TierGovernor tierGovernor, AssetCacheService assetCache, PerfDiagnosticsProbe perfProbe,
         NetworkRegistry networkRegistry, Runnable capabilitiesChangedCallback) {
+        this(coreApiVersion, container, config, scheduler, sessionManager, contractBus,
+            tierGovernor, assetCache, perfProbe, networkRegistry, null, capabilitiesChangedCallback);
+    }
+
+    public ScopedContextImpl(int coreApiVersion, ExtensionContainer container, CoreConfig config,
+        CoreScheduler scheduler, SessionManager sessionManager, ContractBus contractBus,
+        TierGovernor tierGovernor, AssetCacheService assetCache, PerfDiagnosticsProbe perfProbe,
+        NetworkRegistry networkRegistry, SecretVault secretVault, Runnable capabilitiesChangedCallback) {
         this.coreApiVersion = coreApiVersion;
         this.container = container;
         this.config = config;
@@ -77,6 +87,7 @@ public final class ScopedContextImpl implements GridDeckContext {
         this.assetCache = assetCache;
         this.perfProbe = perfProbe;
         this.networkRegistry = networkRegistry;
+        this.secretVault = secretVault;
         this.capabilitiesChangedCallback = capabilitiesChangedCallback;
         this.extLogger = LogManager.getLogger("GridDeck:" + container.id);
     }
@@ -247,6 +258,65 @@ public final class ScopedContextImpl implements GridDeckContext {
     public void recordCacheCount(String cacheKey, int entries) {
         if (perfProbe != null) {
             perfProbe.recordCacheCount(container.id + "." + cacheKey, entries);
+        }
+    }
+
+    @Override
+    public double currentTps() {
+        return perfProbe != null ? perfProbe.getCurrentTps() : 20.0D;
+    }
+
+    @Override
+    public double currentMspt() {
+        return perfProbe != null ? perfProbe.getCurrentMspt() : 0.0D;
+    }
+
+    @Override
+    public Map<String, Object> perfVitals() {
+        java.lang.management.MemoryUsage heap = java.lang.management.ManagementFactory.getMemoryMXBean().getHeapMemoryUsage();
+        Map<String, Object> m = new LinkedHashMap<String, Object>();
+        m.put("tps", Double.valueOf(Math.round(currentTps() * 10.0D) / 10.0D));
+        m.put("mspt", Double.valueOf(Math.round(currentMspt() * 10.0D) / 10.0D));
+        m.put("uptimeSeconds", Long.valueOf(perfProbe != null ? perfProbe.getUptimeSeconds() : 0L));
+        m.put("activeSessions", Integer.valueOf(sessionManager != null ? sessionManager.activeCount() : 0));
+        m.put("heapUsedMb", Long.valueOf(heap.getUsed() / (1024L * 1024L)));
+        m.put("heapMaxMb", Long.valueOf(Math.max(1L, heap.getMax()) / (1024L * 1024L)));
+        return m;
+    }
+
+    private String scopedSecretKey(String subKey) {
+        if (subKey == null || subKey.trim().isEmpty()) {
+            throw new IllegalArgumentException("Secret subKey cannot be empty");
+        }
+        return "ext." + container.id + "." + subKey.trim();
+    }
+
+    @Override
+    public void putSecret(String subKey, String plaintext) {
+        if (secretVault != null) {
+            secretVault.putSecret(scopedSecretKey(subKey), plaintext);
+        }
+    }
+
+    @Override
+    public String getSecret(String subKey) {
+        return secretVault != null ? secretVault.getSecret(scopedSecretKey(subKey)) : null;
+    }
+
+    @Override
+    public String getSecretMasked(String subKey) {
+        return secretVault != null ? secretVault.getMasked(scopedSecretKey(subKey)) : "";
+    }
+
+    @Override
+    public boolean hasSecret(String subKey) {
+        return secretVault != null && secretVault.hasSecret(scopedSecretKey(subKey));
+    }
+
+    @Override
+    public void deleteSecret(String subKey) {
+        if (secretVault != null) {
+            secretVault.deleteSecret(scopedSecretKey(subKey));
         }
     }
 }

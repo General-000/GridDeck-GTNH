@@ -20,6 +20,7 @@ import com.general000.griddeck.core.contract.ContractBus;
 import com.general000.griddeck.core.network.NetworkRegistry;
 import com.general000.griddeck.core.perf.PerfDiagnosticsProbe;
 import com.general000.griddeck.core.scheduler.CoreScheduler;
+import com.general000.griddeck.core.security.SecretVault;
 import com.general000.griddeck.core.session.SessionManager;
 import com.general000.griddeck.core.spi.ExtensionState;
 import com.general000.griddeck.core.spi.GridDeckExtension;
@@ -48,6 +49,7 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
     private final AssetCacheService assetCache;
     private volatile PerfDiagnosticsProbe perfProbe;
     private volatile NetworkRegistry networkRegistry;
+    private volatile SecretVault secretVault;
 
     private final Map<String, ExtensionContainer> containers = new ConcurrentHashMap<String, ExtensionContainer>();
     private final List<String> discoveryOrder = new ArrayList<String>();
@@ -72,8 +74,14 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
     }
 
     public void attachTelemetry(PerfDiagnosticsProbe perfProbe, NetworkRegistry networkRegistry) {
+        attachTelemetry(perfProbe, networkRegistry, null);
+    }
+
+    public void attachTelemetry(PerfDiagnosticsProbe perfProbe, NetworkRegistry networkRegistry,
+        SecretVault secretVault) {
         this.perfProbe = perfProbe;
         this.networkRegistry = networkRegistry;
+        this.secretVault = secretVault;
     }
 
     public void setStateListener(StateListener listener) {
@@ -434,7 +442,7 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
         }
         ScopedContextImpl ctx = new ScopedContextImpl(
             coreApiVersion, c, config, scheduler, sessionManager, contractBus, tierGovernor, assetCache,
-            perfProbe, networkRegistry,
+            perfProbe, networkRegistry, secretVault,
             () -> {
                 StateListener l = stateListener;
                 if (l != null) l.onCapabilitiesChanged();

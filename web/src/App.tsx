@@ -48,6 +48,8 @@ const loadRecipesPanel = () => import('./panels/recipe/RecipesPanel');
 const loadQuestbookPanel = () => import('./panels/quest/QuestbookPanel');
 const loadPlannerPanel = () => import('./panels/planner/PlannerPanel');
 const loadMonitorPanel = () => import('./panels/monitor/MonitorBindingPanel');
+const loadChatPanel = () => import('./panels/social/ChatPanel');
+const loadAlertsPanel = () => import('./panels/alerts/AlertsPanel');
 const loadRtsPanel = () => import('./panels/rts/RtsSandboxPanel');
 const loadVehiclePanel = () => import('./panels/vehicle/VehicleHangarPanel');
 
@@ -109,9 +111,9 @@ const NAV_ITEMS: NavItemDef[] = [
   { id: 'planner', icon: 'planner', section: 'gt' },
   { id: 'quests', icon: 'quests', section: 'gt' },
   // Collab & AI
-  { id: 'chat', icon: 'chat', section: 'collab', waveBadge: 'W4' },
+  { id: 'chat', icon: 'chat', section: 'collab' },
   { id: 'ai', icon: 'ai', section: 'collab', waveBadge: 'W5' },
-  { id: 'alerts', icon: 'alerts', section: 'collab', waveBadge: 'W4' },
+  { id: 'alerts', icon: 'alerts', section: 'collab' },
   // System
   { id: 'admin', icon: 'admin', section: 'system', opOnly: true },
   { id: 'settings', icon: 'settings', section: 'system' }
@@ -124,7 +126,7 @@ export function App() {
   const [authed, setAuthed] = useState(false);
   const [allowLocal, setAllowLocal] = useState(false);
   const [wsEndpoint, setWsEndpoint] = useState('');
-  const [modVersion, setModVersion] = useState('2.0.0-alpha.3');
+  const [modVersion, setModVersion] = useState('2.0.0-alpha.4');
 
   const [prefs, setPrefs] = useState<UiPrefs>(() => loadUiPrefs());
   const [wsStatus, setWsStatus] = useState<'connecting' | 'open' | 'closed'>('closed');
@@ -205,6 +207,23 @@ export function App() {
       } else if (msg.type === 'scale.report') {
         const sr = msg as unknown as ScaleReportMessage;
         setScales((prev) => [sr, ...prev.filter((x) => !(x.ext === sr.ext && x.target === sr.target))]);
+      } else if (msg.type === 'ext.alerts.alert.fired') {
+        const ap = (msg.payload || {}) as Record<string, unknown>;
+        const sev = String(ap.severity || 'warn').toUpperCase();
+        const title = String(ap.title || ap.ruleName || '系统告警');
+        const body = String(ap.message || '');
+        setToast(`[${sev}] ${title}${body ? ` — ${body}` : ''}`);
+        try {
+          if (
+            typeof Notification !== 'undefined' &&
+            Notification.permission === 'granted' &&
+            localStorage.getItem('griddeck_browser_notify') === '1'
+          ) {
+            new Notification(`GridDeck [${sev}] ${title}`, { body });
+          }
+        } catch {
+          // ignore notification API errors in headless or blocked environments
+        }
       }
     });
     socket.connect(wsEndpoint);
@@ -219,6 +238,14 @@ export function App() {
       socket.disconnect();
     };
   }, [authed, wsEndpoint]);
+
+  // Global subscription to live alerts when ext.alerts is enabled
+  useEffect(() => {
+    if (!authed || !hello || wsStatus !== 'open') return;
+    const alertsEnabled = (hello.extensions || []).some((e) => e.id === 'alerts' && e.state === 'ENABLED');
+    if (!alertsEnabled) return;
+    socket.request('subscribe', { topic: 'ext.alerts:live', wantBinary: false }).catch(() => {});
+  }, [authed, hello, wsStatus]);
 
   async function applyTier(preset: TierPreset, extOverrides?: Record<string, Record<string, unknown>>) {
     const res = await socket.request('tier.set', { preset, extOverrides });
@@ -349,21 +376,23 @@ export function App() {
       );
     }
 
-    // Wave 3 Panels: Recipes, Questbook, Planner, Monitor Binding
-    const wave3Map: Record<string, { extId: string; loader: () => Promise<{ default: ComponentType<PanelProps> }> }> = {
+    // Wave 3 & Wave 4 Panels: Recipes, Questbook, Planner, Monitor Binding, Chat, Alerts
+    const extDedicatedMap: Record<string, { extId: string; loader: () => Promise<{ default: ComponentType<PanelProps> }> }> = {
       recipes: { extId: 'recipe', loader: loadRecipesPanel },
       quests: { extId: 'quest', loader: loadQuestbookPanel },
       planner: { extId: 'planner', loader: loadPlannerPanel },
-      monitors: { extId: 'monitor', loader: loadMonitorPanel }
+      monitors: { extId: 'monitor', loader: loadMonitorPanel },
+      chat: { extId: 'social', loader: loadChatPanel },
+      alerts: { extId: 'alerts', loader: loadAlertsPanel }
     };
-    if (wave3Map[activeNav]) {
-      const entry = wave3Map[activeNav];
+    if (extDedicatedMap[activeNav]) {
+      const entry = extDedicatedMap[activeNav];
       if (!activeExtSet.has(entry.extId)) {
         return <div class="card muted">扩展 <code>{entry.extId}</code> 当前未启用，可在管理控制台启用。</div>;
       }
       return (
-        <PanelErrorBoundary key={`w3-${activeNav}`} panelKey={`w3-${activeNav}`}>
-          <LazyPanel key={`lazy-w3-${activeNav}`} loader={entry.loader} props={sharedPanelProps} />
+        <PanelErrorBoundary key={`ext-${activeNav}`} panelKey={`ext-${activeNav}`}>
+          <LazyPanel key={`lazy-ext-${activeNav}`} loader={entry.loader} props={sharedPanelProps} />
         </PanelErrorBoundary>
       );
     }

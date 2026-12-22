@@ -94,4 +94,44 @@ public interface GridDeckContext {
     default void recordCacheCount(String cacheKey, int entries) {
         // optional default for API v2 compatibility
     }
+
+    /** Returns live server TPS sampled by Core's PerfDiagnosticsProbe (Core API v3+). */
+    default double currentTps() {
+        return 20.0D;
+    }
+
+    /** Returns live server MSPT sampled by Core's PerfDiagnosticsProbe (Core API v3+). */
+    default double currentMspt() {
+        return 0.0D;
+    }
+
+    /** Returns a lightweight read-only snapshot of Core vitals (TPS, MSPT, heap, sessions, uptime). */
+    default Map<String, Object> perfVitals() {
+        return java.util.Collections.emptyMap();
+    }
+
+    /** Stores an extension-scoped secret encrypted at rest in Core's AES-256-GCM SecretVault. */
+    default void putSecret(String subKey, String plaintext) {
+        // optional default for unit test mocks
+    }
+
+    /** Reads an extension-scoped secret from Core's SecretVault (server-side only; never echo to clients). */
+    default String getSecret(String subKey) {
+        return null;
+    }
+
+    /** Returns a masked preview (e.g. {@code ••••1234}) of an extension-scoped secret, or empty string if unset. */
+    default String getSecretMasked(String subKey) {
+        return "";
+    }
+
+    /** Returns whether an extension-scoped secret is configured in Core's SecretVault. */
+    default boolean hasSecret(String subKey) {
+        return false;
+    }
+
+    /** Removes an extension-scoped secret from Core's SecretVault. */
+    default void deleteSecret(String subKey) {
+        // optional default for unit test mocks
+    }
 }

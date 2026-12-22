@@ -88,7 +88,7 @@ public final class GridDeckCore {
 
         this.extensionHost = new ExtensionHost(
             API_VERSION, log, config, scheduler, sessionManager, contractBus, tierGovernor, assetCache);
-        this.extensionHost.attachTelemetry(perfProbe, networkRegistry);
+        this.extensionHost.attachTelemetry(perfProbe, networkRegistry, secretVault);
         this.messageRouter = new MessageRouter(
             API_VERSION, PROTOCOL_VERSION, modVersion, log, config, authLayer,
             sessionManager, extensionHost, tierGovernor, scheduler);

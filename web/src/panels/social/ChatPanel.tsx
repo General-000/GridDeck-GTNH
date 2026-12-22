@@ -1,0 +1,1198 @@
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { socket } from '../../core/GridDeckSocket';
+import { PanelProps } from '../../core/panelRegistry';
+import { Icon } from '../../shell/icons';
+
+type ChatSource = 'game' | 'web' | 'screenshot' | 'system';
+type SourceFilter = 'all' | ChatSource;
+
+interface ChatMessage {
+  id: string;
+  ts: number;
+  source: ChatSource;
+  sender: string;
+  role: string;
+  text: string;
+  attachmentId?: string;
+  attachmentName?: string;
+  attachmentExpired?: boolean;
+}
+
+interface OnlinePlayer {
+  name: string;
+  uuid?: string;
+  dim: number;
+  dimName?: string;
+  ping: number;
+  op: boolean;
+  gameMode?: string;
+  hasCoords: boolean;
+  x?: number;
+  y?: number;
+  z?: number;
+}
+
+interface StagedImage {
+  filename: string;
+  mimeType: string;
+  dataBase64: string;
+  previewUrl: string;
+  sizeBytes: number;
+}
+
+interface LightboxState {
+  attachmentId: string;
+  attachmentName: string;
+  loading: boolean;
+  found: boolean;
+  expired: boolean;
+  mimeType: string;
+  dataBase64: string;
+  filename: string;
+  sender: string;
+  uploadedAt: number;
+  error: string;
+}
+
+const CHAT_TOPIC = 'ext.social:chat:live';
+const MAX_MESSAGE_LEN = 300;
+const MAX_CHAT_ITEMS = 250;
+const MAX_SCREENSHOT_BYTES = Math.floor(1.5 * 1024 * 1024); // 1.5 MiB
+const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+
+function asRec(v: unknown): Record<string, unknown> {
+  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
+}
+
+function asArr(v: unknown): unknown[] {
+  return Array.isArray(v) ? v : [];
+}
+
+function asStr(v: unknown, def = ''): string {
+  return v === null || v === undefined ? def : String(v);
+}
+
+function asNum(v: unknown, def = 0): number {
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (typeof v === 'string' && v.trim() !== '') {
+    const n = Number(v);
+    if (Number.isFinite(n)) return n;
+  }
+  return def;
+}
+
+function asOptionalNum(v: unknown): number | undefined {
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (typeof v === 'string' && v.trim() !== '') {
+    const n = Number(v);
+    if (Number.isFinite(n)) return n;
+  }
+  return undefined;
+}
+
+function asBool(v: unknown, def = false): boolean {
+  return typeof v === 'boolean' ? v : def;
+}
+
+function normalizeSource(raw: unknown, hasAttachment: boolean): ChatSource {
+  const s = asStr(raw, '').toLowerCase().trim();
+  if (s === 'game' || s === 'mc' || s === 'ingame' || s === 'in_game') return 'game';
+  if (s === 'screenshot' || s === 'image' || s === 'attachment') return 'screenshot';
+  if (s === 'system' || s === 'sys' || s === 'alert' || s === 'server') return 'system';
+  if (s === 'web') return hasAttachment ? 'screenshot' : 'web';
+  return hasAttachment ? 'screenshot' : 'web';
+}
+
+function parseChatMessage(raw: unknown, fallbackIdx = 0): ChatMessage | null {
+  const r = asRec(raw);
+  if (Object.keys(r).length === 0) return null;
+  const attachmentId = asStr(r.attachmentId, '').trim() || undefined;
+  const source = normalizeSource(r.source, Boolean(attachmentId));
+  const ts = asNum(r.ts ?? r.timestamp ?? r.createdAt, Date.now());
+  const sender = asStr(r.sender ?? r.author ?? r.user, source === 'system' ? 'System' : 'Unknown');
+  const text = asStr(r.text ?? r.message ?? r.content, '');
+  const id = asStr(r.id, `msg-${ts}-${fallbackIdx}-${sender}`);
+  const attachmentName = asStr(r.attachmentName ?? r.filename ?? r.attachmentFilename, '').trim() || undefined;
+  const attachmentExpired = asBool(r.attachmentExpired ?? r.expired, false);
+  return {
+    id,
+    ts,
+    source,
+    sender,
+    role: asStr(r.role, ''),
+    text,
+    attachmentId,
+    attachmentName,
+    attachmentExpired
+  };
+}
+
+function parsePlayersList(raw: unknown): OnlinePlayer[] {
+  return asArr(raw)
+    .map((item) => {
+      const r = asRec(item);
+      const name = asStr(r.name ?? r.username ?? r.player, '').trim();
+      if (!name) return null;
+      const x = asOptionalNum(r.x);
+      const y = asOptionalNum(r.y);
+      const z = asOptionalNum(r.z);
+      const coordsPresent = x !== undefined && y !== undefined && z !== undefined;
+      const hasCoords = typeof r.hasCoords === 'boolean' ? r.hasCoords && coordsPresent : coordsPresent;
+      return {
+        name,
+        uuid: asStr(r.uuid, '') || undefined,
+        dim: Math.round(asNum(r.dim ?? r.dimension, 0)),
+        dimName: asStr(r.dimName ?? r.dimensionName, '') || undefined,
+        ping: Math.max(0, Math.round(asNum(r.ping ?? r.pingMs ?? r.latencyMs, 0))),
+        op: asBool(r.op ?? r.isOp, false),
+        gameMode: asStr(r.gameMode ?? r.gamemode, '') || undefined,
+        hasCoords,
+        x,
+        y,
+        z
+      } as OnlinePlayer;
+    })
+    .filter((p): p is OnlinePlayer => p !== null);
+}
+
+function mergeMessages(existing: ChatMessage[], incoming: ChatMessage[]): ChatMessage[] {
+  if (incoming.length === 0) return existing;
+  const byId = new Map<string, ChatMessage>();
+  for (const m of existing) {
+    byId.set(m.id, m);
+  }
+  for (const m of incoming) {
+    const prev = byId.get(m.id);
+    byId.set(m.id, prev ? { ...prev, ...m } : m);
+  }
+  const merged = Array.from(byId.values()).sort((a, b) => a.ts - b.ts);
+  return merged.length > MAX_CHAT_ITEMS ? merged.slice(-MAX_CHAT_ITEMS) : merged;
+}
+
+function formatClock(ts: number): string {
+  if (!ts) return '--:--:--';
+  try {
+    return new Date(ts).toTimeString().slice(0, 8);
+  } catch {
+    return '--:--:--';
+  }
+}
+
+function formatDateTime(ts: number): string {
+  if (!ts) return '—';
+  try {
+    const d = new Date(ts);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  } catch {
+    return '—';
+  }
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
+}
+
+function formatDimShort(dim: number, dimName: string | undefined, isEn: boolean): string {
+  if (dimName) return `DIM ${dim} · ${dimName}`;
+  if (dim === 0) return isEn ? 'DIM 0 · Overworld' : 'DIM 0 · 主世界';
+  if (dim === -1) return isEn ? 'DIM -1 · Nether' : 'DIM -1 · 下界';
+  if (dim === 1) return isEn ? 'DIM 1 · The End' : 'DIM 1 · 末地';
+  return `DIM ${dim}`;
+}
+
+function pingPillClass(ping: number): string {
+  if (ping >= 180) return 'gd-pill pill-err';
+  if (ping >= 80) return 'gd-pill pill-warn';
+  return 'gd-pill pill-ok';
+}
+
+function sourceMeta(src: ChatSource, isEn: boolean): { label: string; badgeCls: string; accent: string } {
+  switch (src) {
+    case 'game':
+      return { label: isEn ? 'GAME' : '游戏内', badgeCls: 'b-ok', accent: 'var(--green)' };
+    case 'screenshot':
+      return { label: isEn ? 'SHOT' : '截图', badgeCls: 'b-info', accent: 'var(--indigo)' };
+    case 'system':
+      return { label: isEn ? 'SYS' : '系统', badgeCls: 'b-warn', accent: 'var(--amber)' };
+    default:
+      return { label: isEn ? 'WEB' : '网页', badgeCls: 'b-info', accent: 'var(--cyan)' };
+  }
+}
+
+function extForMime(mime: string): string {
+  if (mime === 'image/jpeg') return 'jpg';
+  if (mime === 'image/webp') return 'webp';
+  return 'png';
+}
+
+function ImageIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.8"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      style="flex-shrink:0"
+    >
+      <rect x="3" y="3" width="18" height="18" rx="2" />
+      <circle cx="8.5" cy="8.5" r="1.5" />
+      <polyline points="21 15 16 10 5 21" />
+    </svg>
+  );
+}
+
+function SendIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.8"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      style="flex-shrink:0"
+    >
+      <line x1="22" y1="2" x2="11" y2="13" />
+      <polygon points="22 2 15 22 11 13 2 9 22 2" />
+    </svg>
+  );
+}
+
+export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: PanelProps) {
+  const isEn = lang === 'en';
+  const isGuest = hello?.user?.role === 'GUEST';
+  const currentUserName = hello?.user?.name || '';
+  const canSend = !isGuest && !browsingMode;
+
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [players, setPlayers] = useState<OnlinePlayer[]>([]);
+  const [onlineCount, setOnlineCount] = useState(0);
+  const [maxPlayers, setMaxPlayers] = useState(0);
+
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
+  const [autoScroll, setAutoScroll] = useState(true);
+  const [playerQuery, setPlayerQuery] = useState('');
+
+  const [draft, setDraft] = useState('');
+  const [stagedImage, setStagedImage] = useState<StagedImage | null>(null);
+  const [sending, setSending] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [liveSubscribed, setLiveSubscribed] = useState(false);
+
+  const [lightbox, setLightbox] = useState<LightboxState | null>(null);
+  const [notice, setNotice] = useState('');
+  const [err, setErr] = useState('');
+
+  const feedRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const disabledReason = isGuest
+    ? isEn
+      ? 'Guest accounts are read-only and cannot send chat messages or upload screenshots.'
+      : '访客账号仅可浏览记录，禁止发送聊天消息或上传截图。'
+    : browsingMode
+      ? isEn
+        ? 'Browsing Mode is active. Turn off Browsing Mode in the top bar to send messages or upload screenshots.'
+        : '当前已开启只读浏览模式，关闭顶栏浏览模式后即可发言与上传截图。'
+      : '';
+
+  async function loadHistory() {
+    setLoading(true);
+    try {
+      const res = await socket.request('ext.social.chat.history', { payload: { limit: 120 } }, 8000);
+      const p = asRec(res.payload);
+      const parsed = asArr(p.messages ?? p.items ?? p.history)
+        .map((m, i) => parseChatMessage(m, i))
+        .filter((m): m is ChatMessage => m !== null);
+      setMessages((prev) => mergeMessages(prev.length > 0 ? [] : prev, parsed));
+      if (Array.isArray(p.players)) {
+        const pl = parsePlayersList(p.players);
+        setPlayers(pl);
+        setOnlineCount(asNum(p.onlineCount, pl.length));
+      } else if (p.onlineCount !== undefined) {
+        setOnlineCount(asNum(p.onlineCount, 0));
+      }
+      if (p.maxPlayers !== undefined) {
+        setMaxPlayers(asNum(p.maxPlayers, 0));
+      }
+      setErr('');
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function loadPlayers() {
+    try {
+      const res = await socket.request('ext.social.players.list', { payload: {} }, 6000);
+      const p = asRec(res.payload);
+      const pl = parsePlayersList(p.players ?? p.list);
+      setPlayers(pl);
+      setOnlineCount(asNum(p.onlineCount, pl.length));
+      if (p.maxPlayers !== undefined) {
+        setMaxPlayers(asNum(p.maxPlayers, 0));
+      }
+    } catch {
+      // Keep last known roster if temporary fetch error occurs
+    }
+  }
+
+  async function refreshAll() {
+    await Promise.all([loadHistory(), loadPlayers()]);
+  }
+
+  // Subscribe to ext.social:chat:live strictly while mounted (zero-subscriber hibernation)
+  useEffect(() => {
+    let active = true;
+    let subscribed = false;
+
+    const doSubscribe = () => {
+      socket
+        .request('subscribe', { topic: CHAT_TOPIC }, 4000)
+        .then(() => {
+          if (active) {
+            subscribed = true;
+            setLiveSubscribed(true);
+          }
+        })
+        .catch(() => {
+          if (active) setLiveSubscribed(false);
+        });
+    };
+
+    doSubscribe();
+    void refreshAll();
+
+    const offStatus = socket.onStatus((st) => {
+      if (st === 'open' && active) {
+        doSubscribe();
+        void refreshAll();
+      } else if (st === 'closed' && active) {
+        setLiveSubscribed(false);
+      }
+    });
+
+    const offText = socket.onText((msg) => {
+      if (!active) return;
+      if (msg.type === 'ext.social.chat.message') {
+        const p = asRec(msg.payload);
+        const rawMsg = p.message && typeof p.message === 'object' ? p.message : p;
+        const parsed = parseChatMessage(rawMsg);
+        if (parsed) {
+          setMessages((prev) => mergeMessages(prev, [parsed]));
+        }
+      } else if (msg.type === 'ext.social.players.update') {
+        const p = asRec(msg.payload);
+        const pl = parsePlayersList(p.players ?? p.list);
+        setPlayers(pl);
+        setOnlineCount(asNum(p.onlineCount, pl.length));
+        if (p.maxPlayers !== undefined) {
+          setMaxPlayers(asNum(p.maxPlayers, 0));
+        }
+      }
+    });
+
+    return () => {
+      active = false;
+      offStatus();
+      offText();
+      if (subscribed) {
+        void socket.request('unsubscribe', { topic: CHAT_TOPIC }, 2000).catch(() => {});
+      }
+    };
+  }, []);
+
+  // Close lightbox on Escape
+  useEffect(() => {
+    if (!lightbox) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightbox(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lightbox]);
+
+  const counts = useMemo(() => {
+    let game = 0;
+    let web = 0;
+    let screenshot = 0;
+    let system = 0;
+    for (const m of messages) {
+      if (m.source === 'game') game++;
+      else if (m.source === 'system') system++;
+      else if (m.source === 'screenshot' || m.attachmentId) screenshot++;
+      else web++;
+    }
+    return { all: messages.length, game, web, screenshot, system };
+  }, [messages]);
+
+  const filteredMessages = useMemo(() => {
+    if (sourceFilter === 'all') return messages;
+    if (sourceFilter === 'screenshot') {
+      return messages.filter((m) => m.source === 'screenshot' || Boolean(m.attachmentId));
+    }
+    return messages.filter((m) => m.source === sourceFilter);
+  }, [messages, sourceFilter]);
+
+  // Auto-scroll chat feed to bottom when new messages arrive
+  useEffect(() => {
+    if (!autoScroll || !feedRef.current) return;
+    const el = feedRef.current;
+    el.scrollTop = el.scrollHeight;
+  }, [filteredMessages.length, autoScroll]);
+
+  const filteredPlayers = useMemo(() => {
+    const q = playerQuery.trim().toLowerCase();
+    const list = q
+      ? players.filter(
+          (p) =>
+            p.name.toLowerCase().includes(q) ||
+            String(p.dim).includes(q) ||
+            (p.dimName || '').toLowerCase().includes(q)
+        )
+      : players;
+    return [...list].sort((a, b) => {
+      if (a.op !== b.op) return a.op ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+  }, [players, playerQuery]);
+
+  function handleSelectImageFile(file: File) {
+    if (!canSend) {
+      setNotice(disabledReason);
+      return;
+    }
+    const mime = (file.type || '').toLowerCase().trim();
+    if (!ALLOWED_IMAGE_MIMES.has(mime)) {
+      setErr(
+        isEn
+          ? `Unsupported image format (${mime || 'unknown'}). Allowed: PNG, JPEG, WEBP.`
+          : `不支持的图片格式（${mime || '未知'}），仅允许 PNG / JPEG / WEBP。`
+      );
+      return;
+    }
+    if (file.size <= 0) {
+      setErr(isEn ? 'Selected image file is empty.' : '所选图片文件为空。');
+      return;
+    }
+    if (file.size > MAX_SCREENSHOT_BYTES) {
+      setErr(
+        isEn
+          ? `Screenshot is ${formatBytes(file.size)}, exceeding the 1.50 MiB limit.`
+          : `截图体积为 ${formatBytes(file.size)}，超出单张 1.50 MiB 上限，请压缩后再上传。`
+      );
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = result.indexOf(',');
+      const dataBase64 = commaIdx >= 0 ? result.slice(commaIdx + 1).trim() : result.trim();
+      if (!dataBase64) {
+        setErr(isEn ? 'Failed to decode image data.' : '图片编码读取失败。');
+        return;
+      }
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const fallbackName = `screenshot-${stamp}.${extForMime(mime)}`;
+      const cleanName = (file.name || '').trim() || fallbackName;
+      setStagedImage({
+        filename: cleanName,
+        mimeType: mime,
+        dataBase64,
+        previewUrl: result,
+        sizeBytes: file.size
+      });
+      setErr('');
+      setNotice(
+        isEn
+          ? `Image "${cleanName}" ready (${formatBytes(file.size)}). Add an optional caption and click Send.`
+          : `已就绪截图「${cleanName}」（${formatBytes(file.size)}），可输入配文后按回车或点击发送。`
+      );
+    };
+    reader.onerror = () => {
+      setErr(isEn ? 'Failed to read selected image file.' : '读取本地图片文件失败。');
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function handleFileInputChange(e: Event) {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (file) handleSelectImageFile(file);
+  }
+
+  function handleInputPaste(e: ClipboardEvent) {
+    if (!canSend) return;
+    const dt = e.clipboardData;
+    if (!dt) return;
+    let imgFile: File | null = null;
+    if (dt.items && dt.items.length > 0) {
+      for (let i = 0; i < dt.items.length; i++) {
+        const item = dt.items[i];
+        if (item.kind === 'file' && item.type.startsWith('image/')) {
+          imgFile = item.getAsFile();
+          if (imgFile) break;
+        }
+      }
+    }
+    if (!imgFile && dt.files && dt.files.length > 0) {
+      for (let i = 0; i < dt.files.length; i++) {
+        if (dt.files[i].type.startsWith('image/')) {
+          imgFile = dt.files[i];
+          break;
+        }
+      }
+    }
+    if (imgFile) {
+      e.preventDefault();
+      handleSelectImageFile(imgFile);
+    }
+  }
+
+  async function handleSend() {
+    if (!canSend || sending) return;
+    const text = draft.trim().slice(0, MAX_MESSAGE_LEN);
+
+    if (stagedImage) {
+      setSending(true);
+      setErr('');
+      try {
+        const res = await socket.request(
+          'ext.social.screenshot.upload',
+          {
+            payload: {
+              filename: stagedImage.filename,
+              mimeType: stagedImage.mimeType,
+              dataBase64: stagedImage.dataBase64,
+              caption: text
+            }
+          },
+          15000
+        );
+        const p = asRec(res.payload);
+        if (p.message && typeof p.message === 'object') {
+          const parsed = parseChatMessage(p.message);
+          if (parsed) setMessages((prev) => mergeMessages(prev, [parsed]));
+        }
+        setStagedImage(null);
+        setDraft('');
+        setNotice(isEn ? 'Screenshot uploaded and shared.' : '截图已上传并发送至聊天频道。');
+      } catch (ex) {
+        setErr((ex as Error).message);
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
+
+    if (!text) return;
+    setSending(true);
+    setErr('');
+    try {
+      const res = await socket.request('ext.social.chat.send', { payload: { text } }, 8000);
+      const p = asRec(res.payload);
+      if (p.message && typeof p.message === 'object') {
+        const parsed = parseChatMessage(p.message);
+        if (parsed) setMessages((prev) => mergeMessages(prev, [parsed]));
+      }
+      setDraft('');
+    } catch (ex) {
+      setErr((ex as Error).message);
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function openScreenshot(msg: ChatMessage) {
+    if (!msg.attachmentId) return;
+    const fallbackName = msg.attachmentName || `${msg.attachmentId}.png`;
+    setLightbox({
+      attachmentId: msg.attachmentId,
+      attachmentName: fallbackName,
+      loading: true,
+      found: false,
+      expired: Boolean(msg.attachmentExpired),
+      mimeType: 'image/png',
+      dataBase64: '',
+      filename: fallbackName,
+      sender: msg.sender,
+      uploadedAt: msg.ts,
+      error: ''
+    });
+
+    try {
+      const res = await socket.request(
+        'ext.social.screenshot.get',
+        { payload: { attachmentId: msg.attachmentId } },
+        12000
+      );
+      const p = asRec(res.payload);
+      const found = asBool(p.found, Boolean(p.dataBase64));
+      const expired = asBool(p.expired, false);
+      const mimeType = asStr(p.mimeType, 'image/png') || 'image/png';
+      const dataBase64 = asStr(p.dataBase64, '');
+      const filename = asStr(p.filename, fallbackName) || fallbackName;
+      const sender = asStr(p.sender, msg.sender);
+      const uploadedAt = asNum(p.uploadedAt, msg.ts);
+
+      if (expired) {
+        setMessages((prev) =>
+          prev.map((m) => (m.attachmentId === msg.attachmentId ? { ...m, attachmentExpired: true } : m))
+        );
+      }
+
+      setLightbox((cur) =>
+        cur && cur.attachmentId === msg.attachmentId
+          ? {
+              ...cur,
+              loading: false,
+              found: found && Boolean(dataBase64),
+              expired,
+              mimeType,
+              dataBase64,
+              filename,
+              sender,
+              uploadedAt,
+              error: ''
+            }
+          : cur
+      );
+    } catch (ex) {
+      setLightbox((cur) =>
+        cur && cur.attachmentId === msg.attachmentId
+          ? { ...cur, loading: false, found: false, error: (ex as Error).message }
+          : cur
+      );
+    }
+  }
+
+  function handleKeyDown(e: KeyboardEvent) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      void handleSend();
+    }
+  }
+
+  return (
+    <div>
+      {/* Top Page Banner */}
+      <div class="gd-page-banner">
+        <div>
+          <div class="gd-page-title">
+            <span class="gd-live-dot" style={liveSubscribed ? '' : 'background:var(--amber);box-shadow:0 0 8px var(--amber)'} />
+            <Icon name="chat" size={18} />
+            <span>{isEn ? 'Bidirectional Chat & Screenshots' : '双向聊天与截图共享'}</span>
+          </div>
+          <div class="muted" style="font-size:12.5px">
+            {isEn
+              ? 'Real-time Minecraft ↔ Web chat bridge, clipboard/file authenticated screenshot sharing (up to 1.5 MiB), and live player roster.'
+              : '游戏内 ↔ 网页实时双向聊天桥接、支持剪贴板粘贴/选择上传认证截图（单张上限 1.5 MiB）及在线玩家实时定位。'}
+          </div>
+        </div>
+        <div class="row" style="gap:8px">
+          <span class={`gd-pill ${onlineCount > 0 ? 'pill-ok' : 'pill-warn'}`}>
+            {isEn
+              ? `Online ${onlineCount}${maxPlayers > 0 ? ` / ${maxPlayers}` : ''}`
+              : `在线 ${onlineCount}${maxPlayers > 0 ? ` / ${maxPlayers}` : ''}`}
+          </span>
+          <span class={`badge ${liveSubscribed ? 'b-ok' : 'b-warn'}`}>
+            {liveSubscribed ? (isEn ? 'LIVE' : '实时订阅') : isEn ? 'SYNCING' : '等待订阅'}
+          </span>
+          <button class="btn" disabled={loading} onClick={() => void refreshAll()}>
+            <span class="row" style="gap:5px">
+              <Icon name="refresh" size={14} />
+              <span>{loading ? (isEn ? 'Refreshing…' : '刷新中…') : isEn ? 'Refresh' : '刷新'}</span>
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {notice && (
+        <div class="card" style="border-color:var(--cyan);padding:9px 14px;display:flex;justify-content:space-between;align-items:center">
+          <span>{notice}</span>
+          <button class="btn btn-xs" onClick={() => setNotice('')}>✕</button>
+        </div>
+      )}
+      {err && (
+        <div class="card" style="border-color:var(--red);color:var(--red);padding:9px 14px;display:flex;justify-content:space-between;align-items:center">
+          <span>{err}</span>
+          <button class="btn btn-xs" onClick={() => setErr('')}>✕</button>
+        </div>
+      )}
+
+      {/* 2-Column Responsive Layout (~70% Chat Feed Left, ~30% Online Players Right) */}
+      <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:stretch">
+        {/* LEFT COLUMN: Chat Feed + Compose Bar (~70%) */}
+        <div
+          class="card"
+          style="flex:7 1 520px;min-width:0;margin-bottom:0;display:flex;flex-direction:column;height:min(74vh,720px);min-height:480px;padding:14px 16px"
+        >
+          {/* Feed Filter Tabs + Auto-scroll toggle */}
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;border-bottom:1px solid var(--border);padding-bottom:10px;margin-bottom:10px">
+            <div class="gd-tabbar" style="border-bottom:none;padding-bottom:0;margin-bottom:0">
+              {(
+                [
+                  { id: 'all', zh: '全部', en: 'All', count: counts.all },
+                  { id: 'game', zh: '游戏内', en: 'In-Game', count: counts.game },
+                  { id: 'web', zh: '网页', en: 'Web', count: counts.web },
+                  { id: 'screenshot', zh: '截图', en: 'Screenshots', count: counts.screenshot },
+                  { id: 'system', zh: '系统', en: 'System', count: counts.system }
+                ] as Array<{ id: SourceFilter; zh: string; en: string; count: number }>
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  class={`gd-tab ${sourceFilter === tab.id ? 'active' : ''}`}
+                  style="padding:5px 9px;font-size:12.5px"
+                  onClick={() => setSourceFilter(tab.id)}
+                >
+                  <span>{isEn ? tab.en : tab.zh}</span>
+                  <span class="badge" style="font-size:10.5px;padding:1px 6px">{tab.count}</span>
+                </button>
+              ))}
+            </div>
+
+            <button
+              class={`btn btn-xs ${autoScroll ? 'active' : ''}`}
+              onClick={() => setAutoScroll((v) => !v)}
+              title={isEn ? 'Auto-scroll feed when new messages arrive' : '收到新消息时自动滚动至底部'}
+            >
+              {autoScroll
+                ? isEn
+                  ? 'Auto-scroll: ON'
+                  : '自动滚底：开'
+                : isEn
+                  ? 'Auto-scroll: OFF'
+                  : '自动滚底：关'}
+            </button>
+          </div>
+
+          {/* Scrollable Message List */}
+          <div
+            ref={feedRef}
+            style="flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding-right:4px"
+          >
+            {filteredMessages.length === 0 ? (
+              <div class="muted" style="margin:auto;text-align:center;padding:36px 16px">
+                {messages.length === 0
+                  ? isEn
+                    ? 'No chat history yet. Send a message below or speak in Minecraft to bridge messages live.'
+                    : '暂无聊天记录。在下方发言或在游戏内聊天即可实时双向同步。'
+                  : isEn
+                    ? 'No messages match the selected source filter.'
+                    : '当前来源筛选条件下暂无消息。'}
+              </div>
+            ) : (
+              filteredMessages.map((msg) => {
+                const meta = sourceMeta(msg.source, isEn);
+                const isSelf = Boolean(currentUserName && msg.sender === currentUserName && msg.source !== 'system');
+                const isSystem = msg.source === 'system';
+
+                return (
+                  <div
+                    key={msg.id}
+                    style={`background:${isSystem ? 'rgba(245,185,66,0.06)' : isSelf ? 'rgba(24,224,232,0.06)' : '#0a1220'};border:1px solid ${isSystem ? 'rgba(245,185,66,0.28)' : isSelf ? 'rgba(24,224,232,0.28)' : 'var(--border)'};border-left:3px solid ${meta.accent};border-radius:8px;padding:8px 11px`}
+                  >
+                    <div class="row" style="gap:6px;margin-bottom:4px;justify-content:space-between">
+                      <div class="row" style="gap:6px">
+                        <span class={`badge ${meta.badgeCls}`} style="font-size:10.5px;padding:1px 6px">
+                          {meta.label}
+                        </span>
+                        <span
+                          style={`font-weight:700;font-size:13px;color:${isSystem ? 'var(--amber)' : isSelf ? 'var(--cyan)' : 'var(--text)'}`}
+                        >
+                          {msg.sender}
+                        </span>
+                        {msg.role && msg.role.toUpperCase() === 'OP' && (
+                          <span class="badge b-info" style="font-size:10px;padding:0px 5px">OP</span>
+                        )}
+                      </div>
+                      <span class="muted mono-sm" style="font-size:11px" title={formatDateTime(msg.ts)}>
+                        {formatClock(msg.ts)}
+                      </span>
+                    </div>
+
+                    {msg.text && (
+                      <div
+                        style={`font-size:13.5px;line-height:1.45;white-space:pre-wrap;word-break:break-word;color:${isSystem ? 'var(--amber)' : 'var(--text)'}`}
+                      >
+                        {msg.text}
+                      </div>
+                    )}
+
+                    {msg.attachmentId && (
+                      <div style="margin-top:6px">
+                        {msg.attachmentExpired ? (
+                          <span
+                            class="badge"
+                            style="color:var(--muted);border-style:dashed;display:inline-flex;align-items:center;gap:5px;padding:3px 9px"
+                          >
+                            <ImageIcon size={13} />
+                            <span>
+                              {isEn ? 'Screenshot expired & cleaned' : '截图已过期清理'}
+                              {msg.attachmentName ? ` (${msg.attachmentName})` : ''}
+                            </span>
+                          </span>
+                        ) : (
+                          <button
+                            class="btn btn-xs"
+                            style="display:inline-flex;align-items:center;gap:6px;border-color:rgba(96,165,250,0.55);color:var(--cyan)"
+                            onClick={() => void openScreenshot(msg)}
+                          >
+                            <ImageIcon size={13} />
+                            <span>
+                              {isEn
+                                ? `View Screenshot: ${msg.attachmentName || msg.attachmentId}`
+                                : `查看截图: ${msg.attachmentName || msg.attachmentId}`}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {/* Compose Area */}
+          <div style="border-top:1px solid var(--border);padding-top:10px;margin-top:10px">
+            {!canSend && (
+              <div
+                class="muted"
+                style="font-size:12px;margin-bottom:8px;padding:6px 10px;border-radius:7px;background:rgba(245,185,66,0.08);border:1px solid rgba(245,185,66,0.3);color:var(--amber)"
+              >
+                {disabledReason}
+              </div>
+            )}
+
+            {/* Staged Image Preview Bar */}
+            {stagedImage && (
+              <div
+                class="gd-list-row"
+                style="margin-bottom:8px;border-color:rgba(24,224,232,0.45);background:rgba(24,224,232,0.06)"
+              >
+                <div class="row" style="gap:10px;min-width:0;flex:1">
+                  <img
+                    src={stagedImage.previewUrl}
+                    alt={stagedImage.filename}
+                    style="width:44px;height:44px;object-fit:cover;border-radius:6px;border:1px solid var(--border);flex-shrink:0"
+                  />
+                  <div style="min-width:0">
+                    <div style="font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                      {stagedImage.filename}
+                    </div>
+                    <div class="muted mono-sm" style="font-size:11px">
+                      {stagedImage.mimeType} · {formatBytes(stagedImage.sizeBytes)} / 1.50 MiB
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  class="btn btn-xs danger"
+                  disabled={sending}
+                  onClick={() => setStagedImage(null)}
+                >
+                  {isEn ? 'Remove' : '取消图片'}
+                </button>
+              </div>
+            )}
+
+            <div class="row" style="gap:8px;flex-wrap:nowrap">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                style="display:none"
+                onChange={handleFileInputChange}
+              />
+
+              <button
+                type="button"
+                class="btn"
+                disabled={!canSend || sending}
+                title={
+                  !canSend
+                    ? disabledReason
+                    : isEn
+                      ? 'Upload PNG/JPEG/WEBP screenshot (<= 1.5 MiB), or paste directly in input'
+                      : '上传 PNG/JPEG/WEBP 截图（上限 1.5 MiB），也可在输入框直接 Ctrl+V 粘贴'
+                }
+                onClick={() => fileInputRef.current?.click()}
+                style="display:inline-flex;align-items:center;gap:5px;white-space:nowrap"
+              >
+                <ImageIcon size={14} />
+                <span>{isEn ? 'Screenshot' : '上传截图'}</span>
+              </button>
+
+              <div style="position:relative;flex:1;min-width:0;display:flex">
+                <input
+                  type="text"
+                  style="width:100%;padding-right:58px"
+                  maxLength={MAX_MESSAGE_LEN}
+                  disabled={!canSend || sending}
+                  title={!canSend ? disabledReason : undefined}
+                  placeholder={
+                    !canSend
+                      ? isEn
+                        ? 'Read-only mode'
+                        : '当前为只读状态'
+                      : stagedImage
+                        ? isEn
+                          ? 'Optional caption for screenshot (Enter to upload)…'
+                          : '可选：输入截图配文（按回车立即上传）…'
+                        : isEn
+                          ? 'Type message (Enter to send, Ctrl+V to paste screenshot)…'
+                          : '输入消息（回车发送，支持 Ctrl+V 直接粘贴截图）…'
+                  }
+                  value={draft}
+                  onInput={(e) => setDraft((e.target as HTMLInputElement).value.slice(0, MAX_MESSAGE_LEN))}
+                  onKeyDown={handleKeyDown}
+                  onPaste={handleInputPaste}
+                />
+                <span
+                  class="mono-sm"
+                  style={`position:absolute;right:9px;top:50%;transform:translateY(-50%);font-size:11px;pointer-events:none;color:${draft.length >= MAX_MESSAGE_LEN ? 'var(--red)' : draft.length >= 260 ? 'var(--amber)' : 'var(--muted)'}`}
+                >
+                  {draft.length}/{MAX_MESSAGE_LEN}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                class="btn primary"
+                disabled={!canSend || sending || (!draft.trim() && !stagedImage)}
+                title={!canSend ? disabledReason : undefined}
+                onClick={() => void handleSend()}
+                style="display:inline-flex;align-items:center;gap:5px;white-space:nowrap"
+              >
+                <SendIcon size={14} />
+                <span>
+                  {sending
+                    ? isEn
+                      ? 'Sending…'
+                      : '发送中…'
+                    : stagedImage
+                      ? isEn
+                        ? 'Upload'
+                        : '发送截图'
+                      : isEn
+                        ? 'Send'
+                        : '发送'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* RIGHT COLUMN: Online Players Sidebar (~30%) */}
+        <div
+          class="card"
+          style="flex:3 1 260px;min-width:250px;margin-bottom:0;display:flex;flex-direction:column;height:min(74vh,720px);min-height:360px;padding:14px 15px"
+        >
+          <div class="row" style="justify-content:space-between;margin-bottom:10px">
+            <div class="row" style="gap:6px">
+              <Icon name="users" size={16} />
+              <h3 style="margin:0;font-size:15px">{isEn ? 'Online Players' : '在线玩家'}</h3>
+            </div>
+            <span class="gd-pill pill-ok">
+              {onlineCount}
+              {maxPlayers > 0 ? ` / ${maxPlayers}` : ''}
+            </span>
+          </div>
+
+          {players.length > 5 && (
+            <input
+              type="text"
+              style="width:100%;margin-bottom:10px;padding:6px 9px;font-size:12.5px"
+              placeholder={isEn ? 'Filter player or DIM…' : '筛选玩家名或维度…'}
+              value={playerQuery}
+              onInput={(e) => setPlayerQuery((e.target as HTMLInputElement).value)}
+            />
+          )}
+
+          <div style="flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding-right:2px">
+            {filteredPlayers.length === 0 ? (
+              <div class="muted" style="margin:auto;text-align:center;padding:28px 10px">
+                {players.length === 0
+                  ? isEn
+                    ? 'No players currently online in-game.'
+                    : '当前游戏服务端暂无在线玩家。'
+                  : isEn
+                    ? 'No players match filter.'
+                    : '没有匹配的在线玩家。'}
+              </div>
+            ) : (
+              filteredPlayers.map((player) => {
+                const canFocus =
+                  player.hasCoords &&
+                  player.x !== undefined &&
+                  player.y !== undefined &&
+                  player.z !== undefined;
+
+                return (
+                  <div
+                    key={player.uuid || player.name}
+                    class="gd-list-row"
+                    style="flex-direction:column;align-items:stretch;gap:6px;padding:9px 10px"
+                  >
+                    <div class="row" style="justify-content:space-between;gap:6px">
+                      <div class="row" style="gap:5px;min-width:0">
+                        <span
+                          class="gd-live-dot"
+                          style="width:6px;height:6px;flex-shrink:0"
+                        />
+                        <span style="font-weight:700;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                          {player.name}
+                        </span>
+                        {player.op && (
+                          <span class="badge b-info" style="font-size:10px;padding:1px 5px">
+                            OP
+                          </span>
+                        )}
+                      </div>
+                      <span class={pingPillClass(player.ping)} style="font-size:11px;padding:1px 6px">
+                        {player.ping} ms
+                      </span>
+                    </div>
+
+                    <div class="row" style="justify-content:space-between;gap:6px">
+                      <span class="badge" style="font-size:11px">
+                        {formatDimShort(player.dim, player.dimName, isEn)}
+                      </span>
+                      {player.gameMode && (
+                        <span class="muted mono-sm" style="font-size:11px">
+                          {player.gameMode}
+                        </span>
+                      )}
+                    </div>
+
+                    {canFocus && (
+                      <div
+                        class="row"
+                        style="justify-content:space-between;gap:6px;padding-top:5px;border-top:1px dashed var(--border)"
+                      >
+                        <span class="muted mono-sm" style="font-size:11.5px">
+                          {Math.round(player.x!)}, {Math.round(player.y!)}, {Math.round(player.z!)}
+                        </span>
+                        {onFocusInRts && (
+                          <button
+                            type="button"
+                            class="btn btn-xs"
+                            style="border-color:rgba(24,224,232,0.45);color:var(--cyan)"
+                            onClick={() =>
+                              onFocusInRts({
+                                dim: player.dim,
+                                x: Math.round(player.x!),
+                                y: Math.round(player.y!),
+                                z: Math.round(player.z!),
+                                label: player.name
+                              })
+                            }
+                          >
+                            {isEn ? '🎯 3D Focus' : '🎯 3D 定位'}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <div class="muted" style="font-size:11.5px;margin-top:10px;padding-top:8px;border-top:1px solid var(--border)">
+            {isEn
+              ? 'Coordinates are shown for OP / self only. Screenshots are authenticated & kept up to 30 FIFO slots.'
+              : '仅 OP 或本人可见玩家坐标；截图需认证访问，服务端按 FIFO 最多保留 30 张。'}
+          </div>
+        </div>
+      </div>
+
+      {/* Authenticated Screenshot Lightbox Modal */}
+      {lightbox && (
+        <div
+          class="ae-modal-backdrop"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setLightbox(null);
+          }}
+        >
+          <div class="ae-modal" style="max-width:920px">
+            <div class="row" style="justify-content:space-between;margin-bottom:12px">
+              <div style="min-width:0">
+                <div style="font-weight:700;font-size:15px;color:var(--cyan);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                  {lightbox.filename}
+                </div>
+                <div class="muted" style="font-size:12px">
+                  {isEn ? 'Shared by' : '分享者'}: <strong>{lightbox.sender || '—'}</strong> ·{' '}
+                  {formatDateTime(lightbox.uploadedAt)}
+                </div>
+              </div>
+              <div class="row" style="gap:6px">
+                {lightbox.found && lightbox.dataBase64 && (
+                  <a
+                    class="btn btn-xs"
+                    href={`data:${lightbox.mimeType};base64,${lightbox.dataBase64}`}
+                    download={lightbox.filename}
+                    style="text-decoration:none"
+                  >
+                    {isEn ? 'Download' : '下载原图'}
+                  </a>
+                )}
+                <button class="btn btn-xs" onClick={() => setLightbox(null)}>
+                  {isEn ? 'Close' : '关闭'} ✕
+                </button>
+              </div>
+            </div>
+
+            {lightbox.loading ? (
+              <div class="muted" style="text-align:center;padding:48px 16px">
+                {isEn ? 'Loading authenticated screenshot…' : '正在加载认证截图…'}
+              </div>
+            ) : lightbox.error ? (
+              <div class="card" style="border-color:var(--red);color:var(--red);margin-bottom:0;text-align:center;padding:30px">
+                {lightbox.error}
+              </div>
+            ) : lightbox.expired || !lightbox.found || !lightbox.dataBase64 ? (
+              <div class="card" style="border-color:var(--amber);margin-bottom:0;text-align:center;padding:34px 18px">
+                <div style="font-weight:700;color:var(--amber);margin-bottom:6px">
+                  {lightbox.expired
+                    ? isEn
+                      ? 'Screenshot Expired'
+                      : '截图已过期清理'
+                    : isEn
+                      ? 'Screenshot Not Found'
+                      : '未找到该截图'}
+                </div>
+                <div class="muted" style="font-size:12.5px">
+                  {isEn
+                    ? 'Older screenshots are automatically rotated once the 30-file server ring buffer is full.'
+                    : '服务端按 FIFO 策略最多保留最近 30 张截图，超出上限的旧截图已被自动清理。'}
+                </div>
+              </div>
+            ) : (
+              <div style="display:flex;justify-content:center;background:#070d16;border:1px solid var(--border);border-radius:10px;padding:10px">
+                <img
+                  src={`data:${lightbox.mimeType};base64,${lightbox.dataBase64}`}
+                  alt={lightbox.filename}
+                  style="max-width:100%;max-height:68vh;object-fit:contain;border-radius:6px"
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
