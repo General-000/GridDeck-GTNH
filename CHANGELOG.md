@@ -2,6 +2,21 @@
 
 All notable changes to **GridDeck（网格中枢）** are documented in this file.
 
+## [2.0.0] - 2026-12-22 (Wave 5 · GridDeck 2.0 正式稳定版：纯 GTNH 2.9.0 原版全栈完工 · `ext.ai` 多模型 AI 工业指挥官 + 确认制全栈工具流 + 离线 PWA)
+
+### Added & Changed
+- **全新独立扩展 `ext.ai`（多模型 AI 工业指挥官 · 零跨扩展 Java 导入 · 零外链依赖）**：
+  - **三协议纯 Java LLM 客户端 (`LlmProviderClient`)**：原生支持 `openai`（OpenAI/DeepSeek/硅基流动/OpenRouter/Ollama）、`gemini`（Google Gemini `:generateContent`）与 `anthropic`（Claude `/v1/messages`），严格强制 `https://` 或本机回环（回环自动绕过系统代理）。
+  - **三模式灵活运行**：
+    1. **OP 服务端共享多配置故障切换**：最多 8 套按优先级排序的模型配置，API Key 严格经由 Core AES-256-GCM `SecretVault` 加密持久化，前端永不回传明文，支持一键测试连通性；
+    2. **浏览器个人直连模式**：个人 Key 仅存本地 `localStorage`，直连前自动拉取只读基地简报上下文；
+    3. **零密钥离线工业词典回退**：无 API Key 或上游故障时无缝回退至中英工业词典与本地工具引擎，开箱即用。
+  - **只读基地运维简报 (`ext.ai.briefing`)**：经 `ContractBus` 安全聚合 TPS/MSPT/堆内存、GT5U 无线 EU/LSC/异常机器坐标、AE2 电力与库存、工业计划与载具编队，生成结构化指标与一键 `🎯 3D 定位` 跳转目标。
+  - **强制服务端二次确认制写操作 (`PendingConfirmation`)**：所有写操作（`ae_craft` 批量下单、`ae_withdraw` 在线玩家取货含背包满原子回滚入 AE、`plan_create`/`plan_complete`、`vehicle_dispatch` 载具巡检/悬停）必须经由 5 分钟一次性用户绑定 `confirmToken` 显式确认后执行，访客与浏览模式全面禁写。
+- **管理控制台联动与离线 PWA**：
+  - 管理控制台「性能分析」页新增 **「🤖 AI 瓶颈解读」** 快捷入口，一键携带当前热点采样报告跳转 AI 指挥官分析卡顿根因。
+  - 新增零外链离线 PWA 清单 `manifest.webmanifest`（内嵌 SVG 图标零 404）与移动端小屏响应式适配，20+2 侧边栏入口 100% 正式启用。
+
 ## [2.0.0-alpha.4] - 2026-12-22 (Wave 4: 纯 GTNH 2.9.0 原版 · `ext.social` 双向聊天/截图共享 + `ext.alerts` 实时规则引擎与多通道告警)
 
 ### Added & Changed

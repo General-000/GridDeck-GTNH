@@ -1162,3 +1162,38 @@ th { background: #0c1424; color: var(--cyan); }
   border-radius: 50%;
   margin-right: 6px;
 }
+
+/* Wave 5: Mobile & PWA Standalone Responsive Polish */
+@media (max-width: 768px) {
+  .gd-sidebar:not(.collapsed) {
+    width: 176px;
+  }
+  .gd-topbar {
+    height: auto;
+    min-height: 48px;
+    padding: 6px 10px;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .gd-content {
+    padding: 10px;
+  }
+  .gd-page-banner {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 12px;
+  }
+  .gd-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+  .gd-tabbar {
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    -webkit-overflow-scrolling: touch;
+  }
+  .gd-tab {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+}

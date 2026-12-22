@@ -136,7 +136,7 @@ function fmtTime(ts: number): string {
   return d.toTimeString().slice(0, 8);
 }
 
-export default function AdminConsolePanel({ lang, routeHint }: PanelProps) {
+export default function AdminConsolePanel({ lang, routeHint, onNavigate }: PanelProps) {
   const isEn = lang === 'en';
   const [tab, setTab] = useState<AdminTab>(() => (routeHint?.adminTab as AdminTab) || 'diagnostics');
   const [busy, setBusy] = useState(false);
@@ -848,7 +848,32 @@ export default function AdminConsolePanel({ lang, routeHint }: PanelProps) {
                 <h3 style="margin:0">
                   采样报告 <code>{selectedReport.id}</code> · {selectedReport.totalSamples} 帧 · 平均 TPS {selectedReport.avgTps} / MSPT {selectedReport.avgMspt}ms
                 </h3>
-                <span class="muted">线程: {selectedReport.targetThread}</span>
+                <div class="row" style="gap:8px">
+                  <span class="muted">线程: {selectedReport.targetThread}</span>
+                  <button
+                    class="btn btn-xs primary"
+                    onClick={() => {
+                      const topHotspots = (selectedReport.hotspots || [])
+                        .slice(0, 5)
+                        .map((h) => `${h.method} (${h.totalPct}%)`)
+                        .join('; ');
+                      const catSummary = Object.entries(selectedReport.categories || {})
+                        .map(([k, v]) => `${k}:${v}%`)
+                        .join(', ');
+                      const prompt = isEn
+                        ? `Analyze this GTNH 2.9.0 JVM hotspot report (TPS ${selectedReport.avgTps}, MSPT ${selectedReport.avgMspt}ms, categories: ${catSummary}, top hotspots: ${topHotspots || 'none'}) and suggest concrete lag-reduction steps.`
+                        : `请结合本次 GTNH 2.9.0 主线程热点采样报告进行瓶颈解读并给出优化建议：平均 TPS ${selectedReport.avgTps}，MSPT ${selectedReport.avgMspt}ms；分类占比：${catSummary || '无'}；Top 热点：${topHotspots || '无'}。`;
+                      try {
+                        sessionStorage.setItem('griddeck_ai_prompt', prompt);
+                      } catch {
+                        // ignore
+                      }
+                      onNavigate?.('ai');
+                    }}
+                  >
+                    🤖 {isEn ? 'AI Bottleneck Analysis' : 'AI 瓶颈解读'}
+                  </button>
+                </div>
               </div>
 
               {selectedReport.suggestions && selectedReport.suggestions.length > 0 && (

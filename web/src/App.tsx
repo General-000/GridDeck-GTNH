@@ -50,6 +50,7 @@ const loadPlannerPanel = () => import('./panels/planner/PlannerPanel');
 const loadMonitorPanel = () => import('./panels/monitor/MonitorBindingPanel');
 const loadChatPanel = () => import('./panels/social/ChatPanel');
 const loadAlertsPanel = () => import('./panels/alerts/AlertsPanel');
+const loadAiPanel = () => import('./panels/ai/AiAssistantPanel');
 const loadRtsPanel = () => import('./panels/rts/RtsSandboxPanel');
 const loadVehiclePanel = () => import('./panels/vehicle/VehicleHangarPanel');
 
@@ -110,9 +111,9 @@ const NAV_ITEMS: NavItemDef[] = [
   { id: 'monitors', icon: 'monitors', section: 'gt' },
   { id: 'planner', icon: 'planner', section: 'gt' },
   { id: 'quests', icon: 'quests', section: 'gt' },
-  // Collab & AI
+  // Collab & AI (ALL LIVE in v2.0.0)
   { id: 'chat', icon: 'chat', section: 'collab' },
-  { id: 'ai', icon: 'ai', section: 'collab', waveBadge: 'W5' },
+  { id: 'ai', icon: 'ai', section: 'collab' },
   { id: 'alerts', icon: 'alerts', section: 'collab' },
   // System
   { id: 'admin', icon: 'admin', section: 'system', opOnly: true },
@@ -126,7 +127,7 @@ export function App() {
   const [authed, setAuthed] = useState(false);
   const [allowLocal, setAllowLocal] = useState(false);
   const [wsEndpoint, setWsEndpoint] = useState('');
-  const [modVersion, setModVersion] = useState('2.0.0-alpha.4');
+  const [modVersion, setModVersion] = useState('2.0.0');
 
   const [prefs, setPrefs] = useState<UiPrefs>(() => loadUiPrefs());
   const [wsStatus, setWsStatus] = useState<'connecting' | 'open' | 'closed'>('closed');
@@ -383,7 +384,8 @@ export function App() {
       planner: { extId: 'planner', loader: loadPlannerPanel },
       monitors: { extId: 'monitor', loader: loadMonitorPanel },
       chat: { extId: 'social', loader: loadChatPanel },
-      alerts: { extId: 'alerts', loader: loadAlertsPanel }
+      alerts: { extId: 'alerts', loader: loadAlertsPanel },
+      ai: { extId: 'ai', loader: loadAiPanel }
     };
     if (extDedicatedMap[activeNav]) {
       const entry = extDedicatedMap[activeNav];

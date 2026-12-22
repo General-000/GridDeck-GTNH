@@ -1,4 +1,5 @@
 com.general000.griddeck.ext.ae.AeExtension
+com.general000.griddeck.ext.ai.AiExtension
 com.general000.griddeck.ext.alerts.AlertsExtension
 com.general000.griddeck.ext.example.ExampleExtension
 com.general000.griddeck.ext.gt.GtExtension
