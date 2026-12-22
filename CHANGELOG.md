@@ -2,6 +2,26 @@
 
 All notable changes to **GridDeck（网格中枢）** are documented in this file.
 
+## [2.0.0-alpha.1] - 2026-12-22 (Wave 1: Core API v3 平台底座 2.0 + 赛博工业 UI 2.0 + 自由仪表盘 + 9 项管理控制台与 JVM 热点分析)
+
+### Added
+- **GridDeck Core 2.0 微内核能力升级（Core API `v3` · 协议 `1.3` · 零模组依赖，`verifyCoreBoundary` 100% 通过）**：
+  - **`PerfDiagnosticsProbe` (`core/perf/`)**：挂接 `ServerTickEvent` START/END 真实统计 TPS、MSPT、任务队列深度、本 Tick 任务数，分阶段记录 `serverTasks` / `snapshotScheduler` / `metrics` / `iconDispatch` 与各扩展快照采集耗时及 MSPT 占比，支持可选持久化写入 `logs/griddeck/perf-diagnostics.log`。
+  - **`JvmHotspotProfiler` (`core/perf/`)**：内置零外部依赖的 JVM `ThreadMXBean` 主线程热点采样器（开箱即用，不强制安装 Spark），自动按 GT5U / AE2 / GridDeck / 世界与实体 / 网络 / JVM 分类，输出 Top 热点方法、智能诊断建议、历史列表与双次采样 Diff 对比，并自动反射检测 `Spark` / `LagGoggles` / `Opis`。
+  - **`NetworkRegistry` (`core/network/`)**：Core 级多网络与玩家 ACL 注册表（持久化别名与访客白名单 `config/griddeck/networks.json`），采用保守四态健康诊断（`healthy` / `degraded` / `failed` / `unknown`）。
+  - **`AuthLayer` RBAC 与访问令牌 (`core/auth/`)**：新增持久化主人令牌 (`gdo_`) 与只读访客令牌 (`gdg_`)（`config/griddeck/web-tokens.json`，仅存 SHA-256 哈希，明文签发仅展示一次），访客在路由器层强制禁止写操作与 OP 管理接口；新增游戏内 `/gd token`、`/gd token guest <名>`、`/gd token list`、`/gd token revoke <id>` 命令。
+  - **`SecretVault` (`core/security/`)**：服务端 AES-256-GCM 加密密钥保险库（自动生成主密钥，对外仅返回脱敏掩码）。
+  - **`ServerConsoleService` (`core/ops/`)**：OP 专用网页服务端后台命令执行器，主线程安全派发并捕获返回输出，高危命令（`stop`/`op`/`ban`/`kill` 等）强制二次确认，支持持久化常用命令模板、在线/离线/全部玩家名与 UUID 快捷插入及 200 条有界审计日志。
+  - **`QqBotSpiRegistry` (`core/ops/`)**：预留 QQ 群机器人可插拔扩展位 SPI（兼容后续官方 WS 网关与 OneBot v11）。
+  - **既有扩展遥测与强制刷新联动**：`ext.ae`、`ext.rts`、`ext.vehicle` 均接入 Core API v3 性能/网络健康上报并公开 `*.ops.refresh.v1` 契约。
+- **Web 2.0 赛博工业控制台（单 JAR 内嵌预压缩，按需懒加载，入口 `index-*.js.gz = 21.71 KiB`）**：
+  - 全新 20+2 项可折叠暗黑赛博侧边栏（保留并突出 GridDeck 独家的 3D 指挥沙盘与载具机库；6 项 AE 子入口直连可用视图；Wave 2~5 页面清晰展示已验证 API 与路线图）。
+  - 顶栏升级：多网络选择器 + 刷新、L1/L2/L3/Custom 紧凑档位、4 套主题预设（赛博青蓝 / 黑曜翠绿 / 格雷琥珀 / 高对比战情室）、浏览模式开关、**中 / EN 双语即时切换**、实时带宽/RTT、连接状态与全屏。
+  - **可拖拽自由仪表盘 (`DashboardPanel`, `3.71 KiB gz`)**：编辑态支持拖拽排序、1/2/3 跨列调整、锁定、增删组件、撤销/重做、重置；浏览模式自动隐藏编辑控件。
+  - **9 标签页管理控制台 (`AdminConsolePanel`, `8.58 KiB gz`)**：状态、运维刷新、服务、性能诊断、Spark/JVM 性能分析、QQ 群机器人（预留位）、服务端后台、玩家网络、资源。
+  - **统一设置中心 (`SettingsPanel`, `3.20 KiB gz`)**：外观主题、语言、浏览模式、紧凑密度、带宽治理抽屉、访问令牌管理及 UI 布局偏好 JSON 导出/导入。
+  - **3 模态登录页**：支持 `/gd code` 一次性登录码、`/gd passwd` 密码、`/gd token` 主人/访客令牌及单人本地直连。
+
 ## [1.0.0-alpha.9] - 2026-12-17 (`ext.vehicle` VEH-2 陆地履带载具、开阔地形路径点导航与网页方向直控)
 
 ### Added

@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.logging.log4j.Logger;
 
 import com.general000.griddeck.core.config.CoreConfig;
+import com.general000.griddeck.core.perf.PerfDiagnosticsProbe;
 import com.general000.griddeck.core.spi.TickSliceJob;
 
 /**
@@ -75,11 +76,17 @@ public final class CoreScheduler {
     private volatile Thread serverMainThread;
     private volatile ScheduledExecutorService asyncPool;
     private volatile ExtensionFaultSink faultSink;
+    private volatile PerfDiagnosticsProbe perfProbe;
     private volatile double lastTickUsedMs;
+    private volatile int tasksExecutedLastTick;
 
     public CoreScheduler(Logger log, CoreConfig config) {
         this.log = log;
         this.config = config;
+    }
+
+    public void setPerfProbe(PerfDiagnosticsProbe probe) {
+        this.perfProbe = probe;
     }
 
     public void setFaultSink(ExtensionFaultSink sink) {
@@ -145,6 +152,26 @@ public final class CoreScheduler {
 
     public double getLastTickUsedMs() {
         return lastTickUsedMs;
+    }
+
+    public int getMainQueueDepth() {
+        return Math.max(0, mainQueueSize.get());
+    }
+
+    public int getTasksExecutedLastTick() {
+        return tasksExecutedLastTick;
+    }
+
+    public int getSliceJobCount() {
+        return sliceJobs.size();
+    }
+
+    public int getAsyncTaskCount() {
+        return asyncTasks.size();
+    }
+
+    public Thread getServerMainThread() {
+        return serverMainThread;
     }
 
     public int getExtensionTaskCount(String extId) {
@@ -250,6 +277,7 @@ public final class CoreScheduler {
         long extBudgetNs = (long) (config.defaultExtTickQuotaMs * 1_000_000.0D);
 
         // 1. Drain bounded main-thread tasks within budget (always run at least 1 if present)
+        long tasksStartNs = System.nanoTime();
         int drained = 0;
         while (drained < 64) {
             MainTask<?> task = mainQueue.poll();
@@ -263,8 +291,16 @@ public final class CoreScheduler {
                 break;
             }
         }
+        long tasksElapsedNs = System.nanoTime() - tasksStartNs;
+        tasksExecutedLastTick = drained;
+        PerfDiagnosticsProbe probe = perfProbe;
+        if (probe != null) {
+            probe.recordTickStage("serverTasks", tasksElapsedNs);
+        }
 
         // 2. Run cooperative tick-sliced jobs within remaining global and per-extension budget
+        long slicePhaseStartNs = System.nanoTime();
+        int slicesRan = 0;
         if (!sliceJobs.isEmpty()) {
             Map<String, Long> usedPerExt = new ConcurrentHashMap<String, Long>();
             List<Map.Entry<String, SliceEntry>> snapshot = new ArrayList<Map.Entry<String, SliceEntry>>(sliceJobs.entrySet());
@@ -293,6 +329,7 @@ public final class CoreScheduler {
                     }
                     keep = false;
                 }
+                slicesRan++;
                 long sliceElapsed = System.nanoTime() - sliceStart;
                 long totalExtNs = extUsed + sliceElapsed;
                 usedPerExt.put(se.extId, Long.valueOf(totalExtNs));
@@ -314,6 +351,11 @@ public final class CoreScheduler {
                     }
                 }
             }
+        }
+        long slicePhaseElapsedNs = System.nanoTime() - slicePhaseStartNs;
+        tasksExecutedLastTick = drained + slicesRan;
+        if (probe != null) {
+            probe.recordTickStage("snapshotScheduler", slicePhaseElapsedNs);
         }
 
         lastTickUsedMs = (System.nanoTime() - tickStart) / 1_000_000.0D;

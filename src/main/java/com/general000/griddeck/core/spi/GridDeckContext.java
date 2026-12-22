@@ -70,4 +70,28 @@ public interface GridDeckContext {
     default byte[] deflate(byte[] raw) {
         throw new UnsupportedOperationException("deflate not implemented by this context");
     }
+
+    /**
+     * Reports a timed stage duration into Core's performance diagnostics probe (Core API v3+).
+     * {@code category} is typically {@code "tick"} or {@code "snapshot"}.
+     */
+    default void recordStageTiming(String category, String stage, long elapsedNs) {
+        // optional default for API v2 compatibility
+    }
+
+    /**
+     * Reports a discovered logical network and its conservative health status
+     * ({@code healthy}, {@code degraded}, {@code failed}, {@code unknown}) to Core's multi-network registry (Core API v3+).
+     */
+    default void reportNetworkHealth(String networkId, String label, String owner, String status,
+        Map<String, Object> evidence) {
+        // optional default for API v2 compatibility
+    }
+
+    /**
+     * Reports current snapshot cache entry count for diagnostics display (Core API v3+).
+     */
+    default void recordCacheCount(String cacheKey, int entries) {
+        // optional default for API v2 compatibility
+    }
 }

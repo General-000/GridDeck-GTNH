@@ -304,6 +304,60 @@ public final class AssetCacheService implements AssetRegistry {
         return new File(cacheDir, sha256Short(key.getBytes(StandardCharsets.UTF_8)) + ".png");
     }
 
+    public Map<String, Object> getStats() {
+        int diskFiles = 0;
+        long diskBytes = 0L;
+        if (cacheDir != null && cacheDir.isDirectory()) {
+            File[] files = cacheDir.listFiles();
+            if (files != null) {
+                for (File f : files) {
+                    if (f.isFile() && f.getName().endsWith(".png")) {
+                        diskFiles++;
+                        diskBytes += f.length();
+                    }
+                }
+            }
+        }
+        Map<String, Object> m = new java.util.LinkedHashMap<String, Object>();
+        m.put("memoryIcons", Integer.valueOf(memoryCache.size()));
+        m.put("diskIcons", Integer.valueOf(diskFiles));
+        m.put("diskBytes", Long.valueOf(diskBytes));
+        m.put("registeredDescriptors", Integer.valueOf(descriptors.size()));
+        m.put("localizedNames", Integer.valueOf(localizedNames.size()));
+        m.put("pendingIconQueue", Integer.valueOf(pendingQueue.size()));
+        m.put("pendingNameQueue", Integer.valueOf(pendingNameQueue.size()));
+        m.put("cacheDir", cacheDir != null ? cacheDir.getAbsolutePath() : "");
+        return m;
+    }
+
+    public synchronized int clearIconCache() {
+        int removed = memoryCache.size();
+        memoryCache.clear();
+        requestedAt.clear();
+        pendingQueue.clear();
+        int diskRemoved = 0;
+        if (cacheDir != null && cacheDir.isDirectory()) {
+            File[] files = cacheDir.listFiles();
+            if (files != null) {
+                for (File f : files) {
+                    if (f.isFile() && f.getName().endsWith(".png") && f.delete()) {
+                        diskRemoved++;
+                    }
+                }
+            }
+        }
+        return Math.max(removed, diskRemoved);
+    }
+
+    public synchronized int clearNameCache() {
+        int removed = localizedNames.size();
+        localizedNames.clear();
+        nameRequestedAt.clear();
+        pendingNameQueue.clear();
+        saveNames();
+        return removed;
+    }
+
     private static boolean isValidPng(byte[] b) {
         return b != null && b.length > 16
             && (b[0] & 0xff) == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47;

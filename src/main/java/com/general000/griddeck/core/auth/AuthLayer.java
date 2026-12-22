@@ -8,9 +8,12 @@ import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -62,14 +65,34 @@ public final class AuthLayer {
         }
     }
 
+    public static final class TokenRecord {
+        public String id;
+        public String tokenHashHex;
+        public String preview;
+        public String role;       // OWNER or GUEST
+        public String username;   // Display name / guest name
+        public String ownerName;  // Owner player name (for GUEST tokens, owner of allowed networks)
+        public String label;
+        public long createdAt;
+        public long expiresAt;    // 0 = never expires
+    }
+
     public static final class AuthSession {
         public final String token;
         public final String username;
+        public final String role;       // OP, OWNER, or GUEST
+        public final String guestOwner; // Non-empty for GUEST
         public final long expiresAt;
 
         public AuthSession(String token, String username, long expiresAt) {
+            this(token, username, "OWNER", "", expiresAt);
+        }
+
+        public AuthSession(String token, String username, String role, String guestOwner, long expiresAt) {
             this.token = token;
             this.username = username;
+            this.role = role == null ? "OWNER" : role;
+            this.guestOwner = guestOwner == null ? "" : guestOwner;
             this.expiresAt = expiresAt;
         }
     }
@@ -82,11 +105,13 @@ public final class AuthLayer {
     private final Logger log;
     private final CoreConfig config;
     private final Map<String, UserRecord> users = new ConcurrentHashMap<String, UserRecord>();
+    private final Map<String, TokenRecord> apiTokens = new ConcurrentHashMap<String, TokenRecord>();
     private final Map<String, OneTimeCode> codes = new ConcurrentHashMap<String, OneTimeCode>();
     private final Map<String, AuthSession> sessions = new ConcurrentHashMap<String, AuthSession>();
     private final Map<String, RateState> failRates = new ConcurrentHashMap<String, RateState>();
 
     private File usersFile;
+    private File tokensFile;
     private volatile boolean dedicatedServer = true;
     private volatile String singleplayerOwner = "LocalPlayer";
     private volatile OpResolver opResolver = new OpResolver(new File("."), true, null);
@@ -98,7 +123,13 @@ public final class AuthLayer {
 
     public synchronized void init(File configDir) {
         this.usersFile = new File(configDir, "griddeck-users.json");
+        File gdDir = new File(configDir, "griddeck");
+        if (!gdDir.exists()) {
+            gdDir.mkdirs();
+        }
+        this.tokensFile = new File(gdDir, "web-tokens.json");
         loadUsers();
+        loadTokens();
     }
 
     public void attachServerRuntime(boolean dedicated, String singleplayerOwner, OpResolver resolver) {
@@ -210,6 +241,120 @@ public final class AuthLayer {
         return createSession(singleplayerOwner != null ? singleplayerOwner : "LocalPlayer");
     }
 
+    /**
+     * Issues a persistent Owner or Guest Read-Only access token.
+     * Plaintext token is returned ONCE; only SHA-256 hash is persisted on disk.
+     */
+    public synchronized Map<String, Object> issueAccessToken(String ownerName, String role, String guestName,
+        String label, int ttlHours) {
+        if (ownerName == null || ownerName.trim().isEmpty()) {
+            throw new IllegalArgumentException("ownerName 不能为空");
+        }
+        String normRole = "GUEST".equalsIgnoreCase(role) ? "GUEST" : "OWNER";
+        String displayUser = "GUEST".equals(normRole)
+            ? ((guestName != null && !guestName.trim().isEmpty()) ? guestName.trim() : ("Guest@" + ownerName.trim()))
+            : ownerName.trim();
+
+        byte[] raw = new byte[24];
+        RNG.nextBytes(raw);
+        StringBuilder sb = new StringBuilder(56);
+        sb.append("GUEST".equals(normRole) ? "gdg_" : "gdo_");
+        for (byte b : raw) {
+            sb.append(String.format("%02x", b & 0xff));
+        }
+        String plaintext = sb.toString();
+        String hashHex = sha256Hex(plaintext);
+
+        TokenRecord rec = new TokenRecord();
+        rec.id = "tk-" + hashHex.substring(0, 10);
+        rec.tokenHashHex = hashHex;
+        rec.preview = plaintext.substring(0, 8) + "…" + plaintext.substring(plaintext.length() - 4);
+        rec.role = normRole;
+        rec.username = displayUser;
+        rec.ownerName = ownerName.trim();
+        rec.label = label == null ? "" : label.trim();
+        rec.createdAt = System.currentTimeMillis();
+        rec.expiresAt = ttlHours > 0 ? (rec.createdAt + ttlHours * 3600_000L) : 0L;
+
+        apiTokens.put(rec.id, rec);
+        saveTokens();
+
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        out.put("id", rec.id);
+        out.put("token", plaintext);
+        out.put("preview", rec.preview);
+        out.put("role", rec.role);
+        out.put("username", rec.username);
+        out.put("ownerName", rec.ownerName);
+        out.put("label", rec.label);
+        out.put("expiresAt", Long.valueOf(rec.expiresAt));
+        return out;
+    }
+
+    public AuthSession loginWithToken(String rawToken, String ip) {
+        if (isRateLimited(ip)) {
+            throw new IllegalStateException("登录失败次数过多，请 5 分钟后再试");
+        }
+        if (rawToken == null || rawToken.trim().length() < 12) {
+            recordFailure(ip);
+            throw new IllegalArgumentException("访问令牌格式无效");
+        }
+        String hashHex = sha256Hex(rawToken.trim());
+        long now = System.currentTimeMillis();
+        TokenRecord matched = null;
+        for (TokenRecord rec : apiTokens.values()) {
+            if (constantTimeEquals(rec.tokenHashHex, hashHex)) {
+                matched = rec;
+                break;
+            }
+        }
+        if (matched == null || (matched.expiresAt > 0L && now > matched.expiresAt)) {
+            recordFailure(ip);
+            throw new IllegalArgumentException("访问令牌无效或已过期");
+        }
+        clearFailure(ip);
+        String guestOwner = "GUEST".equals(matched.role) ? matched.ownerName : "";
+        return createSessionWithRole(matched.username, matched.role, guestOwner);
+    }
+
+    public List<Map<String, Object>> listTokens(String caller, boolean isOp) {
+        long now = System.currentTimeMillis();
+        List<Map<String, Object>> out = new ArrayList<Map<String, Object>>();
+        for (TokenRecord rec : apiTokens.values()) {
+            if (!isOp && (caller == null || !caller.equalsIgnoreCase(rec.ownerName))) {
+                continue;
+            }
+            Map<String, Object> m = new LinkedHashMap<String, Object>();
+            m.put("id", rec.id);
+            m.put("preview", rec.preview);
+            m.put("role", rec.role);
+            m.put("username", rec.username);
+            m.put("ownerName", rec.ownerName);
+            m.put("label", rec.label == null ? "" : rec.label);
+            m.put("createdAt", Long.valueOf(rec.createdAt));
+            m.put("expiresAt", Long.valueOf(rec.expiresAt));
+            m.put("expired", Boolean.valueOf(rec.expiresAt > 0L && now > rec.expiresAt));
+            out.add(m);
+        }
+        return out;
+    }
+
+    public synchronized boolean revokeToken(String tokenId, String caller, boolean isOp) {
+        if (tokenId == null || tokenId.trim().isEmpty()) {
+            return false;
+        }
+        TokenRecord rec = apiTokens.get(tokenId.trim());
+        if (rec == null) {
+            return false;
+        }
+        if (!isOp && (caller == null || !caller.equalsIgnoreCase(rec.ownerName))) {
+            throw new SecurityException("只能撤销自己签发的令牌");
+        }
+        apiTokens.remove(tokenId.trim());
+        saveTokens();
+        return true;
+    }
+
     public AuthSession validateSession(String token) {
         if (token == null || token.trim().isEmpty()) {
             return null;
@@ -262,6 +407,11 @@ public final class AuthLayer {
     }
 
     private AuthSession createSession(String displayName) {
+        OpResolver.OpResult opRes = resolveOp(displayName);
+        return createSessionWithRole(displayName, opRes.op ? "OP" : "OWNER", "");
+    }
+
+    private AuthSession createSessionWithRole(String displayName, String role, String guestOwner) {
         pruneSessions();
         byte[] bytes = new byte[24];
         RNG.nextBytes(bytes);
@@ -270,7 +420,9 @@ public final class AuthLayer {
             sb.append(String.format("%02x", b & 0xff));
         }
         String token = sb.toString();
-        AuthSession session = new AuthSession(token, displayName, System.currentTimeMillis() + SESSION_TTL_MS);
+        String effRole = "GUEST".equalsIgnoreCase(role) ? "GUEST" : (resolveOp(displayName).op ? "OP" : "OWNER");
+        AuthSession session = new AuthSession(token, displayName, effRole, guestOwner,
+            System.currentTimeMillis() + SESSION_TTL_MS);
         sessions.put(token, session);
         return session;
     }
@@ -319,6 +471,56 @@ public final class AuthLayer {
             }
         } catch (Exception e) {
             log.warn("Failed to save GridDeck users file", e);
+        }
+    }
+
+    private void loadTokens() {
+        apiTokens.clear();
+        if (tokensFile == null || !tokensFile.isFile()) {
+            return;
+        }
+        try (InputStreamReader reader = new InputStreamReader(new FileInputStream(tokensFile), StandardCharsets.UTF_8)) {
+            Map<String, TokenRecord> loaded = GSON.fromJson(
+                reader,
+                new TypeToken<Map<String, TokenRecord>>() {}.getType());
+            if (loaded != null) {
+                apiTokens.putAll(loaded);
+            }
+        } catch (Exception e) {
+            log.warn("Failed to load GridDeck web-tokens.json", e);
+        }
+    }
+
+    private synchronized void saveTokens() {
+        if (tokensFile == null) {
+            return;
+        }
+        try {
+            File parent = tokensFile.getParentFile();
+            if (parent != null && !parent.exists()) {
+                parent.mkdirs();
+            }
+            Map<String, TokenRecord> snapshot = new HashMap<String, TokenRecord>(apiTokens);
+            try (OutputStreamWriter writer = new OutputStreamWriter(
+                new FileOutputStream(tokensFile),
+                StandardCharsets.UTF_8)) {
+                GSON.toJson(snapshot, writer);
+            }
+        } catch (Exception e) {
+            log.warn("Failed to save GridDeck web-tokens.json", e);
+        }
+    }
+
+    private static String sha256Hex(String input) {
+        try {
+            byte[] d = MessageDigest.getInstance("SHA-256").digest(input.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(64);
+            for (byte b : d) {
+                sb.append(String.format("%02x", b & 0xff));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            throw new RuntimeException("SHA-256 unavailable", e);
         }
     }
 

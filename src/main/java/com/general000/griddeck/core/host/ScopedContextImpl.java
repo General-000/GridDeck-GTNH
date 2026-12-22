@@ -15,6 +15,8 @@ import com.general000.griddeck.core.config.CoreConfig;
 import com.general000.griddeck.core.contract.ContractBus;
 import com.general000.griddeck.core.net.BinaryFrameCodec;
 import com.general000.griddeck.core.net.ChannelAllocator;
+import com.general000.griddeck.core.network.NetworkRegistry;
+import com.general000.griddeck.core.perf.PerfDiagnosticsProbe;
 import com.general000.griddeck.core.scheduler.CoreScheduler;
 import com.general000.griddeck.core.session.ClientSession;
 import com.general000.griddeck.core.session.SessionManager;
@@ -49,12 +51,22 @@ public final class ScopedContextImpl implements GridDeckContext {
     private final ContractBus contractBus;
     private final TierGovernor tierGovernor;
     private final AssetCacheService assetCache;
+    private final PerfDiagnosticsProbe perfProbe;
+    private final NetworkRegistry networkRegistry;
     private final Runnable capabilitiesChangedCallback;
     private final Logger extLogger;
 
     public ScopedContextImpl(int coreApiVersion, ExtensionContainer container, CoreConfig config,
         CoreScheduler scheduler, SessionManager sessionManager, ContractBus contractBus,
         TierGovernor tierGovernor, AssetCacheService assetCache, Runnable capabilitiesChangedCallback) {
+        this(coreApiVersion, container, config, scheduler, sessionManager, contractBus,
+            tierGovernor, assetCache, null, null, capabilitiesChangedCallback);
+    }
+
+    public ScopedContextImpl(int coreApiVersion, ExtensionContainer container, CoreConfig config,
+        CoreScheduler scheduler, SessionManager sessionManager, ContractBus contractBus,
+        TierGovernor tierGovernor, AssetCacheService assetCache, PerfDiagnosticsProbe perfProbe,
+        NetworkRegistry networkRegistry, Runnable capabilitiesChangedCallback) {
         this.coreApiVersion = coreApiVersion;
         this.container = container;
         this.config = config;
@@ -63,6 +75,8 @@ public final class ScopedContextImpl implements GridDeckContext {
         this.contractBus = contractBus;
         this.tierGovernor = tierGovernor;
         this.assetCache = assetCache;
+        this.perfProbe = perfProbe;
+        this.networkRegistry = networkRegistry;
         this.capabilitiesChangedCallback = capabilitiesChangedCallback;
         this.extLogger = LogManager.getLogger("GridDeck:" + container.id);
     }
@@ -212,5 +226,27 @@ public final class ScopedContextImpl implements GridDeckContext {
     @Override
     public byte[] deflate(byte[] raw) {
         return BinaryFrameCodec.deflate(raw);
+    }
+
+    @Override
+    public void recordStageTiming(String category, String stage, long elapsedNs) {
+        if (perfProbe != null) {
+            perfProbe.recordStage(category, stage, elapsedNs);
+        }
+    }
+
+    @Override
+    public void reportNetworkHealth(String networkId, String label, String owner, String status,
+        Map<String, Object> evidence) {
+        if (networkRegistry != null) {
+            networkRegistry.reportNetwork(container.id, networkId, label, owner, status, evidence);
+        }
+    }
+
+    @Override
+    public void recordCacheCount(String cacheKey, int entries) {
+        if (perfProbe != null) {
+            perfProbe.recordCacheCount(container.id + "." + cacheKey, entries);
+        }
     }
 }

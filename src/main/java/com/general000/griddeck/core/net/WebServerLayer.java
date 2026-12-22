@@ -168,8 +168,11 @@ public final class WebServerLayer {
                         ClientSession session = sessionManager.createSession(ctx.channel(), remoteIp);
                         AuthLayer.AuthSession auth = authLayer.validateSession(cookieSid);
                         if (auth != null) {
-                            OpResolver.OpResult opRes = authLayer.resolveOp(auth.username);
-                            session.markAuthenticated(auth.username, opRes.op, opRes.source, auth.token);
+                            boolean isGuest = "GUEST".equalsIgnoreCase(auth.role);
+                            OpResolver.OpResult opRes = isGuest
+                                ? new OpResolver.OpResult(false, "guest_token")
+                                : authLayer.resolveOp(auth.username);
+                            session.markAuthenticated(auth.username, opRes.op, opRes.source, auth.role, auth.guestOwner, auth.token);
                             router.sendHello(session);
                         }
                     }

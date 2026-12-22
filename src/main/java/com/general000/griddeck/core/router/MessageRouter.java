@@ -1,28 +1,42 @@
 package com.general000.griddeck.core.router;
 
+import java.lang.management.ManagementFactory;
+import java.lang.management.MemoryUsage;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 import org.apache.logging.log4j.Logger;
 
+import com.general000.griddeck.core.asset.AssetCacheService;
 import com.general000.griddeck.core.auth.AuthLayer;
 import com.general000.griddeck.core.auth.OpResolver;
 import com.general000.griddeck.core.config.CoreConfig;
+import com.general000.griddeck.core.contract.ContractBus;
 import com.general000.griddeck.core.host.ExtensionContainer;
 import com.general000.griddeck.core.host.ExtensionHost;
 import com.general000.griddeck.core.net.BinaryFrameCodec;
 import com.general000.griddeck.core.net.ChannelAllocator;
+import com.general000.griddeck.core.network.NetworkRegistry;
+import com.general000.griddeck.core.ops.QqBotSpiRegistry;
+import com.general000.griddeck.core.ops.ServerConsoleService;
+import com.general000.griddeck.core.perf.JvmHotspotProfiler;
+import com.general000.griddeck.core.perf.PerfDiagnosticsProbe;
 import com.general000.griddeck.core.scheduler.CoreScheduler;
+import com.general000.griddeck.core.security.SecretVault;
 import com.general000.griddeck.core.session.ClientSession;
 import com.general000.griddeck.core.session.SessionManager;
 import com.general000.griddeck.core.spi.BinaryMessageHandler;
+import com.general000.griddeck.core.spi.ContractResult;
 import com.general000.griddeck.core.spi.ExtensionMessageHandler;
 import com.general000.griddeck.core.spi.ExtensionState;
 import com.general000.griddeck.core.spi.TierLevel;
 import com.general000.griddeck.core.tier.TierGovernor;
 import com.google.gson.Gson;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -49,6 +63,15 @@ public final class MessageRouter {
     private final TierGovernor tierGovernor;
     private final CoreScheduler scheduler;
 
+    private volatile PerfDiagnosticsProbe perfProbe;
+    private volatile NetworkRegistry networkRegistry;
+    private volatile SecretVault secretVault;
+    private volatile JvmHotspotProfiler jvmProfiler;
+    private volatile ServerConsoleService consoleService;
+    private volatile QqBotSpiRegistry qqBotSpi;
+    private volatile AssetCacheService assetCache;
+    private volatile ContractBus contractBus;
+
     public MessageRouter(int coreApiVersion, String protocolVersion, String modVersion, Logger log,
         CoreConfig config, AuthLayer authLayer, SessionManager sessionManager, ExtensionHost extensionHost,
         TierGovernor tierGovernor, CoreScheduler scheduler) {
@@ -64,6 +87,19 @@ public final class MessageRouter {
         this.scheduler = scheduler;
     }
 
+    public void attachOpsServices(PerfDiagnosticsProbe perfProbe, NetworkRegistry networkRegistry,
+        SecretVault secretVault, JvmHotspotProfiler jvmProfiler, ServerConsoleService consoleService,
+        QqBotSpiRegistry qqBotSpi, AssetCacheService assetCache, ContractBus contractBus) {
+        this.perfProbe = perfProbe;
+        this.networkRegistry = networkRegistry;
+        this.secretVault = secretVault;
+        this.jvmProfiler = jvmProfiler;
+        this.consoleService = consoleService;
+        this.qqBotSpi = qqBotSpi;
+        this.assetCache = assetCache;
+        this.contractBus = contractBus;
+    }
+
     public void sendHello(ClientSession session) {
         Map<String, Object> msg = new LinkedHashMap<String, Object>();
         msg.put("type", "hello");
@@ -76,12 +112,21 @@ public final class MessageRouter {
         user.put("name", session.getUsername());
         user.put("op", Boolean.valueOf(session.isOp()));
         user.put("opSource", session.getOpSource());
+        user.put("role", session.getRole());
+        user.put("guestOwner", session.getGuestOwner());
         msg.put("user", user);
 
         msg.put("serverLimits", config.serverLimits.toMap());
         msg.put("extensions", extensionHost.buildHelloExtensions());
         msg.put("capabilities", new ArrayList<String>(extensionHost.aggregateCapabilities()));
         msg.put("effectiveParams", tierGovernor.computeEffectiveParamsForSession(session.sessionId));
+        if (networkRegistry != null) {
+            msg.put("networks", networkRegistry.listNetworksFor(
+                session.getUsername(), session.isOp(), session.getRole(), session.getGuestOwner(),
+                config.maxNetworksDisplayed));
+        } else {
+            msg.put("networks", Collections.emptyList());
+        }
 
         sendJson(session, msg, false);
 
@@ -242,8 +287,11 @@ public final class MessageRouter {
             sendError(session, reqId, ErrorCodes.UNAUTHORIZED, "Invalid or expired session token");
             return;
         }
-        OpResolver.OpResult opRes = authLayer.resolveOp(auth.username);
-        session.markAuthenticated(auth.username, opRes.op, opRes.source, auth.token);
+        boolean isGuest = "GUEST".equalsIgnoreCase(auth.role);
+        OpResolver.OpResult opRes = isGuest
+            ? new OpResolver.OpResult(false, "guest_token")
+            : authLayer.resolveOp(auth.username);
+        session.markAuthenticated(auth.username, opRes.op, opRes.source, auth.role, auth.guestOwner, auth.token);
         sendHello(session);
     }
 
@@ -308,45 +356,278 @@ public final class MessageRouter {
     }
 
     private void handlePlatformAdmin(ClientSession session, String reqId, String type, JsonElement payloadEl) {
+        JsonObject payload = (payloadEl != null && payloadEl.isJsonObject()) ? payloadEl.getAsJsonObject() : new JsonObject();
+        Map<String, Object> result = new LinkedHashMap<String, Object>();
+
+        // 1. Authenticated non-OP endpoints (read-only vitals, authorized networks, own token management)
+        if ("platform.vitals".equals(type)) {
+            MemoryUsage heap = ManagementFactory.getMemoryMXBean().getHeapMemoryUsage();
+            result.put("protocolVersion", protocolVersion);
+            result.put("coreApiVersion", Integer.valueOf(coreApiVersion));
+            result.put("modVersion", modVersion);
+            result.put("tps", Double.valueOf(perfProbe != null ? Math.round(perfProbe.getCurrentTps() * 10.0D) / 10.0D : 20.0D));
+            result.put("mspt", Double.valueOf(perfProbe != null ? Math.round(perfProbe.getCurrentMspt() * 10.0D) / 10.0D : 0.0D));
+            result.put("lastTickUsedMs", Double.valueOf(Math.round(scheduler.getLastTickUsedMs() * 100.0D) / 100.0D));
+            result.put("uptimeSeconds", Long.valueOf(perfProbe != null ? perfProbe.getUptimeSeconds() : 0L));
+            result.put("activeSessions", Integer.valueOf(sessionManager.activeCount()));
+            result.put("totalSubscriptions", Integer.valueOf(sessionManager.totalSubscriptions()));
+            result.put("queueDepth", Integer.valueOf(scheduler.getMainQueueDepth()));
+            result.put("tasksThisTick", Integer.valueOf(scheduler.getTasksExecutedLastTick()));
+            result.put("heapUsedMb", Long.valueOf(heap.getUsed() / (1024L * 1024L)));
+            result.put("heapMaxMb", Long.valueOf(Math.max(1L, heap.getMax()) / (1024L * 1024L)));
+            result.put("networks", networkRegistry != null
+                ? networkRegistry.listNetworksFor(session.getUsername(), session.isOp(), session.getRole(),
+                    session.getGuestOwner(), config.maxNetworksDisplayed)
+                : Collections.emptyList());
+            result.put("extensions", extensionHost.buildHelloExtensions());
+            sendPlatformOk(session, reqId, type, result);
+            return;
+        }
+        if ("platform.networks".equals(type)) {
+            result.put("networks", networkRegistry != null
+                ? networkRegistry.listNetworksFor(session.getUsername(), session.isOp(), session.getRole(),
+                    session.getGuestOwner(), config.maxNetworksDisplayed)
+                : Collections.emptyList());
+            sendPlatformOk(session, reqId, type, result);
+            return;
+        }
+        if ("platform.tokens.list".equals(type)) {
+            if (session.isGuest()) {
+                sendError(session, reqId, ErrorCodes.FORBIDDEN, "访客会话无法管理令牌");
+                return;
+            }
+            result.put("tokens", authLayer.listTokens(session.getUsername(), session.isOp()));
+            sendPlatformOk(session, reqId, type, result);
+            return;
+        }
+        if ("platform.tokens.issue".equals(type)) {
+            if (session.isGuest()) {
+                sendError(session, reqId, ErrorCodes.FORBIDDEN, "访客会话无法签发令牌");
+                return;
+            }
+            String role = getString(payload, "role");
+            String guestName = getString(payload, "guestName");
+            String label = getString(payload, "label");
+            int ttlHours = payload.has("ttlHours") ? payload.get("ttlHours").getAsInt() : 0;
+            String owner = session.isOp() && getString(payload, "ownerName") != null
+                ? getString(payload, "ownerName") : session.getUsername();
+            result.put("issued", authLayer.issueAccessToken(owner, role, guestName, label, ttlHours));
+            result.put("tokens", authLayer.listTokens(session.getUsername(), session.isOp()));
+            sendPlatformOk(session, reqId, type, result);
+            return;
+        }
+        if ("platform.tokens.revoke".equals(type)) {
+            if (session.isGuest()) {
+                sendError(session, reqId, ErrorCodes.FORBIDDEN, "访客会话无法撤销令牌");
+                return;
+            }
+            String tokenId = getString(payload, "id");
+            try {
+                boolean revoked = authLayer.revokeToken(tokenId, session.getUsername(), session.isOp());
+                result.put("revoked", Boolean.valueOf(revoked));
+                result.put("tokens", authLayer.listTokens(session.getUsername(), session.isOp()));
+                sendPlatformOk(session, reqId, type, result);
+            } catch (SecurityException se) {
+                sendError(session, reqId, ErrorCodes.FORBIDDEN, se.getMessage());
+            }
+            return;
+        }
+
+        // 2. Strictly OP-only Admin Console endpoints
         if (!session.isOp()) {
             sendError(session, reqId, ErrorCodes.FORBIDDEN, "OP permission required for " + type);
             return;
         }
-        JsonObject payload = (payloadEl != null && payloadEl.isJsonObject()) ? payloadEl.getAsJsonObject() : new JsonObject();
-        Map<String, Object> result = new LinkedHashMap<String, Object>();
 
-        if ("platform.status".equals(type)) {
-            result.put("protocolVersion", protocolVersion);
-            result.put("coreApiVersion", Integer.valueOf(coreApiVersion));
-            result.put("modVersion", modVersion);
-            result.put("activeSessions", Integer.valueOf(sessionManager.activeCount()));
-            result.put("totalSubscriptions", Integer.valueOf(sessionManager.totalSubscriptions()));
-            result.put("lastTickUsedMs", Double.valueOf(Math.round(scheduler.getLastTickUsedMs() * 100.0D) / 100.0D));
-            result.put("serverLimits", config.serverLimits.toMap());
-            result.put("extensions", extensionHost.buildAdminDiagnostics());
-        } else if ("platform.ext.enable".equals(type)) {
-            String id = getString(payload, "id");
-            boolean persist = payload.has("persist") && payload.get("persist").getAsBoolean();
-            result.put("message", extensionHost.enableExtension(id, persist));
-            result.put("extensions", extensionHost.buildAdminDiagnostics());
-        } else if ("platform.ext.disable".equals(type)) {
-            String id = getString(payload, "id");
-            boolean persist = payload.has("persist") && payload.get("persist").getAsBoolean();
-            result.put("message", extensionHost.disableExtension(id, persist));
-            result.put("extensions", extensionHost.buildAdminDiagnostics());
-        } else if ("platform.ext.reset".equals(type)) {
-            String id = getString(payload, "id");
-            result.put("message", extensionHost.resetExtension(id));
-            result.put("extensions", extensionHost.buildAdminDiagnostics());
-        } else if ("platform.ext.reload".equals(type)) {
-            int n = extensionHost.reloadWaiting();
-            result.put("activated", Integer.valueOf(n));
-            result.put("extensions", extensionHost.buildAdminDiagnostics());
-        } else {
-            sendError(session, reqId, ErrorCodes.NOT_FOUND, "Unknown platform admin action: " + type);
-            return;
+        try {
+            if ("platform.status".equals(type)) {
+                MemoryUsage heap = ManagementFactory.getMemoryMXBean().getHeapMemoryUsage();
+                result.put("protocolVersion", protocolVersion);
+                result.put("coreApiVersion", Integer.valueOf(coreApiVersion));
+                result.put("modVersion", modVersion);
+                result.put("activeSessions", Integer.valueOf(sessionManager.activeCount()));
+                result.put("totalSubscriptions", Integer.valueOf(sessionManager.totalSubscriptions()));
+                result.put("lastTickUsedMs", Double.valueOf(Math.round(scheduler.getLastTickUsedMs() * 100.0D) / 100.0D));
+                result.put("tps", Double.valueOf(perfProbe != null ? Math.round(perfProbe.getCurrentTps() * 10.0D) / 10.0D : 20.0D));
+                result.put("mspt", Double.valueOf(perfProbe != null ? Math.round(perfProbe.getCurrentMspt() * 10.0D) / 10.0D : 0.0D));
+                result.put("uptimeSeconds", Long.valueOf(perfProbe != null ? perfProbe.getUptimeSeconds() : 0L));
+                result.put("heapUsedMb", Long.valueOf(heap.getUsed() / (1024L * 1024L)));
+                result.put("heapMaxMb", Long.valueOf(Math.max(1L, heap.getMax()) / (1024L * 1024L)));
+                result.put("sliceJobs", Integer.valueOf(scheduler.getSliceJobCount()));
+                result.put("asyncTasks", Integer.valueOf(scheduler.getAsyncTaskCount()));
+                result.put("serverLimits", config.serverLimits.toMap());
+                result.put("opsConfig", config.toOpsConfigMap());
+                result.put("extensions", extensionHost.buildAdminDiagnostics());
+            } else if ("platform.diagnostics".equals(type)) {
+                int extraCache = assetCache != null ? ((Number) assetCache.getStats().get("memoryIcons")).intValue() : 0;
+                int netCnt = networkRegistry != null ? networkRegistry.activeNetworkCount() : 0;
+                if (perfProbe != null) {
+                    result.putAll(perfProbe.buildSnapshot(
+                        scheduler.getMainQueueDepth(), netCnt, extraCache, config.toOpsConfigMap()));
+                }
+                result.put("networkHealth", networkRegistry != null
+                    ? networkRegistry.listNetworksFor(session.getUsername(), true, "OP", "", 128)
+                    : Collections.emptyList());
+            } else if ("platform.ops.refresh".equals(type)) {
+                String targetExt = getString(payload, "ext");
+                List<Map<String, Object>> results = new ArrayList<Map<String, Object>>();
+                for (ExtensionContainer c : extensionHost.listContainers()) {
+                    if (!c.isActive()) continue;
+                    if (targetExt != null && !targetExt.isEmpty() && !targetExt.equalsIgnoreCase(c.id)) continue;
+                    String contractKey = c.id + ".ops.refresh.v1";
+                    if (contractBus != null && contractBus.isAvailable(contractKey)) {
+                        long t0 = System.nanoTime();
+                        Map<String, Object> item = new LinkedHashMap<String, Object>();
+                        item.put("ext", c.id);
+                        try {
+                            ContractResult cr = contractBus.scoped("__ops")
+                                .call(contractKey, Collections.<String, Object>singletonMap("force", Boolean.TRUE), 5000L)
+                                .get(5, TimeUnit.SECONDS);
+                            item.put("ok", Boolean.valueOf(cr.isOk()));
+                            item.put("data", cr.isOk() ? cr.getData() : cr.getErrorMessage());
+                        } catch (Exception ex) {
+                            item.put("ok", Boolean.FALSE);
+                            item.put("data", ex.getMessage());
+                        }
+                        item.put("elapsedMs", Double.valueOf(Math.round(((System.nanoTime() - t0) / 1_000_000.0D) * 100.0D) / 100.0D));
+                        results.add(item);
+                    }
+                }
+                result.put("refreshed", results);
+                result.put("refreshedAt", Long.valueOf(System.currentTimeMillis()));
+            } else if ("platform.service.config.get".equals(type)) {
+                result.put("opsConfig", config.toOpsConfigMap());
+                result.put("serverLimits", config.serverLimits.toMap());
+                result.put("secrets", secretVault != null ? secretVault.listMaskedMetadata() : Collections.emptyList());
+                result.put("tokens", authLayer.listTokens(session.getUsername(), true));
+            } else if ("platform.service.config.set".equals(type)) {
+                Boolean perfLog = payload.has("enablePerfLog") ? Boolean.valueOf(payload.get("enablePerfLog").getAsBoolean()) : null;
+                Integer maxNets = payload.has("maxNetworksDisplayed") ? Integer.valueOf(payload.get("maxNetworksDisplayed").getAsInt()) : null;
+                Boolean consoleEn = payload.has("serverConsoleEnabled") ? Boolean.valueOf(payload.get("serverConsoleEnabled").getAsBoolean()) : null;
+                Integer profDur = payload.has("profilerDefaultDurationSec") ? Integer.valueOf(payload.get("profilerDefaultDurationSec").getAsInt()) : null;
+                config.updateOpsSettings(perfLog, maxNets, consoleEn, profDur);
+                result.put("opsConfig", config.toOpsConfigMap());
+                result.put("message", "运维配置已更新并持久化到 config/griddeck.cfg");
+            } else if ("platform.profiler.status".equals(type)) {
+                if (jvmProfiler != null) {
+                    result.putAll(jvmProfiler.getStatus());
+                }
+            } else if ("platform.profiler.start".equals(type)) {
+                if (jvmProfiler == null) {
+                    throw new IllegalStateException("Profiler unavailable");
+                }
+                int dur = payload.has("durationSec") ? payload.get("durationSec").getAsInt() : config.profilerDefaultDurationSec;
+                int interval = payload.has("intervalMs") ? payload.get("intervalMs").getAsInt() : 20;
+                result.putAll(jvmProfiler.startSampling(
+                    scheduler.getAsyncPool(), scheduler.getServerMainThread(), dur, interval));
+            } else if ("platform.profiler.stop".equals(type)) {
+                if (jvmProfiler != null) {
+                    result.putAll(jvmProfiler.stopSampling());
+                }
+            } else if ("platform.profiler.report".equals(type)) {
+                String id = getString(payload, "id");
+                result.put("report", jvmProfiler.getReport(id));
+            } else if ("platform.profiler.compare".equals(type)) {
+                String baseId = getString(payload, "baseId");
+                String targetId = getString(payload, "targetId");
+                result.put("comparison", jvmProfiler.compareReports(baseId, targetId));
+            } else if ("platform.qq.status".equals(type)) {
+                if (qqBotSpi != null) {
+                    result.putAll(qqBotSpi.buildStatusSnapshot(secretVault != null));
+                }
+            } else if ("platform.console.exec".equals(type)) {
+                String cmd = getString(payload, "command");
+                boolean confirmed = payload.has("confirmed") && payload.get("confirmed").getAsBoolean();
+                result.putAll(consoleService.executeCommand(session.getUsername(), cmd, confirmed));
+                result.put("audit", consoleService.listAuditLog());
+            } else if ("platform.console.players".equals(type)) {
+                String filter = getString(payload, "filter");
+                result.put("players", consoleService.listPlayers(filter));
+            } else if ("platform.console.presets.list".equals(type)) {
+                result.put("presets", consoleService.listPresets());
+                result.put("audit", consoleService.listAuditLog());
+                result.put("consoleEnabled", Boolean.valueOf(config.serverConsoleEnabled));
+            } else if ("platform.console.presets.save".equals(type)) {
+                String id = getString(payload, "id");
+                String label = getString(payload, "label");
+                String cmd = getString(payload, "command");
+                String note = getString(payload, "note");
+                result.put("presets", consoleService.savePreset(id, label, cmd, note));
+            } else if ("platform.console.presets.delete".equals(type)) {
+                String id = getString(payload, "id");
+                result.put("presets", consoleService.deletePreset(id));
+            } else if ("platform.console.audit".equals(type)) {
+                result.put("audit", consoleService.listAuditLog());
+            } else if ("platform.networks.update".equals(type)) {
+                String networkId = getString(payload, "networkId");
+                if (payload.has("alias")) {
+                    networkRegistry.setAlias(networkId, getString(payload, "alias"));
+                }
+                if (payload.has("owner")) {
+                    networkRegistry.setOwner(networkId, getString(payload, "owner"));
+                }
+                if (payload.has("allowedGuests") && payload.get("allowedGuests").isJsonArray()) {
+                    List<String> guests = new ArrayList<String>();
+                    JsonArray arr = payload.getAsJsonArray("allowedGuests");
+                    for (JsonElement el : arr) {
+                        if (el != null && !el.isJsonNull()) {
+                            guests.add(el.getAsString());
+                        }
+                    }
+                    networkRegistry.setAllowedGuests(networkId, guests);
+                }
+                result.put("networks", networkRegistry.listNetworksFor(session.getUsername(), true, "OP", "", 128));
+            } else if ("platform.resources.stats".equals(type)) {
+                result.put("assets", assetCache != null ? assetCache.getStats() : Collections.emptyMap());
+                result.put("secretsCount", Integer.valueOf(secretVault != null ? secretVault.count() : 0));
+                result.put("recipeCache", Collections.singletonMap("status", "Wave 3 预留 (IndexedDB + 服务端分块配方库)"));
+                result.put("worldmapCache", Collections.singletonMap("status", "Wave 2 预留 (世界地图与 AE 透视层)"));
+            } else if ("platform.resources.clear".equals(type)) {
+                String target = getString(payload, "target");
+                int removed = 0;
+                if (assetCache != null) {
+                    if ("names".equalsIgnoreCase(target)) {
+                        removed = assetCache.clearNameCache();
+                    } else {
+                        removed = assetCache.clearIconCache();
+                    }
+                }
+                result.put("removed", Integer.valueOf(removed));
+                result.put("assets", assetCache != null ? assetCache.getStats() : Collections.emptyMap());
+            } else if ("platform.ext.enable".equals(type)) {
+                String id = getString(payload, "id");
+                boolean persist = payload.has("persist") && payload.get("persist").getAsBoolean();
+                result.put("message", extensionHost.enableExtension(id, persist));
+                result.put("extensions", extensionHost.buildAdminDiagnostics());
+            } else if ("platform.ext.disable".equals(type)) {
+                String id = getString(payload, "id");
+                boolean persist = payload.has("persist") && payload.get("persist").getAsBoolean();
+                result.put("message", extensionHost.disableExtension(id, persist));
+                result.put("extensions", extensionHost.buildAdminDiagnostics());
+            } else if ("platform.ext.reset".equals(type)) {
+                String id = getString(payload, "id");
+                result.put("message", extensionHost.resetExtension(id));
+                result.put("extensions", extensionHost.buildAdminDiagnostics());
+            } else if ("platform.ext.reload".equals(type)) {
+                int n = extensionHost.reloadWaiting();
+                result.put("activated", Integer.valueOf(n));
+                result.put("extensions", extensionHost.buildAdminDiagnostics());
+            } else {
+                sendError(session, reqId, ErrorCodes.NOT_FOUND, "Unknown platform admin action: " + type);
+                return;
+            }
+            sendPlatformOk(session, reqId, type, result);
+        } catch (IllegalArgumentException iae) {
+            sendError(session, reqId, ErrorCodes.INVALID_PAYLOAD, iae.getMessage());
+        } catch (SecurityException se) {
+            sendError(session, reqId, ErrorCodes.FORBIDDEN, se.getMessage());
+        } catch (Exception e) {
+            sendError(session, reqId, ErrorCodes.INTERNAL_ERROR,
+                e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
         }
+    }
 
+    private void sendPlatformOk(ClientSession session, String reqId, String type, Map<String, Object> result) {
         Map<String, Object> env = new LinkedHashMap<String, Object>();
         env.put("type", type + ".result");
         if (reqId != null) env.put("reqId", reqId);
@@ -372,6 +653,10 @@ public final class MessageRouter {
         ExtensionMessageHandler handler = c.getTextHandler(action);
         if (handler == null) {
             sendError(session, reqId, ErrorCodes.NOT_FOUND, "Unhandled action '" + action + "' for extension '" + extId + "'");
+            return;
+        }
+        if (session.isGuest() && isMutatingAction(action)) {
+            sendError(session, reqId, ErrorCodes.FORBIDDEN, "访客只读令牌不允许执行写操作: " + action);
             return;
         }
         try {
@@ -416,6 +701,16 @@ public final class MessageRouter {
         msg.put("recommendedTier", snap.recommendedTier.name());
         msg.put("metrics", snap.metrics);
         return msg;
+    }
+
+    private static boolean isMutatingAction(String action) {
+        if (action == null) return false;
+        String a = action.toLowerCase();
+        return a.contains("rename") || a.contains("submit") || a.contains("cancel") || a.contains("pause")
+            || a.contains("resume") || a.contains("craft") || a.contains("encode") || a.contains("insert")
+            || a.contains("write") || a.contains("delete") || a.contains("remove") || a.contains("toggle")
+            || a.contains("repair") || a.contains("restock") || a.contains("dispatch") || a.contains("drive")
+            || a.contains("recall") || a.contains("hover") || a.contains("marker.add") || a.contains("settings.set");
     }
 
     private static String getString(JsonObject obj, String key) {

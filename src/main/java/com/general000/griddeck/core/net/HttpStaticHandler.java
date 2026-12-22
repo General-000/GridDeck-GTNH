@@ -187,10 +187,13 @@ public final class HttpStaticHandler {
         body.put("wsEndpoint", config.backendWebsocketEndpoint == null ? "" : config.backendWebsocketEndpoint);
         body.put("modVersion", modVersion);
         if (session != null) {
-            OpResolver.OpResult opRes = authLayer.resolveOp(session.username);
+            boolean isGuest = "GUEST".equalsIgnoreCase(session.role);
+            OpResolver.OpResult opRes = isGuest ? new OpResolver.OpResult(false, "guest_token") : authLayer.resolveOp(session.username);
             body.put("username", session.username);
             body.put("op", Boolean.valueOf(opRes.op));
             body.put("opSource", opRes.source);
+            body.put("role", isGuest ? "GUEST" : (opRes.op ? "OP" : "OWNER"));
+            body.put("guestOwner", session.guestOwner);
         }
         sendJson(ctx, req, HttpResponseStatus.OK, body, null);
     }
@@ -209,6 +212,7 @@ public final class HttpStaticHandler {
         String username = getStr(body, "username");
         String code = getStr(body, "code");
         String password = getStr(body, "password");
+        String token = getStr(body, "token");
 
         try {
             AuthLayer.AuthSession session;
@@ -216,15 +220,20 @@ public final class HttpStaticHandler {
                 session = authLayer.loginLocalDirect(remoteIp);
             } else if ("password".equalsIgnoreCase(mode)) {
                 session = authLayer.loginWithPassword(username, password, remoteIp);
+            } else if ("token".equalsIgnoreCase(mode)) {
+                session = authLayer.loginWithToken(token, remoteIp);
             } else {
                 session = authLayer.loginWithCode(username, code, remoteIp);
             }
-            OpResolver.OpResult opRes = authLayer.resolveOp(session.username);
+            boolean isGuest = "GUEST".equalsIgnoreCase(session.role);
+            OpResolver.OpResult opRes = isGuest ? new OpResolver.OpResult(false, "guest_token") : authLayer.resolveOp(session.username);
             Map<String, Object> res = new LinkedHashMap<String, Object>();
             res.put("ok", Boolean.TRUE);
             res.put("username", session.username);
             res.put("op", Boolean.valueOf(opRes.op));
             res.put("opSource", opRes.source);
+            res.put("role", isGuest ? "GUEST" : (opRes.op ? "OP" : "OWNER"));
+            res.put("guestOwner", session.guestOwner);
 
             String setCookie = AuthLayer.SESSION_COOKIE_NAME + "=" + session.token
                 + "; Path=/; HttpOnly; SameSite=Lax; Max-Age=" + (7 * 24 * 3600);

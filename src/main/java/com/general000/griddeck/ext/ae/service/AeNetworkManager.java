@@ -78,7 +78,9 @@ public final class AeNetworkManager {
         if (!bridge.isAvailable()) {
             return Collections.emptyList();
         }
+        long t0 = System.nanoTime();
         List<AeNetworkSummary> list = ctx.runOnMainThread(() -> bridge.listNetworks()).get(3, TimeUnit.SECONDS);
+        ctx.recordStageTiming("snapshot", "ae.networks", System.nanoTime() - t0);
         for (AeNetworkSummary s : list) {
             NetworkState st = states.get(s.bridgeId);
             if (st != null && st.latest != null && st.latest.overview != null) {
@@ -87,8 +89,35 @@ public final class AeNetworkManager {
             AeScaleProfiler.Profile prof = AeScaleProfiler.classify(s.entryCount, s.nodeCount);
             s.scale = prof.level.name().toLowerCase();
             s.recommendedTier = prof.recommendedTier.name();
+
+            Map<String, Object> ev = new LinkedHashMap<String, Object>();
+            ev.put("dim", Integer.valueOf(s.dim));
+            ev.put("pos", s.x + "," + s.y + "," + s.z);
+            ev.put("powered", Boolean.valueOf(s.powered));
+            ev.put("active", Boolean.valueOf(s.active));
+            ev.put("nodeCount", Integer.valueOf(s.nodeCount));
+            ev.put("entryCount", Integer.valueOf(s.entryCount));
+            ev.put("scale", s.scale);
+            String health = !s.active ? "failed" : (s.powered ? "healthy" : "degraded");
+            ctx.reportNetworkHealth(s.bridgeId, s.name, "", health, ev);
         }
+        ctx.recordCacheCount("networks", list.size());
         return list;
+    }
+
+    public Map<String, Object> forceRefreshAll() throws Exception {
+        List<AeNetworkSummary> list = listNetworks();
+        int refreshed = 0;
+        for (AeNetworkSummary s : list) {
+            NetworkState st = states.computeIfAbsent(s.bridgeId, NetworkState::new);
+            if (refreshBridgeSnapshot(st, true) != null) {
+                refreshed++;
+            }
+        }
+        Map<String, Object> m = new LinkedHashMap<String, Object>();
+        m.put("networks", Integer.valueOf(list.size()));
+        m.put("refreshedSnapshots", Integer.valueOf(refreshed));
+        return m;
     }
 
     public boolean renameNetwork(final String bridgeId, final String newName) throws Exception {
@@ -242,8 +271,10 @@ public final class AeNetworkManager {
         if (!bridge.isAvailable()) {
             return null;
         }
+        long t0 = System.nanoTime();
         AeSnapshotData raw = ctx.runOnMainThread(() -> bridge.readNetworkSnapshot(st.bridgeId, ctx.assets()))
             .get(3, TimeUnit.SECONDS);
+        ctx.recordStageTiming("snapshot", "ae", System.nanoTime() - t0);
         if (raw == null) {
             return null;
         }
@@ -272,6 +303,18 @@ public final class AeNetworkManager {
         scaleMetrics.put("storageEntries", Integer.valueOf(raw.items.size()));
         scaleMetrics.put("nodeCount", Integer.valueOf(raw.overview.nodeCount));
         ctx.reportScale("network:" + st.bridgeId, prof.level, prof.recommendedTier, scaleMetrics);
+
+        Map<String, Object> healthEv = new LinkedHashMap<String, Object>();
+        healthEv.put("dim", Integer.valueOf(raw.overview.dim));
+        healthEv.put("pos", raw.overview.x + "," + raw.overview.y + "," + raw.overview.z);
+        healthEv.put("powered", Boolean.valueOf(raw.overview.powered));
+        healthEv.put("active", Boolean.valueOf(raw.overview.active));
+        healthEv.put("nodeCount", Integer.valueOf(raw.overview.nodeCount));
+        healthEv.put("entryCount", Integer.valueOf(raw.items.size()));
+        healthEv.put("scale", raw.overview.scale);
+        String healthStatus = !raw.overview.active ? "failed" : (raw.overview.powered ? "healthy" : "degraded");
+        ctx.reportNetworkHealth(st.bridgeId, raw.overview.name, "", healthStatus, healthEv);
+        ctx.recordCacheCount("entries", raw.items.size());
 
         metricsHistory.record(st.bridgeId, raw.overview.avgPowerUsage, raw.overview.storedPower, raw.items.size(), now);
 

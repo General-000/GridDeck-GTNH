@@ -41,11 +41,11 @@ const PIN_KEY = 'griddeck_ae_pins';
 
 type AeSubTab = 'storage' | 'crafting' | 'pattern' | 'interfaces' | 'cpus' | 'history';
 
-export default function AeTerminalPanel({ hello, tierPreset, effectiveParams }: PanelProps) {
+export default function AeTerminalPanel({ hello, tierPreset, effectiveParams, selectedNetworkId, routeHint }: PanelProps) {
   const [available, setAvailable] = useState(true);
   const [networks, setNetworks] = useState<AeNetworkSummary[]>([]);
-  const [bridgeId, setBridgeId] = useState('');
-  const [subTab, setSubTab] = useState<AeSubTab>('storage');
+  const [bridgeId, setBridgeId] = useState(selectedNetworkId || '');
+  const [subTab, setSubTab] = useState<AeSubTab>(() => (routeHint?.subTab as AeSubTab) || 'storage');
   const [craftTarget, setCraftTarget] = useState<CraftTarget | null>(null);
   const [treeTarget, setTreeTarget] = useState<CraftTarget | null>(null);
   const [terminalAccess, setTerminalAccess] = useState<AeTerminalAccess | null>(null);
@@ -75,8 +75,26 @@ export default function AeTerminalPanel({ hello, tierPreset, effectiveParams }: 
   const [page, setPage] = useState(1);
 
   const [query, setQuery] = useState('');
-  const [stackFilter, setStackFilter] = useState('all');
-  const [craftableOnly, setCraftableOnly] = useState(false);
+  const [stackFilter, setStackFilter] = useState(() => routeHint?.stackFilter || 'all');
+  const [craftableOnly, setCraftableOnly] = useState(() => Boolean(routeHint?.craftableOnly));
+
+  useEffect(() => {
+    if (routeHint?.subTab) {
+      setSubTab(routeHint.subTab as AeSubTab);
+    }
+    if (routeHint?.stackFilter !== undefined) {
+      setStackFilter(routeHint.stackFilter);
+    }
+    if (routeHint?.craftableOnly !== undefined) {
+      setCraftableOnly(routeHint.craftableOnly);
+    }
+  }, [routeHint?.subTab, routeHint?.stackFilter, routeHint?.craftableOnly]);
+
+  useEffect(() => {
+    if (selectedNetworkId && networks.some((n) => n.bridgeId === selectedNetworkId)) {
+      setBridgeId(selectedNetworkId);
+    }
+  }, [selectedNetworkId, networks]);
   const [sortBy, setSortBy] = useState<'count' | 'name' | 'flow'>('count');
   const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');

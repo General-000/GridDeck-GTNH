@@ -27,6 +27,8 @@ public final class ClientSession {
     private volatile String username;
     private volatile boolean op;
     private volatile String opSource = "none";
+    private volatile String role = "OWNER";
+    private volatile String guestOwner = "";
     private volatile String authToken;
 
     private final Set<String> subscriptions = ConcurrentHashMap.newKeySet();
@@ -45,11 +47,31 @@ public final class ClientSession {
     }
 
     public void markAuthenticated(String username, boolean op, String opSource, String authToken) {
+        markAuthenticated(username, op, opSource, op ? "OP" : "OWNER", "", authToken);
+    }
+
+    public void markAuthenticated(String username, boolean op, String opSource, String role, String guestOwner,
+        String authToken) {
+        boolean isGuest = "GUEST".equalsIgnoreCase(role);
         this.username = username;
-        this.op = op;
-        this.opSource = opSource == null ? "none" : opSource;
+        this.op = !isGuest && op;
+        this.opSource = isGuest ? "guest_token" : (opSource == null ? "none" : opSource);
+        this.role = isGuest ? "GUEST" : (this.op ? "OP" : "OWNER");
+        this.guestOwner = isGuest && guestOwner != null ? guestOwner : "";
         this.authToken = authToken;
         this.authenticated = true;
+    }
+
+    public String getRole() {
+        return role;
+    }
+
+    public String getGuestOwner() {
+        return guestOwner;
+    }
+
+    public boolean isGuest() {
+        return "GUEST".equals(role);
     }
 
     public boolean isAuthenticated() {

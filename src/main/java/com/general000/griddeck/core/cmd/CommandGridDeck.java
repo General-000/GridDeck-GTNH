@@ -41,7 +41,7 @@ public final class CommandGridDeck extends CommandBase {
 
     @Override
     public String getCommandUsage(ICommandSender sender) {
-        return "/gd <code | passwd <密码> | ext <list|enable|disable|reset|reload>>";
+        return "/gd <code | passwd <密码> | token [guest <访客名>] [小时] | token list | token revoke <id> | ext <list|enable|disable|reset|reload>>";
     }
 
     @Override
@@ -94,6 +94,11 @@ public final class CommandGridDeck extends CommandBase {
             return;
         }
 
+        if ("token".equals(sub)) {
+            handleTokenSubcommand(sender, args);
+            return;
+        }
+
         if ("ext".equals(sub)) {
             if (!isOpSender(sender)) {
                 reply(sender, "[GridDeck] 需要 OP 权限才能管理扩展。");
@@ -104,6 +109,45 @@ public final class CommandGridDeck extends CommandBase {
         }
 
         reply(sender, "未知子命令。用法: " + getCommandUsage(sender));
+    }
+
+    private void handleTokenSubcommand(ICommandSender sender, String[] args) {
+        String caller = sender.getCommandSenderName();
+        boolean op = isOpSender(sender);
+        if (args.length >= 2 && "list".equalsIgnoreCase(args[1])) {
+            List<java.util.Map<String, Object>> tokens = core.getAuthLayer().listTokens(caller, op);
+            reply(sender, "=== GridDeck 访问令牌 (" + tokens.size() + ") ===");
+            for (java.util.Map<String, Object> t : tokens) {
+                reply(sender, String.format("  - %s [%s] %s (%s) 所属:%s",
+                    t.get("id"), t.get("role"), t.get("username"), t.get("preview"), t.get("ownerName")));
+            }
+            return;
+        }
+        if (args.length >= 3 && "revoke".equalsIgnoreCase(args[1])) {
+            try {
+                boolean ok = core.getAuthLayer().revokeToken(args[2], caller, op);
+                reply(sender, ok ? "[GridDeck] 已撤销令牌: " + args[2] : "[GridDeck] 未找到令牌: " + args[2]);
+            } catch (SecurityException se) {
+                reply(sender, "[GridDeck] 拒绝: " + se.getMessage());
+            }
+            return;
+        }
+        String role = "OWNER";
+        String guestName = "";
+        int ttlHours = 0;
+        if (args.length >= 2 && "guest".equalsIgnoreCase(args[1])) {
+            role = "GUEST";
+            guestName = args.length >= 3 ? args[2] : ("Guest@" + caller);
+            if (args.length >= 4) {
+                try { ttlHours = Integer.parseInt(args[3]); } catch (NumberFormatException ignored) {}
+            }
+        } else if (args.length >= 2) {
+            try { ttlHours = Integer.parseInt(args[1]); } catch (NumberFormatException ignored) {}
+        }
+        java.util.Map<String, Object> issued = core.getAuthLayer()
+            .issueAccessToken(caller, role, guestName, "cmd", ttlHours);
+        reply(sender, "[GridDeck] 已签发 " + role + " 令牌 (" + issued.get("id") + ")，仅展示一次:");
+        reply(sender, "  " + issued.get("token"));
     }
 
     private void handleExtSubcommand(ICommandSender sender, String[] args) {

@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
+import com.general000.griddeck.core.spi.ContractResult;
 import com.general000.griddeck.core.spi.ExecutionMode;
 import com.general000.griddeck.core.spi.GridDeckContext;
 import com.general000.griddeck.core.spi.GridDeckExtension;
@@ -93,6 +94,16 @@ public final class RtsExtension implements GridDeckExtension {
         this.controlService = new RtsControlService(ctx, worldBridge, settingsStore, anchorRegistry);
         this.aeBridgeService = new RtsAeBridgeService(ctx, settingsStore, anchorRegistry);
         this.markerStore = new RtsMarkerStore(worldBridge.getWorldSaveDataDir(), ctx.logger());
+
+        ctx.contracts().provide("ops.refresh", 1, ExecutionMode.MAIN_THREAD, payload -> {
+            long t0 = System.nanoTime();
+            int nodes = anchorRegistry.listAllAnchors().size();
+            ctx.recordStageTiming("snapshot", "rts", System.nanoTime() - t0);
+            ctx.recordCacheCount("anchors", nodes);
+            Map<String, Object> m = new LinkedHashMap<String, Object>();
+            m.put("anchors", Integer.valueOf(nodes));
+            return CompletableFuture.completedFuture(ContractResult.ok(m));
+        });
 
         // Register 6 orthogonal tier parameters rendered dynamically in Web UI Custom Drawer
         ctx.tiers().registerParams(Arrays.asList(

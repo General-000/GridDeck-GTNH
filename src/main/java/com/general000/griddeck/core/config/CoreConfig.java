@@ -35,6 +35,12 @@ public final class CoreConfig {
     public int defaultExtMaxTasks = 32;
     public long defaultContractTimeoutMs = 3000L;
 
+    public boolean enablePerfLog = false;
+    public int maxNetworksDisplayed = 16;
+    public boolean serverConsoleEnabled = true;
+    public int profilerDefaultDurationSec = 30;
+    public int profilerMaxHistory = 50;
+
     private final Map<String, Boolean> extensionEnabledDefaults = new ConcurrentHashMap<String, Boolean>();
 
     public synchronized void load(File configDir) {
@@ -126,7 +132,85 @@ public final class CoreConfig {
             60000,
             "Default timeout (ms) for cross-extension contract calls.");
 
+        this.enablePerfLog = config.getBoolean(
+            "enablePerfLog",
+            "core.ops",
+            false,
+            "Write periodic performance summaries to logs/griddeck/perf-diagnostics.log.");
+        this.maxNetworksDisplayed = config.getInt(
+            "maxNetworksDisplayed",
+            "core.ops",
+            16,
+            1,
+            128,
+            "Maximum networks returned in multi-network selector.");
+        this.serverConsoleEnabled = config.getBoolean(
+            "serverConsoleEnabled",
+            "core.ops",
+            true,
+            "Allow OP users to execute server console commands from the Web Admin Console.");
+        this.profilerDefaultDurationSec = config.getInt(
+            "profilerDefaultDurationSec",
+            "core.ops",
+            30,
+            5,
+            300,
+            "Default sampling duration (seconds) for the built-in JVM hotspot profiler.");
+        this.profilerMaxHistory = config.getInt(
+            "profilerMaxHistory",
+            "core.ops",
+            50,
+            5,
+            100,
+            "Maximum number of JVM hotspot profiling reports retained in memory.");
+
         if (config.hasChanged()) {
+            config.save();
+        }
+    }
+
+    public synchronized java.util.Map<String, Object> toOpsConfigMap() {
+        java.util.Map<String, Object> m = new java.util.LinkedHashMap<String, Object>();
+        m.put("bindHost", bindHost);
+        m.put("port", Integer.valueOf(port));
+        m.put("enablePerfLog", Boolean.valueOf(enablePerfLog));
+        m.put("maxNetworksDisplayed", Integer.valueOf(maxNetworksDisplayed));
+        m.put("serverConsoleEnabled", Boolean.valueOf(serverConsoleEnabled));
+        m.put("profilerDefaultDurationSec", Integer.valueOf(profilerDefaultDurationSec));
+        m.put("profilerMaxHistory", Integer.valueOf(profilerMaxHistory));
+        m.put("maxTickBudgetMs", Double.valueOf(serverLimits.maxTickBudgetMs));
+        m.put("defaultExtTickQuotaMs", Double.valueOf(defaultExtTickQuotaMs));
+        m.put("maxTier", serverLimits.maxTier.name());
+        return m;
+    }
+
+    public synchronized void updateOpsSettings(Boolean perfLog, Integer maxNets, Boolean consoleEnabled,
+        Integer profDurSec) {
+        if (perfLog != null) {
+            this.enablePerfLog = perfLog.booleanValue();
+            if (config != null) {
+                config.get("core.ops", "enablePerfLog", false).set(this.enablePerfLog);
+            }
+        }
+        if (maxNets != null) {
+            this.maxNetworksDisplayed = Math.max(1, Math.min(128, maxNets.intValue()));
+            if (config != null) {
+                config.get("core.ops", "maxNetworksDisplayed", 16).set(this.maxNetworksDisplayed);
+            }
+        }
+        if (consoleEnabled != null) {
+            this.serverConsoleEnabled = consoleEnabled.booleanValue();
+            if (config != null) {
+                config.get("core.ops", "serverConsoleEnabled", true).set(this.serverConsoleEnabled);
+            }
+        }
+        if (profDurSec != null) {
+            this.profilerDefaultDurationSec = Math.max(5, Math.min(300, profDurSec.intValue()));
+            if (config != null) {
+                config.get("core.ops", "profilerDefaultDurationSec", 30).set(this.profilerDefaultDurationSec);
+            }
+        }
+        if (config != null && config.hasChanged()) {
             config.save();
         }
     }

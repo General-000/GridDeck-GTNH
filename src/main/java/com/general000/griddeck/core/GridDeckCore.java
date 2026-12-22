@@ -18,8 +18,14 @@ import com.general000.griddeck.core.contract.ContractBus;
 import com.general000.griddeck.core.host.ExtensionHost;
 import com.general000.griddeck.core.net.HttpStaticHandler;
 import com.general000.griddeck.core.net.WebServerLayer;
+import com.general000.griddeck.core.network.NetworkRegistry;
+import com.general000.griddeck.core.ops.QqBotSpiRegistry;
+import com.general000.griddeck.core.ops.ServerConsoleService;
+import com.general000.griddeck.core.perf.JvmHotspotProfiler;
+import com.general000.griddeck.core.perf.PerfDiagnosticsProbe;
 import com.general000.griddeck.core.router.MessageRouter;
 import com.general000.griddeck.core.scheduler.CoreScheduler;
+import com.general000.griddeck.core.security.SecretVault;
 import com.general000.griddeck.core.session.SessionManager;
 import com.general000.griddeck.core.spi.ExtensionState;
 import com.general000.griddeck.core.tier.TierGovernor;
@@ -35,8 +41,8 @@ import cpw.mods.fml.common.gameevent.TickEvent;
  */
 public final class GridDeckCore {
 
-    public static final int API_VERSION = 2;
-    public static final String PROTOCOL_VERSION = "1.2";
+    public static final int API_VERSION = 3;
+    public static final String PROTOCOL_VERSION = "1.3";
 
     private final Logger log;
     private final String modVersion;
@@ -47,6 +53,12 @@ public final class GridDeckCore {
     private final SessionManager sessionManager;
     private final ContractBus contractBus;
     private final TierGovernor tierGovernor;
+    private final PerfDiagnosticsProbe perfProbe;
+    private final NetworkRegistry networkRegistry;
+    private final SecretVault secretVault;
+    private final JvmHotspotProfiler jvmProfiler;
+    private final ServerConsoleService consoleService;
+    private final QqBotSpiRegistry qqBotSpi;
     private final ExtensionHost extensionHost;
     private final MessageRouter messageRouter;
     private final HttpStaticHandler httpHandler;
@@ -65,11 +77,23 @@ public final class GridDeckCore {
         this.sessionManager = new SessionManager(config);
         this.contractBus = new ContractBus(log, config, scheduler);
         this.tierGovernor = new TierGovernor(config);
+        this.perfProbe = new PerfDiagnosticsProbe();
+        this.networkRegistry = new NetworkRegistry(log);
+        this.secretVault = new SecretVault(log);
+        this.jvmProfiler = new JvmHotspotProfiler(perfProbe, config.profilerMaxHistory);
+        this.consoleService = new ServerConsoleService(log, config, scheduler);
+        this.qqBotSpi = new QqBotSpiRegistry();
+
+        this.scheduler.setPerfProbe(perfProbe);
+
         this.extensionHost = new ExtensionHost(
             API_VERSION, log, config, scheduler, sessionManager, contractBus, tierGovernor, assetCache);
+        this.extensionHost.attachTelemetry(perfProbe, networkRegistry);
         this.messageRouter = new MessageRouter(
             API_VERSION, PROTOCOL_VERSION, modVersion, log, config, authLayer,
             sessionManager, extensionHost, tierGovernor, scheduler);
+        this.messageRouter.attachOpsServices(
+            perfProbe, networkRegistry, secretVault, jvmProfiler, consoleService, qqBotSpi, assetCache, contractBus);
         this.httpHandler = new HttpStaticHandler(
             PROTOCOL_VERSION, API_VERSION, modVersion, config, authLayer,
             sessionManager, extensionHost, assetCache, scheduler);
@@ -96,6 +120,10 @@ public final class GridDeckCore {
         config.load(configDir);
         assetCache.init(configDir);
         authLayer.init(configDir);
+        perfProbe.initLogDir(configDir);
+        networkRegistry.init(configDir);
+        secretVault.init(configDir);
+        consoleService.init(configDir);
         IconSyncNetwork.init(assetCache, null);
         extensionHost.discoverFromServiceLoader(classLoader);
         extensionHost.runPreInitRegistration();
@@ -138,11 +166,23 @@ public final class GridDeckCore {
 
     @SubscribeEvent
     public void onServerTick(TickEvent.ServerTickEvent event) {
+        if (event.phase == TickEvent.Phase.START) {
+            perfProbe.onServerTickStart();
+            return;
+        }
         if (event.phase != TickEvent.Phase.END) {
             return;
         }
         scheduler.onServerTick();
+        long iconStart = System.nanoTime();
         dispatchPendingIcons();
+        perfProbe.recordTickStage("iconDispatch", System.nanoTime() - iconStart);
+
+        long metricsStart = System.nanoTime();
+        perfProbe.onServerTickEnd(scheduler.getTasksExecutedLastTick());
+        perfProbe.maybeWritePerfLog(config.enablePerfLog, scheduler.getMainQueueDepth(),
+            networkRegistry.activeNetworkCount());
+        perfProbe.recordTickStage("metrics", System.nanoTime() - metricsStart);
     }
 
     @SuppressWarnings("unchecked")
@@ -192,5 +232,21 @@ public final class GridDeckCore {
 
     public WebServerLayer getWebServer() {
         return webServer;
+    }
+
+    public PerfDiagnosticsProbe getPerfProbe() {
+        return perfProbe;
+    }
+
+    public NetworkRegistry getNetworkRegistry() {
+        return networkRegistry;
+    }
+
+    public SecretVault getSecretVault() {
+        return secretVault;
+    }
+
+    public QqBotSpiRegistry getQqBotSpi() {
+        return qqBotSpi;
     }
 }

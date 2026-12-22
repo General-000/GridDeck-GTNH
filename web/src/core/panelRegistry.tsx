@@ -1,10 +1,27 @@
 import { Component, ComponentChildren, VNode } from 'preact';
-import { HelloMessage, TierPreset } from './protocol';
+import { HelloMessage, NetworkDirectoryItem, TierPreset } from './protocol';
+
+export type UiLang = 'zh' | 'en';
+
+export interface RouteHint {
+  subTab?: string;
+  stackFilter?: string;
+  craftableOnly?: boolean;
+  adminTab?: string;
+}
 
 export interface PanelProps {
   hello: HelloMessage;
   tierPreset: TierPreset;
   effectiveParams: Record<string, Record<string, unknown>>;
+  lang?: UiLang;
+  browsingMode?: boolean;
+  selectedNetworkId?: string;
+  networks?: NetworkDirectoryItem[];
+  routeHint?: RouteHint;
+  onNavigate?: (navId: string, hint?: RouteHint) => void;
+  onSelectNetwork?: (networkId: string) => void;
+  onOpenTierDrawer?: () => void;
 }
 
 export interface PanelDefinition {

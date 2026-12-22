@@ -11,7 +11,7 @@
 
 | 分支 / 标签 | 说明 |
 |---|---|
-| `main`（当前 `1.0.0-alpha.9`） | 新一代 **GridDeck Core 微内核平台（Core API v2）+ `ext.ae`（AE-1/2/3）+ `ext.rts`（RTS-1/2 网页 RTS 沙盘）+ `ext.vehicle`（VEH-1 飞行无人机 + VEH-2 陆地履带车与网页直控）** |
+| `main`（当前 `2.0.0-alpha.1`） | 新一代 **GridDeck Core 2.0 微内核平台（Core API v3 · UI 2.0 · 自由仪表盘 · 9 项运维诊断中心与内置 JVM 热点分析）+ `ext.ae`（AE-1/2/3）+ `ext.rts`（RTS-1/2 网页 RTS 沙盘）+ `ext.vehicle`（VEH-1/2 无人机与陆地履带车）** |
 | `legacy/v0.3` / 标签 `v0.3.0` | 早期单体型 WebAE 原型归档（完整保留，可随时切回或下载 Release JAR） |
 
 ---
@@ -47,7 +47,8 @@
 | **RTS-2** | ✅ 已完成 (`v1.0.0-alpha.7`) | `ext.rts` 网页 RTS 强化：客户端真实方块贴图图集 ↔ 工业战术简模双视觉切换、45° 正交/自由透视双相机、左键框选/双击同类/1..9 编队/右键战术菜单、右下角 2D 战术小地图与 IndexedDB 3 级战争迷雾、节点插件化工具模块卡（软锤/检修/AE 联动）、GT5U 批量调度、跨扩展 `ae.craft.v1` 补货与持久化战术标记 `rts.marker.v1` |
 | **VEH-1** | ✅ 已完成 (`v1.0.0-alpha.8`) | `ext.vehicle` 独立飞行/悬停无人机扩展（Core 零改动、零 `ext.rts` 耦合）：`EntityScoutDrone` 四旋翼越障悬停（零隐式加载护栏）、Mk.I/Mk.II 部署物品与客户端渲染、按存档持久化索引、归属/电量/返航充电/配额校验、经由 `rts.anchor.v1` 自动同步移动视野锚点、公开 `vehicle.fleet.v1`、独立懒加载「无人机机库」与 RTS 沙盘 3D 跟随/右键派遣联动 |
 | **VEH-2** | ✅ 已完成 (`v1.0.0-alpha.9`) | `ext.vehicle` 陆地载具扩展：重型履带巡逻/勘探车（Mk.I r=14 / Mk.II r=18）、确定性地形贴合/1 格爬阶/熔岩悬崖防护/零隐式加载护栏、16 航点路径巡航、网页 WASD/悬浮方向盘方向直控（650ms 失联自动刹车）及 RTS 3D 实时跟随驾驶 |
-| **P5+ 生态** | ⏳ 规划中 | `ext.gt` 无线电网、`ext.screen` 光影友好拼接大屏、`ext.alerts` 规则告警、外置 JAR 加载器 |
+| **Wave 1 (2.0)** | ✅ 已完成 (`v2.0.0-alpha.1`) | Core API v3 平台升级 + 赛博工业 UI 2.0（20+2 侧边栏、中/EN、4 主题预设、浏览模式）+ 可拖拽自由仪表盘 + 9 项管理控制台（TPS/MSPT 分阶段性能诊断、内置零依赖 JVM 热点采样与对比、OP 服务端后台含高危二次确认与审计、Owner/Guest 访问令牌、AES-256-GCM 密钥库、多网络 ACL、资源中心、QQ 机器人 SPI 预留位） |
+| **Wave 2 ~ 5** | ⏳ 规划中 | Wave 2：`ext.gt` 无线电网/LSC 电力 + 全局 GT 机器 + 网络拓扑 4 视图 + 链接扫描器；Wave 3：全量配方库 (IndexedDB) + BetterQuesting 任务书 + 计划器/监视器绑定；Wave 4：告警引擎 + 双向聊天/截图；Wave 5：多模型 AI 助手全栈联动 |
 
 ---
 
@@ -57,6 +58,7 @@
 |---|---|---|
 | `/gd code` | 所有玩家 | 生成 5 分钟有效 6 位一次性网页登录码（控制台可用 `/gd code <玩家名>`） |
 | `/gd passwd <密码>` | 所有玩家 | 设置长期网页密码（PBKDF2-HMAC-SHA256 存储） |
+| `/gd token [guest <名>] [小时]` | 所有玩家 | 签发主人 (`gdo_`) 或只读访客 (`gdg_`) 访问令牌（`/gd token list` 查看，`/gd token revoke <id>` 撤销） |
 | `/gd ext list` | OP | 查看所有已发现扩展的状态、版本与运行时覆盖标记 |
 | `/gd ext enable <id> [persist]` | OP | 启用扩展（默认仅内存生效，加 `persist` 写入 `config/griddeck.cfg`） |
 | `/gd ext disable <id> [persist]` | OP | 关闭扩展（方块注册保留，不破坏存档） |
@@ -103,5 +105,6 @@ cd web && npm install && npm run build && cd ..
 - [RTS-2 网页 RTS 沙盘强化与工厂调度任务书](docs/GridDeck-Ext-RTS-2-任务书.md)
 - [VEH-1 飞行/悬停无人机扩展实施任务书](docs/GridDeck-Ext-VEH-1-任务书.md)
 - [VEH-2 陆地载具与网页方向直控实施任务书](docs/GridDeck-Ext-VEH-2-任务书.md)
+- [GridDeck 2.0 · Wave 1 平台底座与运维诊断中心任务书](docs/GridDeck-Wave1-任务书.md)
 - [GTNH 多版本实况与可行性调研报告](docs/GTNH多版本实况与GridDeck可行性调研报告.md)
 - [版本更新日志](CHANGELOG.md)

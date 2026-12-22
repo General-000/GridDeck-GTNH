@@ -33,6 +33,19 @@ export interface ServerLimits {
   maxSubscriptionsPerSession: number;
 }
 
+export interface NetworkDirectoryItem {
+  networkId: string;
+  sourceExt: string;
+  name: string;
+  owner: string;
+  status: 'healthy' | 'degraded' | 'failed' | 'unknown' | string;
+  stale: boolean;
+  lastCheckedAt: number;
+  sampleAgeMs: number;
+  allowedGuests: string[];
+  evidence?: Record<string, unknown>;
+}
+
 export interface HelloMessage {
   type: 'hello';
   protocolVersion: string;
@@ -43,11 +56,14 @@ export interface HelloMessage {
     name: string;
     op: boolean;
     opSource: string;
+    role?: 'OP' | 'OWNER' | 'GUEST' | string;
+    guestOwner?: string;
   };
   serverLimits: ServerLimits;
   extensions: HelloExtension[];
   capabilities: string[];
   effectiveParams: Record<string, Record<string, unknown>>;
+  networks?: NetworkDirectoryItem[];
 }
 
 export interface ScaleReportMessage {

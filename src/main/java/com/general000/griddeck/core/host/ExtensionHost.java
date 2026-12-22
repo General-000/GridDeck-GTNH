@@ -17,6 +17,8 @@ import org.apache.logging.log4j.Logger;
 import com.general000.griddeck.core.asset.AssetCacheService;
 import com.general000.griddeck.core.config.CoreConfig;
 import com.general000.griddeck.core.contract.ContractBus;
+import com.general000.griddeck.core.network.NetworkRegistry;
+import com.general000.griddeck.core.perf.PerfDiagnosticsProbe;
 import com.general000.griddeck.core.scheduler.CoreScheduler;
 import com.general000.griddeck.core.session.SessionManager;
 import com.general000.griddeck.core.spi.ExtensionState;
@@ -44,6 +46,8 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
     private final ContractBus contractBus;
     private final TierGovernor tierGovernor;
     private final AssetCacheService assetCache;
+    private volatile PerfDiagnosticsProbe perfProbe;
+    private volatile NetworkRegistry networkRegistry;
 
     private final Map<String, ExtensionContainer> containers = new ConcurrentHashMap<String, ExtensionContainer>();
     private final List<String> discoveryOrder = new ArrayList<String>();
@@ -65,6 +69,11 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
         this.scheduler.setFaultSink(this);
         this.contractBus.setFaultSink(this);
         this.contractBus.setOnContractProvided(contractKey -> reevaluateWaitingDeps());
+    }
+
+    public void attachTelemetry(PerfDiagnosticsProbe perfProbe, NetworkRegistry networkRegistry) {
+        this.perfProbe = perfProbe;
+        this.networkRegistry = networkRegistry;
     }
 
     public void setStateListener(StateListener listener) {
@@ -425,6 +434,7 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
         }
         ScopedContextImpl ctx = new ScopedContextImpl(
             coreApiVersion, c, config, scheduler, sessionManager, contractBus, tierGovernor, assetCache,
+            perfProbe, networkRegistry,
             () -> {
                 StateListener l = stateListener;
                 if (l != null) l.onCapabilitiesChanged();

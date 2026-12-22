@@ -106,6 +106,14 @@ public final class AeExtension implements GridDeckExtension {
                 .build()));
 
         // ---- AE-1 Read-Only Text RPC handlers ----
+        ctx.contracts().provide("ops.refresh", 1, ExecutionMode.ASYNC, payload -> CompletableFuture.supplyAsync(() -> {
+            try {
+                return ContractResult.ok(manager.forceRefreshAll());
+            } catch (Exception e) {
+                return ContractResult.error("REFRESH_FAILED", e.getMessage());
+            }
+        }));
+
         ctx.registerHandler("networks.list", (sid, user, op, payload) -> {
             Map<String, Object> m = new LinkedHashMap<String, Object>();
             m.put("available", Boolean.valueOf(bridge.isAvailable()));

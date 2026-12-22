@@ -9,6 +9,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 import com.general000.griddeck.GridDeckMod;
+import com.general000.griddeck.core.spi.ContractResult;
 import com.general000.griddeck.core.spi.ExecutionMode;
 import com.general000.griddeck.core.spi.GridDeckContext;
 import com.general000.griddeck.core.spi.GridDeckExtension;
@@ -106,6 +107,18 @@ public final class VehicleExtension implements GridDeckExtension {
         // Public host-verified cross-extension contract: vehicle.fleet.v1
         ctx.contracts().provideWithContext("fleet", 1, ExecutionMode.MAIN_THREAD,
             (callCtx, payload) -> CompletableFuture.completedFuture(coordinator.handleFleetContract(callCtx, payload)));
+
+        ctx.contracts().provide("ops.refresh", 1, ExecutionMode.MAIN_THREAD, payload -> {
+            long t0 = System.nanoTime();
+            java.util.Map<String, Object> fleet = coordinator.handleFleetList();
+            ctx.recordStageTiming("snapshot", "vehicle", System.nanoTime() - t0);
+            Object listObj = fleet != null ? fleet.get("vehicles") : null;
+            int count = (listObj instanceof java.util.Collection) ? ((java.util.Collection<?>) listObj).size() : 0;
+            ctx.recordCacheCount("vehicles", count);
+            java.util.Map<String, Object> m = new java.util.LinkedHashMap<String, Object>();
+            m.put("vehicles", Integer.valueOf(count));
+            return CompletableFuture.completedFuture(ContractResult.ok(m));
+        });
 
         // Text RPC Handlers
         ctx.registerHandler("fleet.list", (sid, user, op, payload) -> coordinator.handleFleetList());
