@@ -44,6 +44,10 @@ const loadAeOrderingPanel = () => import('./panels/ae/AeOrderingPanel');
 const loadGtPowerPanel = () => import('./panels/gt/PowerPanel');
 const loadGtMachinesPanel = () => import('./panels/gt/GtMachinesPanel');
 const loadGtScannerPanel = () => import('./panels/gt/LinkScannerPanel');
+const loadRecipesPanel = () => import('./panels/recipe/RecipesPanel');
+const loadQuestbookPanel = () => import('./panels/quest/QuestbookPanel');
+const loadPlannerPanel = () => import('./panels/planner/PlannerPanel');
+const loadMonitorPanel = () => import('./panels/monitor/MonitorBindingPanel');
 const loadRtsPanel = () => import('./panels/rts/RtsSandboxPanel');
 const loadVehiclePanel = () => import('./panels/vehicle/VehicleHangarPanel');
 
@@ -96,14 +100,14 @@ const NAV_ITEMS: NavItemDef[] = [
   { id: 'topology', icon: 'topology', section: 'ae' },
   { id: 'patterns', icon: 'patterns', section: 'ae' },
   { id: 'ordering', icon: 'ordering', section: 'ae' },
-  // GregTech & Industry (Power, GT Machines, Link Scanner LIVE in Wave 2)
+  // GregTech & Industry (ALL LIVE in Wave 3)
   { id: 'power', icon: 'power', section: 'gt' },
   { id: 'gt', icon: 'gt', section: 'gt' },
-  { id: 'recipes', icon: 'recipes', section: 'gt', waveBadge: 'W3' },
+  { id: 'recipes', icon: 'recipes', section: 'gt' },
   { id: 'scanner', icon: 'scanner', section: 'gt' },
-  { id: 'monitors', icon: 'monitors', section: 'gt', waveBadge: 'W3' },
-  { id: 'planner', icon: 'planner', section: 'gt', waveBadge: 'W3' },
-  { id: 'quests', icon: 'quests', section: 'gt', waveBadge: 'W3' },
+  { id: 'monitors', icon: 'monitors', section: 'gt' },
+  { id: 'planner', icon: 'planner', section: 'gt' },
+  { id: 'quests', icon: 'quests', section: 'gt' },
   // Collab & AI
   { id: 'chat', icon: 'chat', section: 'collab', waveBadge: 'W4' },
   { id: 'ai', icon: 'ai', section: 'collab', waveBadge: 'W5' },
@@ -120,7 +124,7 @@ export function App() {
   const [authed, setAuthed] = useState(false);
   const [allowLocal, setAllowLocal] = useState(false);
   const [wsEndpoint, setWsEndpoint] = useState('');
-  const [modVersion, setModVersion] = useState('2.0.0-alpha.2');
+  const [modVersion, setModVersion] = useState('2.0.0-alpha.3');
 
   const [prefs, setPrefs] = useState<UiPrefs>(() => loadUiPrefs());
   const [wsStatus, setWsStatus] = useState<'connecting' | 'open' | 'closed'>('closed');
@@ -341,6 +345,25 @@ export function App() {
       return (
         <PanelErrorBoundary key="vehicle.hangar" panelKey="vehicle.hangar">
           {getPanel('vehicle.hangar')!.render(sharedPanelProps)}
+        </PanelErrorBoundary>
+      );
+    }
+
+    // Wave 3 Panels: Recipes, Questbook, Planner, Monitor Binding
+    const wave3Map: Record<string, { extId: string; loader: () => Promise<{ default: ComponentType<PanelProps> }> }> = {
+      recipes: { extId: 'recipe', loader: loadRecipesPanel },
+      quests: { extId: 'quest', loader: loadQuestbookPanel },
+      planner: { extId: 'planner', loader: loadPlannerPanel },
+      monitors: { extId: 'monitor', loader: loadMonitorPanel }
+    };
+    if (wave3Map[activeNav]) {
+      const entry = wave3Map[activeNav];
+      if (!activeExtSet.has(entry.extId)) {
+        return <div class="card muted">扩展 <code>{entry.extId}</code> 当前未启用，可在管理控制台启用。</div>;
+      }
+      return (
+        <PanelErrorBoundary key={`w3-${activeNav}`} panelKey={`w3-${activeNav}`}>
+          <LazyPanel key={`lazy-w3-${activeNav}`} loader={entry.loader} props={sharedPanelProps} />
         </PanelErrorBoundary>
       );
     }

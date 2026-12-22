@@ -1,0 +1,1207 @@
+package com.general000.griddeck.ext.quest.service;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
+
+import com.general000.griddeck.core.spi.ContractResult;
+import com.general000.griddeck.core.spi.GridDeckContext;
+import com.general000.griddeck.ext.quest.bridge.QuestBridge;
+import com.general000.griddeck.ext.quest.model.QuestDetail;
+import com.general000.griddeck.ext.quest.model.QuestGraphData;
+import com.general000.griddeck.ext.quest.model.QuestGraphNode;
+import com.general000.griddeck.ext.quest.model.QuestItemRequirement;
+import com.general000.griddeck.ext.quest.model.QuestLineSummary;
+import com.general000.griddeck.ext.quest.model.QuestRewardDto;
+import com.general000.griddeck.ext.quest.model.QuestSubmitInput;
+import com.general000.griddeck.ext.quest.model.QuestTaskApplyResult;
+import com.general000.griddeck.ext.quest.model.QuestTaskDto;
+
+/**
+ * Core business service for {@code ext.quest} (BetterQuesting integration):
+ * <ul>
+ *   <li>Per-(player, questId) virtual escrow mutex preventing concurrent double-submits/double-claims.</li>
+ *   <li>AE stock enrichment via {@code ae.storage.query.v1} (zero cross-extension Java imports).</li>
+ *   <li>Detect-only completion without extraction, consume submission with atomic remainder refund via
+ *       {@code ae.storage.transfer.v1}, and topological prerequisite chain submission (max 16 quests).</li>
+ *   <li>Reward claim-to-AE with mandatory {@code simulate_inject} space pre-check before modulating.</li>
+ * </ul>
+ */
+public final class QuestCoordinatorService {
+
+    public static final String CONTRACT_AE_QUERY = "ae.storage.query.v1";
+    public static final String CONTRACT_AE_TRANSFER = "ae.storage.transfer.v1";
+    public static final int MAX_CHAIN_QUESTS = 16;
+
+    private static final long MAIN_THREAD_TIMEOUT_SEC = 5L;
+    private static final long CONTRACT_TIMEOUT_MS = 4500L;
+
+    private final GridDeckContext ctx;
+    private final QuestBridge bridge;
+    private final ConcurrentHashMap<String, ReentrantLock> escrowLocks = new ConcurrentHashMap<String, ReentrantLock>();
+
+    private static final class AeStockInfo {
+        final boolean available;
+        final boolean found;
+        final long count;
+        final boolean craftable;
+        final String effectiveKey;
+
+        AeStockInfo(boolean available, boolean found, long count, boolean craftable, String effectiveKey) {
+            this.available = available;
+            this.found = found;
+            this.count = count;
+            this.craftable = craftable;
+            this.effectiveKey = effectiveKey;
+        }
+    }
+
+    private static final class AeTransferOutcome {
+        final boolean ok;
+        final long transferred;
+        final long remaining;
+        final String nbtBase64;
+        final String message;
+
+        AeTransferOutcome(boolean ok, long transferred, long remaining, String nbtBase64, String message) {
+            this.ok = ok;
+            this.transferred = transferred;
+            this.remaining = remaining;
+            this.nbtBase64 = nbtBase64;
+            this.message = message;
+        }
+    }
+
+    private static final class EscrowEntry {
+        final int reqIndex;
+        final String stackType;
+        final String key;
+        final String displayName;
+        final long extractedCount;
+        final String nbtBase64;
+
+        EscrowEntry(int reqIndex, String stackType, String key, String displayName, long extractedCount,
+            String nbtBase64) {
+            this.reqIndex = reqIndex;
+            this.stackType = stackType;
+            this.key = key;
+            this.displayName = displayName;
+            this.extractedCount = extractedCount;
+            this.nbtBase64 = nbtBase64;
+        }
+    }
+
+    private static final class InjectedRewardEntry {
+        final String key;
+        final String iconKey;
+        final String displayName;
+        final long count;
+        final String nbtBase64;
+
+        InjectedRewardEntry(String key, String iconKey, String displayName, long count, String nbtBase64) {
+            this.key = key;
+            this.iconKey = iconKey;
+            this.displayName = displayName;
+            this.count = count;
+            this.nbtBase64 = nbtBase64;
+        }
+    }
+
+    public QuestCoordinatorService(GridDeckContext ctx, QuestBridge bridge) {
+        this.ctx = ctx;
+        this.bridge = bridge;
+    }
+
+    public boolean isBridgeAvailable() {
+        return bridge != null && bridge.isAvailable();
+    }
+
+    public Map<String, Object> listLines(String player) throws Exception {
+        long t0 = System.nanoTime();
+        String effPlayer = normalizePlayer(player);
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        if (!isBridgeAvailable()) {
+            out.put("available", Boolean.FALSE);
+            out.put("reason", bridge != null ? bridge.unavailableReason() : "BetterQuesting 不可用");
+            out.put("player", effPlayer);
+            out.put("totalLines", Integer.valueOf(0));
+            out.put("lines", Collections.emptyList());
+            return out;
+        }
+
+        List<QuestLineSummary> lines = ctx.runOnMainThread(() -> bridge.listQuestLinesOnMainThread(effPlayer))
+            .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+        if (lines == null) {
+            lines = Collections.emptyList();
+        }
+        ctx.recordStageTiming("snapshot", "quest.lines", System.nanoTime() - t0);
+        ctx.recordCacheCount("quest_lines", lines.size());
+
+        out.put("available", Boolean.TRUE);
+        out.put("player", effPlayer);
+        out.put("totalLines", Integer.valueOf(lines.size()));
+        out.put("lines", lines);
+        return out;
+    }
+
+    public Map<String, Object> getLineGraph(String lineId, String player) throws Exception {
+        if (isBlank(lineId)) {
+            throw new IllegalArgumentException("缺少 lineId");
+        }
+        long t0 = System.nanoTime();
+        String effPlayer = normalizePlayer(player);
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        if (!isBridgeAvailable()) {
+            out.put("available", Boolean.FALSE);
+            out.put("reason", bridge != null ? bridge.unavailableReason() : "BetterQuesting 不可用");
+            out.put("lineId", lineId.trim());
+            out.put("name", "");
+            out.put("description", "");
+            out.put("completedCount", Integer.valueOf(0));
+            out.put("totalCount", Integer.valueOf(0));
+            out.put("unclaimedCount", Integer.valueOf(0));
+            out.put("nodes", Collections.emptyList());
+            out.put("edges", Collections.emptyList());
+            return out;
+        }
+
+        QuestGraphData graph = ctx.runOnMainThread(
+            () -> bridge.getQuestLineGraphOnMainThread(lineId.trim(), effPlayer))
+            .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+        if (graph == null) {
+            throw new IllegalArgumentException("未找到指定的任务线: " + lineId.trim());
+        }
+        ctx.recordStageTiming("snapshot", "quest.graph", System.nanoTime() - t0);
+        ctx.recordCacheCount("quest_graph_nodes", graph.nodes.size());
+
+        out.put("available", Boolean.TRUE);
+        out.put("lineId", graph.lineId);
+        out.put("name", graph.name);
+        out.put("colorCode", graph.colorCode != null ? graph.colorCode : "");
+        out.put("description", graph.description != null ? graph.description : "");
+        out.put("completedCount", Integer.valueOf(graph.completedCount));
+        out.put("totalCount", Integer.valueOf(graph.totalCount));
+        out.put("unclaimedCount", Integer.valueOf(graph.unclaimedCount));
+        out.put("nodes", graph.nodes);
+        out.put("edges", graph.edges);
+        return out;
+    }
+
+    public Map<String, Object> getQuestDetail(String questId, String bridgeId, String player) throws Exception {
+        if (isBlank(questId)) {
+            throw new IllegalArgumentException("缺少 questId");
+        }
+        long t0 = System.nanoTime();
+        String effPlayer = normalizePlayer(player);
+        if (!isBridgeAvailable()) {
+            Map<String, Object> unavail = new LinkedHashMap<String, Object>();
+            unavail.put("available", Boolean.FALSE);
+            unavail.put("aeAvailable", Boolean.FALSE);
+            unavail.put("questId", questId.trim());
+            unavail.put("reason", bridge != null ? bridge.unavailableReason() : "BetterQuesting 不可用");
+            return unavail;
+        }
+
+        QuestDetail detail = ctx.runOnMainThread(
+            () -> bridge.getQuestDetailOnMainThread(questId.trim(), effPlayer))
+            .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+        if (detail == null) {
+            throw new IllegalArgumentException("未找到指定任务: " + questId.trim());
+        }
+
+        boolean aeQueryAvail = ctx.contracts() != null && ctx.contracts().isAvailable(CONTRACT_AE_QUERY);
+        Map<String, AeStockInfo> stockCache = new HashMap<String, AeStockInfo>();
+
+        if (detail.tasks != null) {
+            for (QuestTaskDto task : detail.tasks) {
+                if (task == null || task.items == null) continue;
+                boolean isItemOrFluid = QuestTaskDto.TYPE_RETRIEVAL.equals(task.type)
+                    || QuestTaskDto.TYPE_FLUID.equals(task.type);
+                if (!isItemOrFluid) continue;
+                for (QuestItemRequirement req : task.items) {
+                    if (req == null) continue;
+                    req.remaining = Math.max(0L, req.required - req.progress);
+                    if (aeQueryAvail && !isBlank(req.key)) {
+                        String cacheKey = req.key + "|" + (task.ignoreNbt ? "1" : "0");
+                        AeStockInfo info = stockCache.get(cacheKey);
+                        if (info == null) {
+                            info = queryAeStock(bridgeId, req.key, req.iconKey, task.ignoreNbt);
+                            stockCache.put(cacheKey, info);
+                        }
+                        req.aeStock = info.count;
+                        req.craftableInAe = info.craftable;
+                    } else {
+                        req.aeStock = 0L;
+                        req.craftableInAe = false;
+                    }
+                    long neededForCheck = task.consume ? req.remaining : req.required;
+                    req.enoughInAe = task.completed || req.remaining <= 0L
+                        || (aeQueryAvail && req.aeStock >= neededForCheck);
+                }
+            }
+        }
+
+        ctx.recordStageTiming("snapshot", "quest.detail", System.nanoTime() - t0);
+
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        out.put("available", Boolean.TRUE);
+        out.put("aeAvailable", Boolean.valueOf(aeQueryAvail));
+        out.put("bridgeId", bridgeId != null ? bridgeId.trim() : "");
+        out.put("player", effPlayer);
+        out.put("questId", detail.questId);
+        out.put("name", detail.name);
+        out.put("colorCode", detail.colorCode != null ? detail.colorCode : "");
+        out.put("description", detail.description != null ? detail.description : "");
+        out.put("isMain", Boolean.valueOf(detail.isMain));
+        out.put("iconKey", detail.iconKey != null ? detail.iconKey : "");
+        out.put("state", detail.state);
+        out.put("taskLogic", detail.taskLogic != null ? detail.taskLogic : "AND");
+        out.put("questLogic", detail.questLogic != null ? detail.questLogic : "AND");
+        out.put("repeatable", Boolean.valueOf(detail.repeatable));
+        out.put("canSubmit", Boolean.valueOf(detail.canSubmit));
+        out.put("canClaimToAe", Boolean.valueOf(detail.canClaimToAe));
+        out.put("claimBlockReason", detail.claimBlockReason != null ? detail.claimBlockReason : "");
+        out.put("prereqs", detail.prereqs);
+        out.put("prereqDetails", detail.prereqDetails);
+        out.put("tasks", detail.tasks);
+        out.put("rewards", detail.rewards);
+        return out;
+    }
+
+    /**
+     * Submits a quest task (or all incomplete submittable tasks when {@code taskIndex < 0}),
+     * optionally resolving and submitting incomplete prerequisites in topological order (max 16).
+     */
+    public Map<String, Object> submitQuestTask(String questId, int taskIndex, String bridgeId, boolean chainPrereqs,
+        String player, boolean isGuest) throws Exception {
+        if (isGuest || isGuestPlayer(player)) {
+            throw new SecurityException("访客只读会话不允许提交任务");
+        }
+        if (isBlank(questId)) {
+            throw new IllegalArgumentException("缺少 questId");
+        }
+        String effPlayer = normalizePlayer(player);
+        if (effPlayer.isEmpty()) {
+            throw new IllegalArgumentException("缺少玩家名");
+        }
+        if (!isBridgeAvailable()) {
+            return errorMap("extension_unavailable", bridge != null ? bridge.unavailableReason() : "BetterQuesting 不可用");
+        }
+
+        String targetQuestId = questId.trim();
+        QuestDetail targetDetail = fetchQuestDetail(targetQuestId, effPlayer);
+        if (targetDetail == null) {
+            return errorMap("not_found", "未找到指定任务: " + targetQuestId);
+        }
+        if (isCompletedState(targetDetail.state)) {
+            Map<String, Object> done = errorMap("already_completed", "该任务已完成，无需重复提交");
+            done.put("state", targetDetail.state);
+            return done;
+        }
+
+        List<String> executionOrder;
+        if (chainPrereqs) {
+            executionOrder = resolveTopologicalChain(targetQuestId, effPlayer);
+            if (executionOrder == null) {
+                return errorMap("chain_limit_exceeded",
+                    "链式前置未完成任务超过单次安全上限 (" + MAX_CHAIN_QUESTS + ")，请先分步完成前置章节");
+            }
+        } else {
+            executionOrder = Collections.singletonList(targetQuestId);
+        }
+
+        List<ReentrantLock> acquired = tryAcquireEscrowLocks(effPlayer, executionOrder);
+        if (acquired == null) {
+            return errorMap("busy", "该任务（或前置任务）正在执行提交/领奖，请勿并发重复操作");
+        }
+
+        List<String> completedQuests = new ArrayList<String>();
+        List<Map<String, Object>> submittedTasks = new ArrayList<Map<String, Object>>();
+        List<Map<String, Object>> refundedAll = new ArrayList<Map<String, Object>>();
+
+        try {
+            String latestTargetState = targetDetail.state;
+
+            for (int qi = 0; qi < executionOrder.size(); qi++) {
+                String currentQuestId = executionOrder.get(qi);
+                boolean isFinalTarget = currentQuestId.equals(targetQuestId);
+                int requestedTaskIdx = isFinalTarget ? taskIndex : -1;
+
+                QuestDetail current = fetchQuestDetail(currentQuestId, effPlayer);
+                if (current == null) {
+                    return failSubmit("not_found", "未找到任务: " + currentQuestId, latestTargetState,
+                        completedQuests, submittedTasks, refundedAll, null);
+                }
+                if (isCompletedState(current.state)) {
+                    if (isFinalTarget) latestTargetState = current.state;
+                    continue;
+                }
+                if (QuestGraphNode.STATE_LOCKED.equals(current.state)) {
+                    return failSubmit("quest_locked",
+                        "任务「" + current.name + "」尚未解锁，请先完成其前置条件",
+                        latestTargetState, completedQuests, submittedTasks, refundedAll, null);
+                }
+
+                List<QuestTaskDto> targetTasks = selectTasksToSubmit(current, requestedTaskIdx);
+                if (targetTasks == null) {
+                    return failSubmit("invalid_task", "指定的任务子项索引无效: " + requestedTaskIdx,
+                        latestTargetState, completedQuests, submittedTasks, refundedAll, null);
+                }
+                if (targetTasks.isEmpty()) {
+                    return failSubmit("unsupported_task",
+                        "任务「" + current.name + "」没有可通过网页提交的未完成子项",
+                        latestTargetState, completedQuests, submittedTasks, refundedAll, null);
+                }
+
+                for (QuestTaskDto task : targetTasks) {
+                    if (task.completed) continue;
+                    Map<String, Object> taskOutcome = executeSingleTaskSubmit(
+                        currentQuestId, current.name, task, bridgeId, effPlayer, submittedTasks, refundedAll);
+                    if (!Boolean.TRUE.equals(taskOutcome.get("ok"))) {
+                        String code = String.valueOf(taskOutcome.get("code"));
+                        String msg = String.valueOf(taskOutcome.get("message"));
+                        Object missing = taskOutcome.get("missing");
+                        return failSubmit(code, msg, latestTargetState,
+                            completedQuests, submittedTasks, refundedAll, missing);
+                    }
+                    String updatedState = taskOutcome.get("newQuestState") != null
+                        ? String.valueOf(taskOutcome.get("newQuestState")) : current.state;
+                    if (isFinalTarget) {
+                        latestTargetState = updatedState;
+                    }
+                    if (Boolean.TRUE.equals(taskOutcome.get("questCompleted")) || isCompletedState(updatedState)) {
+                        if (!completedQuests.contains(currentQuestId)) {
+                            completedQuests.add(currentQuestId);
+                        }
+                        break;
+                    }
+                }
+
+                // Refresh final state if needed
+                QuestDetail after = fetchQuestDetail(currentQuestId, effPlayer);
+                if (after != null) {
+                    if (isFinalTarget) {
+                        latestTargetState = after.state;
+                    }
+                    if (isCompletedState(after.state) && !completedQuests.contains(currentQuestId)) {
+                        completedQuests.add(currentQuestId);
+                    }
+                    if (!isFinalTarget && !isCompletedState(after.state)) {
+                        return failSubmit("prereq_incomplete",
+                            "前置任务「" + after.name + "」未能全部完成，已停止后续链式提交",
+                            latestTargetState, completedQuests, submittedTasks, refundedAll, null);
+                    }
+                }
+            }
+
+            Map<String, Object> ok = new LinkedHashMap<String, Object>();
+            ok.put("ok", Boolean.TRUE);
+            ok.put("questId", targetQuestId);
+            ok.put("state", latestTargetState);
+            ok.put("completedQuests", completedQuests);
+            ok.put("submittedTasks", submittedTasks);
+            ok.put("refunded", refundedAll);
+            ok.put("message", completedQuests.size() > 1
+                ? ("链式提交成功，共完成 " + completedQuests.size() + " 个任务")
+                : "任务提交成功");
+            return ok;
+        } finally {
+            releaseLocks(acquired);
+        }
+    }
+
+    /**
+     * Claims a quest's rewards directly into the AE network.
+     * <p>
+     * Strict safety invariants:
+     * <ol>
+     *   <li>Rejects GUEST callers.</li>
+     *   <li>Only permits {@code state == UNCLAIMED} and ALL rewards being resolvable {@code item} or {@code choice}.</li>
+     *   <li>Runs {@code simulate_inject} for EVERY reward item first; aborts cleanly leaving quest {@code UNCLAIMED}
+     *       if ANY item fails AE space verification.</li>
+     *   <li>Injects all reward items, then marks quest claimed and syncs party in BetterQuesting (with extract rollback
+     *       if concurrent AE fill or BQ mark failure occurs).</li>
+     * </ol>
+     */
+    public Map<String, Object> claimQuestRewardToAe(String questId, String bridgeId,
+        Map<Integer, Integer> choiceSelections, String player, boolean isGuest) throws Exception {
+        if (isGuest || isGuestPlayer(player)) {
+            throw new SecurityException("访客只读会话不允许领取任务奖励");
+        }
+        if (isBlank(questId)) {
+            throw new IllegalArgumentException("缺少 questId");
+        }
+        String effPlayer = normalizePlayer(player);
+        if (effPlayer.isEmpty()) {
+            throw new IllegalArgumentException("缺少玩家名");
+        }
+        if (!isBridgeAvailable()) {
+            return errorMap("extension_unavailable", bridge != null ? bridge.unavailableReason() : "BetterQuesting 不可用");
+        }
+        if (ctx.contracts() == null || !ctx.contracts().isAvailable(CONTRACT_AE_TRANSFER)) {
+            return errorMap("ae_unavailable", "AE 存储存取契约 (ae.storage.transfer.v1) 不可用，无法领取奖励至 AE");
+        }
+
+        String targetQuestId = questId.trim();
+        List<ReentrantLock> acquired = tryAcquireEscrowLocks(effPlayer, Collections.singletonList(targetQuestId));
+        if (acquired == null) {
+            return errorMap("busy", "该任务正在执行提交/领奖，请勿重复点击");
+        }
+
+        try {
+            QuestDetail detail = fetchQuestDetail(targetQuestId, effPlayer);
+            if (detail == null) {
+                return errorMap("not_found", "未找到指定任务: " + targetQuestId);
+            }
+            if (!QuestGraphNode.STATE_UNCLAIMED.equals(detail.state)) {
+                Map<String, Object> err = errorMap("invalid_state",
+                    "当前任务状态为 " + detail.state + "，仅 UNCLAIMED 状态可领取奖励");
+                err.put("state", detail.state);
+                return err;
+            }
+            if (detail.rewards == null || detail.rewards.isEmpty()) {
+                Map<String, Object> err = errorMap("no_rewards", "该任务没有可领取的奖励");
+                err.put("state", detail.state);
+                return err;
+            }
+
+            // 1. Validate EVERY reward is resolvable item or choice
+            List<QuestItemRequirement> resolvedRewards = new ArrayList<QuestItemRequirement>();
+            for (QuestRewardDto rw : detail.rewards) {
+                if (rw == null) continue;
+                if (QuestRewardDto.TYPE_ITEM.equals(rw.type)) {
+                    if (!rw.aeClaimable || rw.items == null || rw.items.isEmpty()) {
+                        Map<String, Object> err = errorMap("unsupported_reward",
+                            "物品奖励包含无法解析的条目，请在游戏内领取");
+                        err.put("state", QuestGraphNode.STATE_UNCLAIMED);
+                        return err;
+                    }
+                    for (QuestItemRequirement it : rw.items) {
+                        if (it == null || isBlank(it.key) || it.required <= 0L) {
+                            Map<String, Object> err = errorMap("unsupported_reward",
+                                "物品奖励包含无效物品，请在游戏内领取");
+                            err.put("state", QuestGraphNode.STATE_UNCLAIMED);
+                            return err;
+                        }
+                        resolvedRewards.add(it);
+                    }
+                } else if (QuestRewardDto.TYPE_CHOICE.equals(rw.type)) {
+                    if (!rw.aeClaimable || rw.items == null || rw.items.isEmpty()) {
+                        Map<String, Object> err = errorMap("unsupported_reward",
+                            "多选一奖励无法解析，请在游戏内领取");
+                        err.put("state", QuestGraphNode.STATE_UNCLAIMED);
+                        return err;
+                    }
+                    Integer picked = null;
+                    if (choiceSelections != null) {
+                        picked = choiceSelections.get(Integer.valueOf(rw.index));
+                        if (picked == null) {
+                            picked = choiceSelections.get(Integer.valueOf(rw.rewardId));
+                        }
+                    }
+                    if (picked == null) {
+                        if (rw.items.size() == 1) {
+                            picked = Integer.valueOf(0);
+                        } else {
+                            Map<String, Object> err = errorMap("choice_required",
+                                "请先为多选一奖励 #" + rw.index + " 选择一项");
+                            err.put("state", QuestGraphNode.STATE_UNCLAIMED);
+                            err.put("rewardIndex", Integer.valueOf(rw.index));
+                            return err;
+                        }
+                    }
+                    int idx = picked.intValue();
+                    if (idx < 0 || idx >= rw.items.size()) {
+                        Map<String, Object> err = errorMap("invalid_choice",
+                            "多选一奖励选项索引越界: " + idx);
+                        err.put("state", QuestGraphNode.STATE_UNCLAIMED);
+                        return err;
+                    }
+                    QuestItemRequirement chosen = rw.items.get(idx);
+                    if (chosen == null || isBlank(chosen.key) || chosen.required <= 0L) {
+                        Map<String, Object> err = errorMap("unsupported_reward",
+                            "选中的多选一奖励物品无法解析，请在游戏内领取");
+                        err.put("state", QuestGraphNode.STATE_UNCLAIMED);
+                        return err;
+                    }
+                    resolvedRewards.add(chosen);
+                } else {
+                    Map<String, Object> err = errorMap("unsupported_reward",
+                        "该任务包含非物品奖励 (" + (rw.className != null ? rw.className : rw.type)
+                            + ")，无法领取至 AE，请在游戏内领取");
+                    err.put("state", QuestGraphNode.STATE_UNCLAIMED);
+                    return err;
+                }
+            }
+
+            if (resolvedRewards.isEmpty()) {
+                Map<String, Object> err = errorMap("no_rewards", "没有可写入 AE 的奖励物品");
+                err.put("state", QuestGraphNode.STATE_UNCLAIMED);
+                return err;
+            }
+
+            // 2. Simulate inject ALL rewards FIRST (aggregate identical item stacks to catch combined space limits!)
+            Map<String, QuestItemRequirement> simItemMap = new LinkedHashMap<String, QuestItemRequirement>();
+            Map<String, Long> simCountMap = new LinkedHashMap<String, Long>();
+            for (QuestItemRequirement item : resolvedRewards) {
+                String aggKey = item.key + "|" + (item.nbtBase64 != null ? item.nbtBase64 : "");
+                if (!simItemMap.containsKey(aggKey)) {
+                    simItemMap.put(aggKey, item);
+                    simCountMap.put(aggKey, Long.valueOf(item.required));
+                } else {
+                    long prev = simCountMap.get(aggKey).longValue();
+                    simCountMap.put(aggKey, Long.valueOf(prev + item.required));
+                }
+            }
+            for (Map.Entry<String, QuestItemRequirement> simEntry : simItemMap.entrySet()) {
+                QuestItemRequirement item = simEntry.getValue();
+                long totalCount = simCountMap.get(simEntry.getKey()).longValue();
+                AeTransferOutcome sim = transferAe(bridgeId, "simulate_inject", item.key, totalCount, item.nbtBase64);
+                if (!sim.ok || sim.remaining > 0L || sim.transferred < totalCount) {
+                    Map<String, Object> err = errorMap("ae_space_insufficient",
+                        "AE 存储空间不足，无法存入奖励「" + safeLabel(item.displayName, item.key)
+                            + "」x" + totalCount + "，已取消领取（任务仍为可领取状态）");
+                    err.put("state", QuestGraphNode.STATE_UNCLAIMED);
+                    err.put("failedKey", item.key);
+                    err.put("failedItem", safeLabel(item.displayName, item.key));
+                    err.put("remaining", Long.valueOf(sim.remaining));
+                    return err;
+                }
+            }
+
+            // 3. Modulate inject ALL rewards into AE (track for rollback on concurrent fill)
+            List<InjectedRewardEntry> injected = new ArrayList<InjectedRewardEntry>(resolvedRewards.size());
+            for (QuestItemRequirement item : resolvedRewards) {
+                AeTransferOutcome inj = transferAe(bridgeId, "inject", item.key, item.required, item.nbtBase64);
+                if (inj.transferred > 0L) {
+                    injected.add(new InjectedRewardEntry(
+                        item.key, item.iconKey, safeLabel(item.displayName, item.key), inj.transferred, item.nbtBase64));
+                }
+                if (!inj.ok || inj.remaining > 0L || inj.transferred < item.required) {
+                    rollbackInjectedRewards(bridgeId, injected);
+                    Map<String, Object> err = errorMap("ae_inject_failed",
+                        "AE 并发写满，未能完整存入「" + safeLabel(item.displayName, item.key)
+                            + "」，已回滚已写入奖励且任务保持未领取状态");
+                    err.put("state", QuestGraphNode.STATE_UNCLAIMED);
+                    return err;
+                }
+            }
+
+            // 4. Mark claimed & sync party in BetterQuesting on main thread
+            boolean marked = false;
+            Throwable markErr = null;
+            try {
+                Boolean res = ctx.runOnMainThread(
+                    () -> Boolean.valueOf(bridge.markQuestClaimedAndSyncPartyOnMainThread(targetQuestId, effPlayer)))
+                    .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+                marked = Boolean.TRUE.equals(res);
+            } catch (Throwable t) {
+                markErr = t;
+            }
+
+            if (!marked) {
+                rollbackInjectedRewards(bridgeId, injected);
+                String reason = markErr != null && markErr.getMessage() != null
+                    ? markErr.getMessage() : "BetterQuesting 拒绝标记已领取";
+                Map<String, Object> err = errorMap("claim_mark_failed",
+                    "标记任务已领取失败 (" + reason + ")，已尝试从 AE 撤回奖励以防复制");
+                err.put("state", QuestGraphNode.STATE_UNCLAIMED);
+                return err;
+            }
+
+            List<Map<String, Object>> claimedItems = new ArrayList<Map<String, Object>>(injected.size());
+            for (InjectedRewardEntry e : injected) {
+                Map<String, Object> row = new LinkedHashMap<String, Object>();
+                row.put("key", e.key);
+                row.put("iconKey", e.iconKey != null ? e.iconKey : "");
+                row.put("displayName", e.displayName);
+                row.put("count", Long.valueOf(e.count));
+                claimedItems.add(row);
+            }
+
+            Map<String, Object> ok = new LinkedHashMap<String, Object>();
+            ok.put("ok", Boolean.TRUE);
+            ok.put("questId", targetQuestId);
+            ok.put("state", QuestGraphNode.STATE_COMPLETED);
+            ok.put("claimedItems", claimedItems);
+            ok.put("message", "已成功将 " + claimedItems.size() + " 项任务奖励存入 AE 网络");
+            return ok;
+        } finally {
+            releaseLocks(acquired);
+        }
+    }
+
+    public Map<String, Object> buildRefreshSummary() throws Exception {
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        boolean avail = isBridgeAvailable();
+        out.put("available", Boolean.valueOf(avail));
+        out.put("aeQueryAvailable", Boolean.valueOf(ctx.contracts() != null && ctx.contracts().isAvailable(CONTRACT_AE_QUERY)));
+        out.put("aeTransferAvailable", Boolean.valueOf(ctx.contracts() != null && ctx.contracts().isAvailable(CONTRACT_AE_TRANSFER)));
+        if (avail) {
+            List<QuestLineSummary> lines = ctx.runOnMainThread(() -> bridge.listQuestLinesOnMainThread(""))
+                .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+            Integer totalQuests = ctx.runOnMainThread(() -> Integer.valueOf(bridge.getTotalQuestCountOnMainThread()))
+                .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+            out.put("totalLines", Integer.valueOf(lines != null ? lines.size() : 0));
+            out.put("totalQuests", totalQuests != null ? totalQuests : Integer.valueOf(0));
+        } else {
+            out.put("totalLines", Integer.valueOf(0));
+            out.put("totalQuests", Integer.valueOf(0));
+            out.put("reason", bridge != null ? bridge.unavailableReason() : "");
+        }
+        return out;
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> handleQueryContract(Object payload) throws Exception {
+        String action = "summary";
+        String player = "";
+        String lineId = null;
+        String questId = null;
+        String bridgeId = null;
+
+        if (payload instanceof Map) {
+            Map<?, ?> m = (Map<?, ?>) payload;
+            if (m.get("action") != null) action = String.valueOf(m.get("action")).trim();
+            if (m.get("player") != null) player = String.valueOf(m.get("player")).trim();
+            if (m.get("lineId") != null) lineId = String.valueOf(m.get("lineId")).trim();
+            if (m.get("questId") != null) questId = String.valueOf(m.get("questId")).trim();
+            if (m.get("bridgeId") != null) bridgeId = String.valueOf(m.get("bridgeId")).trim();
+        } else if (payload instanceof String) {
+            player = ((String) payload).trim();
+        }
+
+        if ("graph".equalsIgnoreCase(action) || (!isBlank(lineId) && isBlank(questId))) {
+            return getLineGraph(lineId, player);
+        }
+        if ("detail".equalsIgnoreCase(action) || !isBlank(questId)) {
+            return getQuestDetail(questId, bridgeId, player);
+        }
+        Map<String, Object> linesRes = listLines(player);
+        if ("lines".equalsIgnoreCase(action)) {
+            return linesRes;
+        }
+        int totalQuests = 0;
+        int totalCompleted = 0;
+        int totalUnclaimed = 0;
+        Object rawLines = linesRes.get("lines");
+        if (rawLines instanceof List) {
+            for (QuestLineSummary s : (List<QuestLineSummary>) rawLines) {
+                totalQuests += s.totalCount;
+                totalCompleted += s.completedCount;
+                totalUnclaimed += s.unclaimedCount;
+            }
+        }
+        linesRes.put("totalQuests", Integer.valueOf(totalQuests));
+        linesRes.put("completedQuests", Integer.valueOf(totalCompleted));
+        linesRes.put("unclaimedQuests", Integer.valueOf(totalUnclaimed));
+        return linesRes;
+    }
+
+    // ---- Task Submission Core ----
+
+    private Map<String, Object> executeSingleTaskSubmit(String questId, String questName, QuestTaskDto task,
+        String bridgeId, String player, List<Map<String, Object>> submittedTasks,
+        List<Map<String, Object>> refundedAll) throws Exception {
+
+        if (QuestTaskDto.TYPE_CHECKBOX.equals(task.type)) {
+            QuestTaskApplyResult res = ctx.runOnMainThread(
+                () -> bridge.markCheckboxCompleteOnMainThread(questId, task.index, player))
+                .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+            if (res == null || !res.ok) {
+                return errorMap("submit_failed", res != null ? res.message : "复选框提交失败");
+            }
+            recordSubmittedTask(submittedTasks, questId, task, res);
+            return taskOkMap(res);
+        }
+
+        if (!QuestTaskDto.TYPE_RETRIEVAL.equals(task.type) && !QuestTaskDto.TYPE_FLUID.equals(task.type)) {
+            return errorMap("unsupported_task",
+                "任务「" + questName + "」的子项 #" + task.index + " (" + task.className + ") 不支持网页提交");
+        }
+
+        if (ctx.contracts() == null || !ctx.contracts().isAvailable(CONTRACT_AE_QUERY)) {
+            return errorMap("ae_unavailable", "AE 库存查询契约 (ae.storage.query.v1) 不可用");
+        }
+
+        // Case A: Detect-only (consume == false) -> verify AE stock >= required, NEVER extract!
+        if (!task.consume) {
+            List<Map<String, Object>> missing = new ArrayList<Map<String, Object>>();
+            if (task.items != null) {
+                for (QuestItemRequirement req : task.items) {
+                    if (req == null || isBlank(req.key)) continue;
+                    AeStockInfo stock = queryAeStock(bridgeId, req.key, req.iconKey, task.ignoreNbt);
+                    if (!stock.available || stock.count < req.required) {
+                        missing.add(missingEntry(req, req.required, stock.count));
+                    }
+                }
+            }
+            if (!missing.isEmpty()) {
+                Map<String, Object> err = errorMap("insufficient_stock",
+                    "AE 库存不足以完成检测任务「" + questName + "」（无需消耗，仅需达到检测数量）");
+                err.put("missing", missing);
+                return err;
+            }
+            QuestTaskApplyResult res = ctx.runOnMainThread(
+                () -> bridge.markDetectTaskCompleteOnMainThread(questId, task.index, player))
+                .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+            if (res == null || !res.ok) {
+                return errorMap("submit_failed", res != null ? res.message : "检测任务标记失败");
+            }
+            recordSubmittedTask(submittedTasks, questId, task, res);
+            return taskOkMap(res);
+        }
+
+        // Case B: Consume == true -> Virtual Escrow (check -> extract -> apply on main thread -> refund unconsumed!)
+        if (!ctx.contracts().isAvailable(CONTRACT_AE_TRANSFER)) {
+            return errorMap("ae_unavailable", "AE 存储存取契约 (ae.storage.transfer.v1) 不可用");
+        }
+
+        List<QuestItemRequirement> neededReqs = new ArrayList<QuestItemRequirement>();
+        Map<Integer, String> effectiveKeyByReq = new HashMap<Integer, String>();
+        List<Map<String, Object>> missing = new ArrayList<Map<String, Object>>();
+
+        if (task.items != null) {
+            for (QuestItemRequirement req : task.items) {
+                if (req == null) continue;
+                long needed = Math.max(0L, req.required - req.progress);
+                if (needed <= 0L) continue;
+                if (isBlank(req.key)) {
+                    missing.add(missingEntry(req, needed, 0L));
+                    continue;
+                }
+                AeStockInfo stock = queryAeStock(bridgeId, req.key, req.iconKey, task.ignoreNbt);
+                if (!stock.available || stock.count < needed) {
+                    missing.add(missingEntry(req, needed, stock.count));
+                } else {
+                    neededReqs.add(req);
+                    effectiveKeyByReq.put(Integer.valueOf(req.index), stock.effectiveKey);
+                }
+            }
+        }
+        if (!missing.isEmpty()) {
+            Map<String, Object> err = errorMap("insufficient_stock",
+                "AE 库存不足，无法提交任务「" + questName + "」");
+            err.put("missing", missing);
+            return err;
+        }
+
+        // Extract every needed requirement into virtual escrow
+        List<EscrowEntry> escrow = new ArrayList<EscrowEntry>(neededReqs.size());
+        for (QuestItemRequirement req : neededReqs) {
+            long needed = Math.max(0L, req.required - req.progress);
+            String effKey = effectiveKeyByReq.get(Integer.valueOf(req.index));
+            if (isBlank(effKey)) effKey = req.key;
+            String reqNbt = task.ignoreNbt ? null : req.nbtBase64;
+
+            AeTransferOutcome ext = transferAe(bridgeId, "extract", effKey, needed, reqNbt);
+            String extractedNbt = !isBlank(ext.nbtBase64) ? ext.nbtBase64 : reqNbt;
+            if (ext.transferred > 0L) {
+                escrow.add(new EscrowEntry(
+                    req.index, req.stackType, effKey, safeLabel(req.displayName, effKey),
+                    ext.transferred, extractedNbt));
+            }
+            if (!ext.ok || ext.transferred < needed) {
+                // Concurrent depletion mid-extraction -> immediately refund everything extracted so far!
+                refundEscrowEntries(bridgeId, escrow, null, refundedAll);
+                return errorMap("extract_failed",
+                    "从 AE 提取「" + safeLabel(req.displayName, effKey)
+                        + "」不足 (" + ext.transferred + "/" + needed + ")，已全额退回已提取物品");
+            }
+        }
+
+        // Convert escrow entries to QuestSubmitInput list
+        List<QuestSubmitInput> inputs = new ArrayList<QuestSubmitInput>(escrow.size());
+        for (EscrowEntry e : escrow) {
+            inputs.add(new QuestSubmitInput(e.reqIndex, e.stackType, e.key, e.extractedCount, e.nbtBase64));
+        }
+
+        // Apply to BetterQuesting on main thread (catch ANY exception to guarantee 100% refund!)
+        QuestTaskApplyResult applyRes = null;
+        Throwable applyErr = null;
+        try {
+            applyRes = ctx.runOnMainThread(
+                () -> bridge.submitTaskOnMainThread(questId, task.index, inputs, player))
+                .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+        } catch (Throwable t) {
+            applyErr = t;
+            if (ctx.logger() != null) {
+                ctx.logger().warn("[ext.quest] BQ submitTaskOnMainThread threw for quest={}, refunding escrow", questId, t);
+            }
+        }
+
+        // Atomic escrow settlement: refund EVERY unconsumed remainder immediately!
+        if (applyErr != null || applyRes == null) {
+            refundEscrowEntries(bridgeId, escrow, null, refundedAll);
+            String msg = applyErr != null && applyErr.getMessage() != null
+                ? applyErr.getMessage() : "BetterQuesting 任务提交无响应";
+            return errorMap("submit_error", "任务提交发生异常 (" + msg + ")，已将全部提取物品退回 AE");
+        }
+
+        refundEscrowEntries(bridgeId, escrow, applyRes, refundedAll);
+
+        if (!applyRes.ok) {
+            return errorMap("submit_rejected",
+                !isBlank(applyRes.message) ? applyRes.message : "BetterQuesting 拒绝了本次提交，未消耗物品已退回 AE");
+        }
+
+        recordSubmittedTask(submittedTasks, questId, task, applyRes);
+        return taskOkMap(applyRes);
+    }
+
+    private void refundEscrowEntries(String bridgeId, List<EscrowEntry> escrow, QuestTaskApplyResult applyRes,
+        List<Map<String, Object>> refundedAll) {
+        for (EscrowEntry e : escrow) {
+            long toRefund;
+            if (applyRes == null) {
+                toRefund = e.extractedCount;
+            } else {
+                Long explicitUnconsumed = applyRes.unconsumedByReqIndex != null
+                    ? applyRes.unconsumedByReqIndex.get(Integer.valueOf(e.reqIndex))
+                    : null;
+                if (explicitUnconsumed != null) {
+                    toRefund = Math.max(0L, Math.min(e.extractedCount, explicitUnconsumed.longValue()));
+                } else {
+                    Long consumed = applyRes.consumedByReqIndex != null
+                        ? applyRes.consumedByReqIndex.get(Integer.valueOf(e.reqIndex))
+                        : null;
+                    long used = consumed != null ? Math.max(0L, consumed.longValue()) : 0L;
+                    toRefund = Math.max(0L, e.extractedCount - used);
+                }
+            }
+            if (toRefund <= 0L) {
+                continue;
+            }
+            AeTransferOutcome refundRes = transferAe(bridgeId, "inject", e.key, toRefund, e.nbtBase64);
+            Map<String, Object> rec = new LinkedHashMap<String, Object>();
+            rec.put("key", e.key);
+            rec.put("displayName", e.displayName);
+            rec.put("requestedRefund", Long.valueOf(toRefund));
+            rec.put("refunded", Long.valueOf(refundRes.transferred));
+            rec.put("remaining", Long.valueOf(refundRes.remaining));
+            rec.put("ok", Boolean.valueOf(refundRes.ok && refundRes.remaining == 0L));
+            refundedAll.add(rec);
+
+            if (!refundRes.ok || refundRes.remaining > 0L) {
+                if (ctx.logger() != null) {
+                    ctx.logger().error(
+                        "[ext.quest] CRITICAL: AE escrow refund incomplete for key={} requested={} refunded={} rem={} msg={}",
+                        e.key, Long.valueOf(toRefund), Long.valueOf(refundRes.transferred),
+                        Long.valueOf(refundRes.remaining), refundRes.message);
+                }
+            }
+        }
+    }
+
+    private void rollbackInjectedRewards(String bridgeId, List<InjectedRewardEntry> injected) {
+        for (int i = injected.size() - 1; i >= 0; i--) {
+            InjectedRewardEntry e = injected.get(i);
+            try {
+                AeTransferOutcome ext = transferAe(bridgeId, "extract", e.key, e.count, e.nbtBase64);
+                if (!ext.ok || ext.transferred < e.count) {
+                    if (ctx.logger() != null) {
+                        ctx.logger().error(
+                            "[ext.quest] CRITICAL: Reward rollback extract incomplete for key={} count={} extracted={}",
+                            e.key, Long.valueOf(e.count), Long.valueOf(ext.transferred));
+                    }
+                }
+            } catch (Throwable t) {
+                if (ctx.logger() != null) {
+                    ctx.logger().error("[ext.quest] CRITICAL: Reward rollback extract threw for key={}", e.key, t);
+                }
+            }
+        }
+    }
+
+    /**
+     * Resolves incomplete prerequisite quests in topological order (prerequisites before dependents),
+     * capped at {@link #MAX_CHAIN_QUESTS} total incomplete quests. Returns {@code null} if limit exceeded.
+     */
+    private List<String> resolveTopologicalChain(String targetQuestId, String player) throws Exception {
+        List<String> order = new ArrayList<String>();
+        Set<String> visited = new LinkedHashSet<String>();
+        Set<String> visiting = new LinkedHashSet<String>();
+        Map<String, QuestDetail> cache = new HashMap<String, QuestDetail>();
+
+        if (!dfsPrereq(targetQuestId, player, order, visited, visiting, cache)) {
+            return null;
+        }
+        return order;
+    }
+
+    private boolean dfsPrereq(String qId, String player, List<String> order, Set<String> visited,
+        Set<String> visiting, Map<String, QuestDetail> cache) throws Exception {
+        if (visited.contains(qId) || visiting.contains(qId)) {
+            return true;
+        }
+        QuestDetail d = cache.get(qId);
+        if (d == null) {
+            d = fetchQuestDetail(qId, player);
+            if (d == null) {
+                return true;
+            }
+            cache.put(qId, d);
+        }
+        if (isCompletedState(d.state)) {
+            visited.add(qId);
+            return true;
+        }
+
+        visiting.add(qId);
+        if (d.prereqs != null) {
+            for (String pId : d.prereqs) {
+                if (isBlank(pId)) continue;
+                if (!dfsPrereq(pId.trim(), player, order, visited, visiting, cache)) {
+                    return false;
+                }
+            }
+        }
+        visiting.remove(qId);
+        visited.add(qId);
+
+        if (order.size() >= MAX_CHAIN_QUESTS) {
+            return false;
+        }
+        order.add(qId);
+        return true;
+    }
+
+    private QuestDetail fetchQuestDetail(String questId, String player) throws Exception {
+        return ctx.runOnMainThread(() -> bridge.getQuestDetailOnMainThread(questId, player))
+            .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+    }
+
+    private static List<QuestTaskDto> selectTasksToSubmit(QuestDetail detail, int requestedTaskIdx) {
+        if (detail.tasks == null) {
+            return Collections.emptyList();
+        }
+        if (requestedTaskIdx >= 0) {
+            if (requestedTaskIdx >= detail.tasks.size()) {
+                return null;
+            }
+            return Collections.singletonList(detail.tasks.get(requestedTaskIdx));
+        }
+        List<QuestTaskDto> out = new ArrayList<QuestTaskDto>();
+        for (QuestTaskDto t : detail.tasks) {
+            if (t != null && !t.completed) {
+                out.add(t);
+            }
+        }
+        return out;
+    }
+
+    // ---- AE Cross-Extension Contract Helpers ----
+
+    private AeStockInfo queryAeStock(String bridgeId, String key, String iconKey, boolean ignoreNbt) {
+        if (ctx.contracts() == null || !ctx.contracts().isAvailable(CONTRACT_AE_QUERY) || isBlank(key)) {
+            return new AeStockInfo(false, false, 0L, false, key);
+        }
+        AeStockInfo primary = invokeAeQuery(bridgeId, key);
+        if (primary.count > 0L || !ignoreNbt || isBlank(iconKey) || iconKey.equals(key)) {
+            return primary;
+        }
+        AeStockInfo fallback = invokeAeQuery(bridgeId, iconKey);
+        return fallback.count > primary.count ? fallback : primary;
+    }
+
+    private AeStockInfo invokeAeQuery(String bridgeId, String key) {
+        Map<String, Object> req = new LinkedHashMap<String, Object>();
+        if (!isBlank(bridgeId)) {
+            req.put("bridgeId", bridgeId.trim());
+        }
+        req.put("key", key.trim());
+        try {
+            ContractResult cr = ctx.contracts().call(CONTRACT_AE_QUERY, req, CONTRACT_TIMEOUT_MS)
+                .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+            if (cr == null || !cr.isOk() || !(cr.getData() instanceof Map)) {
+                return new AeStockInfo(false, false, 0L, false, key.trim());
+            }
+            Map<?, ?> data = (Map<?, ?>) cr.getData();
+            boolean found = Boolean.TRUE.equals(data.get("found"));
+            long count = data.get("count") instanceof Number ? ((Number) data.get("count")).longValue() : 0L;
+            boolean craftable = Boolean.TRUE.equals(data.get("craftable"));
+            return new AeStockInfo(true, found, Math.max(0L, count), craftable, key.trim());
+        } catch (Throwable t) {
+            if (ctx.logger() != null) {
+                ctx.logger().debug("[ext.quest] ae.storage.query.v1 failed for key={}: {}", key, t.getMessage());
+            }
+            return new AeStockInfo(false, false, 0L, false, key.trim());
+        }
+    }
+
+    private AeTransferOutcome transferAe(String bridgeId, String action, String key, long count, String nbtBase64) {
+        if (count <= 0L) {
+            return new AeTransferOutcome(true, 0L, 0L, nbtBase64, "");
+        }
+        if (ctx.contracts() == null || !ctx.contracts().isAvailable(CONTRACT_AE_TRANSFER)) {
+            return new AeTransferOutcome(false, 0L, count, null, "ae.storage.transfer.v1 不可用");
+        }
+        Map<String, Object> req = new LinkedHashMap<String, Object>();
+        if (!isBlank(bridgeId)) {
+            req.put("bridgeId", bridgeId.trim());
+        }
+        req.put("action", action);
+        req.put("key", key);
+        req.put("count", Long.valueOf(count));
+        if (!isBlank(nbtBase64)) {
+            req.put("nbtBase64", nbtBase64.trim());
+        }
+        try {
+            ContractResult cr = ctx.contracts().call(CONTRACT_AE_TRANSFER, req, CONTRACT_TIMEOUT_MS)
+                .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+            if (cr == null || !cr.isOk()) {
+                String msg = cr != null && cr.getErrorMessage() != null ? cr.getErrorMessage() : "AE 契约调用失败";
+                return new AeTransferOutcome(false, 0L, count, null, msg);
+            }
+            if (!(cr.getData() instanceof Map)) {
+                return new AeTransferOutcome(false, 0L, count, null, "AE 契约返回格式异常");
+            }
+            Map<?, ?> data = (Map<?, ?>) cr.getData();
+            boolean ok = Boolean.TRUE.equals(data.get("ok"));
+            long remaining;
+            long transferred;
+            if (data.get("transferred") instanceof Number) {
+                transferred = Math.max(0L, ((Number) data.get("transferred")).longValue());
+                remaining = data.get("remaining") instanceof Number
+                    ? Math.max(0L, ((Number) data.get("remaining")).longValue())
+                    : Math.max(0L, count - transferred);
+            } else if (data.get("remaining") instanceof Number) {
+                remaining = Math.max(0L, ((Number) data.get("remaining")).longValue());
+                transferred = ok ? Math.max(0L, count - remaining) : 0L;
+            } else {
+                transferred = ok ? count : 0L;
+                remaining = ok ? 0L : count;
+            }
+            String retNbt = data.get("nbtBase64") != null ? String.valueOf(data.get("nbtBase64")) : null;
+            String msg = data.get("message") != null ? String.valueOf(data.get("message")) : "";
+            return new AeTransferOutcome(ok, transferred, remaining, retNbt, msg);
+        } catch (Throwable t) {
+            return new AeTransferOutcome(false, 0L, count, null,
+                t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName());
+        }
+    }
+
+    // ---- Virtual Escrow Mutex Helpers ----
+
+    private List<ReentrantLock> tryAcquireEscrowLocks(String player, List<String> questIds) {
+        List<String> sortedKeys = new ArrayList<String>(questIds.size());
+        Set<String> dedup = new LinkedHashSet<String>();
+        String pNorm = player.trim().toLowerCase(Locale.ROOT);
+        for (String qId : questIds) {
+            String key = pNorm + "|" + qId.trim().toLowerCase(Locale.ROOT);
+            if (dedup.add(key)) {
+                sortedKeys.add(key);
+            }
+        }
+        Collections.sort(sortedKeys);
+
+        List<ReentrantLock> acquired = new ArrayList<ReentrantLock>(sortedKeys.size());
+        for (String key : sortedKeys) {
+            ReentrantLock lock = escrowLocks.computeIfAbsent(key, k -> new ReentrantLock());
+            if (!lock.tryLock()) {
+                releaseLocks(acquired);
+                return null;
+            }
+            acquired.add(lock);
+        }
+        return acquired;
+    }
+
+    private static void releaseLocks(List<ReentrantLock> locks) {
+        if (locks == null) return;
+        for (int i = locks.size() - 1; i >= 0; i--) {
+            try {
+                locks.get(i).unlock();
+            } catch (IllegalMonitorStateException ignored) {}
+        }
+    }
+
+    // ---- Static Formatting / Utility Helpers ----
+
+    private static void recordSubmittedTask(List<Map<String, Object>> submittedTasks, String questId,
+        QuestTaskDto task, QuestTaskApplyResult res) {
+        Map<String, Object> row = new LinkedHashMap<String, Object>();
+        row.put("questId", questId);
+        row.put("taskIndex", Integer.valueOf(task.index));
+        row.put("type", task.type);
+        row.put("consume", Boolean.valueOf(task.consume));
+        row.put("taskCompleted", Boolean.valueOf(res.taskCompleted));
+        row.put("questCompleted", Boolean.valueOf(res.questCompleted));
+        submittedTasks.add(row);
+    }
+
+    private static Map<String, Object> taskOkMap(QuestTaskApplyResult res) {
+        Map<String, Object> m = new LinkedHashMap<String, Object>();
+        m.put("ok", Boolean.TRUE);
+        m.put("taskCompleted", Boolean.valueOf(res.taskCompleted));
+        m.put("questCompleted", Boolean.valueOf(res.questCompleted));
+        m.put("newQuestState", res.newQuestState);
+        return m;
+    }
+
+    private static Map<String, Object> failSubmit(String code, String message, String state,
+        List<String> completedQuests, List<Map<String, Object>> submittedTasks,
+        List<Map<String, Object>> refunded, Object missing) {
+        Map<String, Object> m = errorMap(code, message);
+        m.put("state", state != null ? state : "");
+        m.put("completedQuests", completedQuests);
+        m.put("submittedTasks", submittedTasks);
+        m.put("refunded", refunded);
+        if (missing != null) {
+            m.put("missing", missing);
+        }
+        return m;
+    }
+
+    private static Map<String, Object> missingEntry(QuestItemRequirement req, long needed, long available) {
+        Map<String, Object> m = new LinkedHashMap<String, Object>();
+        m.put("key", req.key != null ? req.key : "");
+        m.put("iconKey", req.iconKey != null ? req.iconKey : "");
+        m.put("displayName", safeLabel(req.displayName, req.key));
+        m.put("needed", Long.valueOf(needed));
+        m.put("available", Long.valueOf(available));
+        m.put("deficit", Long.valueOf(Math.max(0L, needed - available)));
+        m.put("unit", req.unit != null ? req.unit : "");
+        return m;
+    }
+
+    private static Map<String, Object> errorMap(String code, String message) {
+        Map<String, Object> m = new LinkedHashMap<String, Object>();
+        m.put("ok", Boolean.FALSE);
+        m.put("code", code);
+        m.put("message", message != null ? message : code);
+        return m;
+    }
+
+    private static boolean isCompletedState(String state) {
+        return QuestGraphNode.STATE_COMPLETED.equals(state) || QuestGraphNode.STATE_UNCLAIMED.equals(state);
+    }
+
+    public static boolean isGuestPlayer(String player) {
+        if (isBlank(player)) return true;
+        String lower = player.trim().toLowerCase(Locale.ROOT);
+        return "guest".equals(lower) || lower.startsWith("guest@") || lower.startsWith("guest:");
+    }
+
+    private static String normalizePlayer(String player) {
+        return player == null ? "" : player.trim();
+    }
+
+    private static String safeLabel(String displayName, String fallback) {
+        if (!isBlank(displayName)) return displayName.trim();
+        return fallback != null ? fallback : "";
+    }
+
+    private static boolean isBlank(String s) {
+        return s == null || s.trim().isEmpty();
+    }
+}

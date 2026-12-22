@@ -580,8 +580,18 @@ public final class MessageRouter {
             } else if ("platform.resources.stats".equals(type)) {
                 result.put("assets", assetCache != null ? assetCache.getStats() : Collections.emptyMap());
                 result.put("secretsCount", Integer.valueOf(secretVault != null ? secretVault.count() : 0));
-                result.put("recipeCache", Collections.singletonMap("status", "Wave 3 预留 (IndexedDB + 服务端分块配方库)"));
-                result.put("worldmapCache", Collections.singletonMap("status", "Wave 2 预留 (世界地图与 AE 透视层)"));
+                ExtensionContainer recipeExt = extensionHost.getContainer("recipe");
+                Map<String, Object> recipeCacheMap = new LinkedHashMap<String, Object>();
+                recipeCacheMap.put("status", recipeExt != null && recipeExt.isActive()
+                    ? "已启用（服务端 400 条/块磁盘索引 + 浏览器 IndexedDB 本地检索）"
+                    : "未启用 (ext.recipe)");
+                result.put("recipeCache", recipeCacheMap);
+                ExtensionContainer aeExt = extensionHost.getContainer("ae");
+                Map<String, Object> worldmapCacheMap = new LinkedHashMap<String, Object>();
+                worldmapCacheMap.put("status", aeExt != null && aeExt.isActive()
+                    ? "已启用（AE2 网络拓扑 2D 世界透视层 + 3D RTS 联动）"
+                    : "未启用 (ext.ae)");
+                result.put("worldmapCache", worldmapCacheMap);
             } else if ("platform.resources.clear".equals(type)) {
                 String target = getString(payload, "target");
                 int removed = 0;
@@ -710,7 +720,18 @@ public final class MessageRouter {
             || a.contains("resume") || a.contains("craft") || a.contains("encode") || a.contains("insert")
             || a.contains("write") || a.contains("delete") || a.contains("remove") || a.contains("toggle")
             || a.contains("repair") || a.contains("restock") || a.contains("dispatch") || a.contains("drive")
-            || a.contains("recall") || a.contains("hover") || a.contains("marker.add") || a.contains("settings.set");
+            || a.contains("recall") || a.contains("hover") || a.contains("rebuild") || a.contains("clear")
+            || a.contains("claim") || a.contains("create") || a.contains("update") || a.contains("save")
+            || a.contains("overwrite") || a.contains("swap") || a.contains("stash") || a.contains("teleport")
+            || a.contains("upload") || a.contains("confirm") || a.contains("exec") || a.contains("spawn")
+            || a.contains("recover")
+            || a.endsWith(".add") || a.contains(".add.")
+            || a.endsWith(".set") || a.contains(".set.")
+            || a.endsWith(".pin") || a.contains(".pin.")
+            || a.endsWith(".pop") || a.contains(".pop.")
+            || a.endsWith(".send") || a.contains(".send.")
+            || a.endsWith(".ack") || a.contains(".ack.")
+            || a.endsWith(".test") || a.contains(".test.");
     }
 
     private static String getString(JsonObject obj, String key) {

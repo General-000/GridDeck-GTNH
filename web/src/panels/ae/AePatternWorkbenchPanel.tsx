@@ -194,6 +194,80 @@ export default function AePatternWorkbenchPanel({
 
   useEffect(() => {
     loadNetworks();
+    try {
+      const raw = sessionStorage.getItem('griddeck_pattern_import');
+      if (raw) {
+        sessionStorage.removeItem('griddeck_pattern_import');
+        const parsed = asRec(JSON.parse(raw));
+        const impMode = asStr(parsed.mode) === 'crafting' ? 'crafting' : 'processing';
+        const impInputs = asArr(parsed.inputs).map((it) => {
+          const r = asRec(it);
+          const st = asStr(r.stackType, 'item');
+          return {
+            key: asStr(r.key),
+            displayName: asStr(r.displayName, asStr(r.key)),
+            enName: asStr(r.enName) || undefined,
+            iconKey: asStr(r.iconKey),
+            stackType: st,
+            unit: asStr(r.unit, st === 'fluid' ? 'mB' : ''),
+            count: Math.max(1, asNum(r.count, 1)),
+            slot: asNum(r.slot, -1)
+          };
+        }).filter((s) => s.key);
+        const impOutputs = asArr(parsed.outputs).map((it) => {
+          const r = asRec(it);
+          const st = asStr(r.stackType, 'item');
+          return {
+            key: asStr(r.key),
+            displayName: asStr(r.displayName, asStr(r.key)),
+            enName: asStr(r.enName) || undefined,
+            iconKey: asStr(r.iconKey),
+            stackType: st,
+            unit: asStr(r.unit, st === 'fluid' ? 'mB' : ''),
+            count: Math.max(1, asNum(r.count, 1))
+          };
+        }).filter((s) => s.key);
+
+        if (impInputs.length > 0 || impOutputs.length > 0) {
+          setEditingTarget(null);
+          const catName = asStr(parsed.categoryName, asStr(parsed.category, 'Recipe'));
+          const mainOut = impOutputs[0]?.displayName || catName;
+          if (impMode === 'crafting') {
+            setMode('crafting');
+            const nextGrid: Array<StackRef | null> = Array(9).fill(null);
+            impInputs.slice(0, 9).forEach((s, idx) => {
+              const targetSlot = s.slot >= 0 && s.slot < 9 && !nextGrid[s.slot] ? s.slot : idx;
+              nextGrid[targetSlot] = {
+                key: s.key,
+                displayName: s.displayName,
+                enName: s.enName,
+                iconKey: s.iconKey,
+                stackType: 'item',
+                unit: '',
+                count: 1
+              };
+            });
+            setCraftGrid(nextGrid);
+            setNotice(
+              isEn
+                ? `Imported crafting recipe "${mainOut}" (${catName}) into 3×3 editor.`
+                : `已从配方库导入「${mainOut}」（${catName}）至 3×3 合成样板编辑器。`
+            );
+          } else {
+            setMode('processing');
+            setProcInputs(impInputs.slice(0, 18).map(({ slot: _slot, ...rest }) => rest));
+            setProcOutputs(impOutputs.slice(0, 6));
+            setNotice(
+              isEn
+                ? `Imported processing recipe "${mainOut}" (${catName}) into 9×3 editor.`
+                : `已从配方库导入「${mainOut}」（${catName}）至 9×3 处理样板编辑器。`
+            );
+          }
+        }
+      }
+    } catch {
+      // ignore malformed sessionStorage import payload
+    }
   }, []);
 
   useEffect(() => {

@@ -1,0 +1,42 @@
+package com.general000.griddeck.ext.quest.bridge;
+
+import java.util.List;
+
+import com.general000.griddeck.ext.quest.model.QuestDetail;
+import com.general000.griddeck.ext.quest.model.QuestGraphData;
+import com.general000.griddeck.ext.quest.model.QuestLineSummary;
+import com.general000.griddeck.ext.quest.model.QuestSubmitInput;
+import com.general000.griddeck.ext.quest.model.QuestTaskApplyResult;
+
+/**
+ * Pure Java bridge contract isolating BetterQuesting reflection and Minecraft 1.7.10 server types
+ * strictly inside {@code ext/quest/bridge/}.
+ * <p>
+ * All {@code *OnMainThread} methods MUST be invoked on the Minecraft server main thread via
+ * {@code ctx.runOnMainThread(...)}.
+ */
+public interface QuestBridge {
+
+    boolean isAvailable();
+
+    String unavailableReason();
+
+    String resolvePlayerUuid(String playerName);
+
+    List<QuestLineSummary> listQuestLinesOnMainThread(String playerName);
+
+    QuestGraphData getQuestLineGraphOnMainThread(String lineId, String playerName);
+
+    QuestDetail getQuestDetailOnMainThread(String questId, String playerName);
+
+    QuestTaskApplyResult markCheckboxCompleteOnMainThread(String questId, int taskIndex, String playerName);
+
+    QuestTaskApplyResult markDetectTaskCompleteOnMainThread(String questId, int taskIndex, String playerName);
+
+    QuestTaskApplyResult submitTaskOnMainThread(String questId, int taskIndex, List<QuestSubmitInput> inputs,
+        String playerName);
+
+    boolean markQuestClaimedAndSyncPartyOnMainThread(String questId, String playerName);
+
+    int getTotalQuestCountOnMainThread();
+}

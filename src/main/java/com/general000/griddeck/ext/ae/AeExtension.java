@@ -479,6 +479,25 @@ public final class AeExtension implements GridDeckExtension {
         // 3. Read-only contract: ae.power.query.v1 (MAIN_THREAD, for cross-extension Power Monitor)
         ctx.contracts().provide("power.query", 1, ExecutionMode.MAIN_THREAD,
             payload -> CompletableFuture.completedFuture(ContractResult.ok(manager.queryPowerOnMainThread(payload))));
+
+        // 4. Storage transfer contract: ae.storage.transfer.v1 (MAIN_THREAD, for Questbook Escrow / Rewards & AI Withdraw)
+        ctx.contracts().provide("storage.transfer", 1, ExecutionMode.MAIN_THREAD, payload -> {
+            if (!(payload instanceof Map)) {
+                return CompletableFuture.completedFuture(ContractResult.error("INVALID_PAYLOAD", "Expected Map payload"));
+            }
+            Map<?, ?> mp = (Map<?, ?>) payload;
+            String bId = mp.get("bridgeId") != null ? String.valueOf(mp.get("bridgeId")) : null;
+            String action = mp.get("action") != null ? String.valueOf(mp.get("action")) : "extract";
+            String key = mp.get("key") != null ? String.valueOf(mp.get("key")) : null;
+            long cnt = mp.get("count") instanceof Number ? ((Number) mp.get("count")).longValue() : 1L;
+            String nbtB64 = mp.get("nbtBase64") != null ? String.valueOf(mp.get("nbtBase64")) : null;
+            try {
+                return CompletableFuture.completedFuture(
+                    ContractResult.ok(workbenchBridge.transferStorageOnMainThread(bId, action, key, cnt, nbtB64)));
+            } catch (Exception e) {
+                return CompletableFuture.completedFuture(ContractResult.error("TRANSFER_FAILED", e.getMessage()));
+            }
+        });
     }
 
     @Override

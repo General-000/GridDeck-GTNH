@@ -1902,6 +1902,128 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
         return -1;
     }
 
+    @Override
+    public Map<String, Object> transferStorageOnMainThread(String bridgeId, String action, String key, long count,
+        String nbtBase64) {
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        if (count <= 0L) {
+            out.put("ok", Boolean.TRUE);
+            out.put("transferred", Long.valueOf(0L));
+            out.put("remaining", Long.valueOf(0L));
+            return out;
+        }
+        String targetBridge = bridgeId;
+        if (targetBridge == null || targetBridge.trim().isEmpty()) {
+            for (TileAeBridge b : BridgeAnchorRegistry.listAll()) {
+                if (b != null && b.isBridgeActive() && b.getActiveGrid() != null) {
+                    targetBridge = b.getBridgeId();
+                    break;
+                }
+            }
+        }
+        TileAeBridge te = requireActiveBridge(targetBridge);
+        IGrid grid = te.getActiveGrid();
+        IStorageGrid sg = grid.getCache(IStorageGrid.class);
+        if (sg == null) {
+            out.put("ok", Boolean.FALSE);
+            out.put("transferred", Long.valueOf(0L));
+            out.put("remaining", Long.valueOf(count));
+            out.put("message", "AE2 存储网格不可用");
+            return out;
+        }
+        appeng.api.networking.security.BaseActionSource src = te.getActionSource();
+        Actionable mode = "simulate_inject".equalsIgnoreCase(action) ? Actionable.SIMULATE : Actionable.MODULATE;
+
+        if (key != null && key.trim().startsWith("fluid:")) {
+            IMEMonitor<IAEFluidStack> fMon = getFluidMonitor(sg);
+            IAEStack<?> resolved = resolveAnyStack(sg, key, count);
+            if (fMon == null || !(resolved instanceof IAEFluidStack)) {
+                out.put("ok", Boolean.FALSE);
+                out.put("transferred", Long.valueOf(0L));
+                out.put("remaining", Long.valueOf(count));
+                out.put("message", "无法解析流体或 AE2 流体存储不可用: " + key);
+                return out;
+            }
+            IAEFluidStack req = ((IAEFluidStack) resolved).copy();
+            req.setStackSize(count);
+            if ("extract".equalsIgnoreCase(action)) {
+                IAEFluidStack got = fMon.extractItems(req, Actionable.MODULATE, src);
+                long moved = got != null ? got.getStackSize() : 0L;
+                out.put("ok", Boolean.valueOf(moved > 0L));
+                out.put("transferred", Long.valueOf(moved));
+                out.put("remaining", Long.valueOf(Math.max(0L, count - moved)));
+                return out;
+            }
+            IAEFluidStack leftover = fMon.injectItems(req, mode, src);
+            long rem = leftover != null ? leftover.getStackSize() : 0L;
+            long moved = Math.max(0L, count - rem);
+            out.put("ok", Boolean.valueOf(rem == 0L));
+            out.put("transferred", Long.valueOf(moved));
+            out.put("remaining", Long.valueOf(rem));
+            return out;
+        }
+
+        IMEMonitor<IAEItemStack> iMon = getItemMonitor(sg);
+        if (iMon == null) {
+            out.put("ok", Boolean.FALSE);
+            out.put("transferred", Long.valueOf(0L));
+            out.put("remaining", Long.valueOf(count));
+            out.put("message", "AE2 物品存储不可用");
+            return out;
+        }
+        IAEItemStack req = null;
+        if (nbtBase64 != null && !nbtBase64.trim().isEmpty()) {
+            try {
+                byte[] bytes = java.util.Base64.getDecoder().decode(nbtBase64.trim());
+                NBTTagCompound tag = net.minecraft.nbt.CompressedStreamTools.readCompressed(new java.io.ByteArrayInputStream(bytes));
+                ItemStack exact = ItemStack.loadItemStackFromNBT(tag);
+                if (exact != null) {
+                    req = AEApi.instance().storage().createItemStack(exact);
+                }
+            } catch (Exception ignored) {}
+        }
+        if (req == null) {
+            req = resolveItemStack(iMon, key);
+        }
+        if (req == null) {
+            out.put("ok", Boolean.FALSE);
+            out.put("transferred", Long.valueOf(0L));
+            out.put("remaining", Long.valueOf(count));
+            out.put("message", "无法解析物品: " + key);
+            return out;
+        }
+        req = req.copy();
+        req.setStackSize(count);
+
+        if ("extract".equalsIgnoreCase(action)) {
+            IAEItemStack got = iMon.extractItems(req, Actionable.MODULATE, src);
+            long moved = got != null ? got.getStackSize() : 0L;
+            out.put("ok", Boolean.valueOf(moved > 0L));
+            out.put("transferred", Long.valueOf(moved));
+            out.put("remaining", Long.valueOf(Math.max(0L, count - moved)));
+            if (got != null && got.getItemStack() != null) {
+                try {
+                    NBTTagCompound tag = new NBTTagCompound();
+                    ItemStack one = got.getItemStack().copy();
+                    one.stackSize = 1;
+                    one.writeToNBT(tag);
+                    java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                    net.minecraft.nbt.CompressedStreamTools.writeCompressed(tag, bos);
+                    out.put("nbtBase64", java.util.Base64.getEncoder().encodeToString(bos.toByteArray()));
+                } catch (Exception ignored) {}
+            }
+            return out;
+        }
+
+        IAEItemStack leftover = iMon.injectItems(req, mode, src);
+        long rem = leftover != null ? leftover.getStackSize() : 0L;
+        long moved = Math.max(0L, count - rem);
+        out.put("ok", Boolean.valueOf(rem == 0L));
+        out.put("transferred", Long.valueOf(moved));
+        out.put("remaining", Long.valueOf(rem));
+        return out;
+    }
+
     private static String safeString(String s) {
         return s == null ? "" : s;
     }

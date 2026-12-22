@@ -546,23 +546,23 @@ export default function AeTopologyPanel({ lang, selectedNetworkId, onSelectNetwo
     const trunkCount = Math.max(1, Math.min(6, Math.ceil((topo?.totalUsedChannels || 1) / 32)));
     const laneCount = Math.min(8, Math.max(4, pods.length));
     const podCount = Math.max(1, pods.length);
-    const svgH = Math.max(360, podCount * 58 + 50);
+    const svgH = Math.max(380, podCount * 60 + 70);
     const svgW = 860;
-    const midY = svgH / 2;
+    const midY = svgH / 2 + 10;
 
     const trunks = Array.from({ length: trunkCount }, (_, i) => {
-      const y = trunkCount === 1 ? midY : 70 + (i / (trunkCount - 1)) * (svgH - 140);
+      const y = trunkCount === 1 ? midY : 76 + (i / (trunkCount - 1)) * (svgH - 136);
       const load = Math.max(0, Math.min(32, (topo?.totalUsedChannels || 0) - i * 32));
       return { id: i, x: 245, y, load };
     });
 
     const lanes = Array.from({ length: laneCount }, (_, i) => {
-      const y = laneCount === 1 ? midY : 52 + (i / (laneCount - 1)) * (svgH - 104);
+      const y = laneCount === 1 ? midY : 60 + (i / (laneCount - 1)) * (svgH - 104);
       return { id: i, x: 455, y, parentIdx: i % trunkCount };
     });
 
     const podNodes = pods.map((pod, i) => {
-      const y = podCount === 1 ? midY : 44 + (i / Math.max(1, podCount - 1)) * (svgH - 88);
+      const y = podCount === 1 ? midY : 60 + (i / Math.max(1, podCount - 1)) * (svgH - 104);
       return { pod, x: 645, y, laneIdx: i % laneCount };
     });
 

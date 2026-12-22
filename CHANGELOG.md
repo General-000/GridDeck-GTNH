@@ -2,6 +2,23 @@
 
 All notable changes to **GridDeck（网格中枢）** are documented in this file.
 
+## [2.0.0-alpha.3] - 2026-12-22 (Wave 3: 纯 GTNH 2.9.0 原版 · `ext.recipe` 分块配方库 + `ext.quest` BetterQuesting 任务书 + `ext.planner` 计划器 + `ext.monitor` 监视器绑定)
+
+### Added & Changed
+- **跨扩展安全物料转移契约 (`ext.ae` `ae.storage.transfer.v1`)**：
+  - `ext.ae` 公开 `ae.storage.transfer.v1`（支持物品与流体的 `extract` / `inject` / `simulate_inject` 及 NBT 匹配），使任务书等外部扩展无需任何 `ext.ae` Java 编译依赖即可安全与 AE 网络交互。
+- **全新独立扩展 `ext.recipe`（纯反射采集 GT5U + 原版配方 · 零额外 Mod 依赖）**：
+  - 服务端纯反射扫描 `RecipeMap.ALL_RECIPE_MAPS`、`CraftingManager` 与 `FurnaceRecipes`，按 400 条/块落盘分块并启用 8 块内存 LRU 上限，提供 `ext.recipe.meta/rebuild/clear/chunk/search` 与跨扩展契约 `recipe.search.v1`、`recipe.ops.refresh.v1`。
+  - 前端 `RecipesPanel` + 零依赖 `recipeDb.ts`（IndexedDB `griddeck_recipes_v1`）：支持分块进度条与取消同步、本地毫秒级中英拼音模糊检索、多分类筛查、紧凑/详细/按产物合并三视图，以及 **一键「导入样板编辑器」直填三栏样板工作台**。
+- **全新独立扩展 `ext.quest`（纯反射适配 GTNH 2.9.0 原版 BetterQuesting `3.8.92`）**：
+  - 全反射读取 `QuestDatabase` / `QuestLineDatabase` / `PartyManager` 与任务/奖励模型；支持多章节列表、前置依赖拓扑图谱（主线菱形节点、外部前置虚线幽灵节点、悬停关联高亮）及任务材料与 AE 实时库存对比。
+  - **AE 虚拟托管 Escrow 原子事务**：每个 `(player, quest)` 独立互斥锁保护提交与领奖，提交前从 AE 提取失败或退还余额自动原路回滚，领奖至 AE 前强制 `simulate_inject` 防溢预检；公开契约 `quest.query.v1`、`quest.ops.refresh.v1`。
+- **全新独立扩展 `ext.planner`（工业计划器与 AE 实时缺口联动）**：
+  - 持久化 `config/griddeck/ext/planner/plans.json`（上限 200 条），通过 `ae.storage.query.v1` 实时计算目标材料 AE 库存与缺口进度条并一键跳转 AE 下单中心；公开 `planner.manage.v1`（供 Wave 5 AI 助手调用）与 `planner.ops.refresh.v1`。
+- **全新独立扩展 `ext.monitor`（网页遥测监视器槽位绑定，零游戏内方块）**：
+  - 持久化 `config/griddeck/ext/monitor/bindings.json`（上限 120 条），后台采样 `ae.storage.query.v1` 与 `gt.power.query.v1` 写入 240 点环形缓存，前端支持 6 种只读 SVG 实时预览图（`value`/`progress`/`line`/`bar`/`pie`/`table`）。
+- **Core 安全增强**：`MessageRouter.isMutatingAction` 补全 Wave 2/3/4/5 所有写操作路由保护，确保只读访客令牌严格隔离；管理控制台运维刷新新增「重建配方」「刷新任务书」一键入口。
+
 ## [2.0.0-alpha.2] - 2026-12-22 (Wave 2: 纯 GTNH 2.9.0 原版 · `ext.gt` 电力/全局机器/链接扫描器 + `ext.ae` 终极强化 + 3D RTS 跨面板定位联动)
 
 ### Added & Changed

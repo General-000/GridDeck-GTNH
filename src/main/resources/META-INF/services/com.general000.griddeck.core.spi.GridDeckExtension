@@ -1,5 +1,9 @@
 com.general000.griddeck.ext.ae.AeExtension
 com.general000.griddeck.ext.example.ExampleExtension
 com.general000.griddeck.ext.gt.GtExtension
+com.general000.griddeck.ext.monitor.MonitorExtension
+com.general000.griddeck.ext.planner.PlannerExtension
+com.general000.griddeck.ext.quest.QuestExtension
+com.general000.griddeck.ext.recipe.RecipeExtension
 com.general000.griddeck.ext.rts.RtsExtension
 com.general000.griddeck.ext.vehicle.VehicleExtension

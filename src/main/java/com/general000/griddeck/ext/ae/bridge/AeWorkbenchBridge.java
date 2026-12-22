@@ -179,4 +179,19 @@ public interface AeWorkbenchBridge {
         String nbtBase64) {
         return new InsertPatternOutcome(false, -1, interfaceId, "", "当前 AE2 桥接不支持样板写回");
     }
+
+    /**
+     * Extracts or injects an item/fluid stack on the server main thread (used by {@code ae.storage.transfer.v1}
+     * for Questbook AE virtual-escrow submission and reward claiming, plus AI assistant withdraw).
+     * {@code action}: {@code "extract"}, {@code "inject"}, or {@code "simulate_inject"}.
+     */
+    default java.util.Map<String, Object> transferStorageOnMainThread(String bridgeId, String action, String key,
+        long count, String nbtBase64) {
+        java.util.Map<String, Object> m = new java.util.LinkedHashMap<String, Object>();
+        m.put("ok", Boolean.FALSE);
+        m.put("transferred", Long.valueOf(0L));
+        m.put("remaining", Long.valueOf(Math.max(0L, count)));
+        m.put("message", "当前 AE2 桥接不支持存储存取");
+        return m;
+    }
 }

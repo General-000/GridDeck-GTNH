@@ -554,6 +554,8 @@ export default function AdminConsolePanel({ lang, routeHint }: PanelProps) {
             </button>
             <button class="btn" disabled={busy} onClick={() => triggerOpsRefresh('ae')}>仅刷新 AE</button>
             <button class="btn" disabled={busy} onClick={() => triggerOpsRefresh('gt')}>仅刷新 GT</button>
+            <button class="btn" disabled={busy} onClick={() => triggerOpsRefresh('recipe')}>重建配方</button>
+            <button class="btn" disabled={busy} onClick={() => triggerOpsRefresh('quest')}>刷新任务书</button>
             <button class="btn" disabled={busy} onClick={() => triggerOpsRefresh('rts')}>仅刷新 RTS</button>
             <button class="btn" disabled={busy} onClick={() => triggerOpsRefresh('vehicle')}>仅刷新载具</button>
           </div>
