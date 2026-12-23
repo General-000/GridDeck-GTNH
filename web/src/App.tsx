@@ -70,6 +70,10 @@ const loadAlertsPanel = () => import('./panels/alerts/AlertsPanel');
 const loadAiPanel = () => import('./panels/ai/AiAssistantPanel');
 const loadRtsPanel = () => import('./panels/rts/RtsSandboxPanel');
 const loadVehiclePanel = () => import('./panels/vehicle/VehicleHangarPanel');
+const loadGtswnPanel = () => import('./panels/addons/GtswnPanel');
+const loadGtmbPanel = () => import('./panels/addons/GtmbBlueprintPanel');
+const loadStoragePlusPanel = () => import('./panels/addons/StoragePlusPanel');
+const loadGtsrPanel = () => import('./panels/addons/GtsrHubPanel');
 
 registerPanel({
   key: 'ae.terminal',
@@ -102,9 +106,12 @@ registerPanel({
 interface NavItemDef {
   id: string;
   icon: string;
-  section: 'overview' | 'ae' | 'gt' | 'collab' | 'system';
+  section: 'overview' | 'ae' | 'gt' | 'addons' | 'collab' | 'system';
   opOnly?: boolean;
   experimental?: boolean;
+  extId?: string;
+  requiredCapability?: string;
+  hideWhenInactive?: boolean;
 }
 
 const NAV_ITEMS: NavItemDef[] = [
@@ -128,6 +135,18 @@ const NAV_ITEMS: NavItemDef[] = [
   { id: 'planner', icon: 'planner', section: 'gt' },
   { id: 'scanner', icon: 'scanner', section: 'gt' },
   { id: 'monitors', icon: 'monitors', section: 'gt' },
+  // Optional Mod Addons (auto-hidden when target mod is absent)
+  { id: 'gtswn', icon: 'gtswn', section: 'addons', extId: 'gtswn', hideWhenInactive: true },
+  { id: 'gtmb', icon: 'gtmb', section: 'addons', extId: 'gtmb', hideWhenInactive: true },
+  {
+    id: 'drawers',
+    icon: 'drawers',
+    section: 'addons',
+    extId: 'storage_plus',
+    requiredCapability: 'ext.storage_plus.functionalstorage',
+    hideWhenInactive: true
+  },
+  { id: 'gtsr', icon: 'gtsr', section: 'addons', extId: 'gtsr', hideWhenInactive: true },
   // Collab & AI
   { id: 'chat', icon: 'chat', section: 'collab' },
   { id: 'ai', icon: 'ai', section: 'collab' },
@@ -139,7 +158,7 @@ const NAV_ITEMS: NavItemDef[] = [
 
 const SIMPLE_NAV_IDS = new Set(['dashboard', 'storage', 'recipes', 'quests', 'power', 'alerts', 'admin', 'settings']);
 const TIER_ORDER: TierPreset[] = ['L1', 'L2', 'L3'];
-const UI_BUNDLE_VERSION = '2.4.0';
+const UI_BUNDLE_VERSION = '2.5.0';
 
 function PixelGdEmblem() {
   return (
@@ -333,6 +352,21 @@ export function App() {
     socket.request('subscribe', { topic: 'ext.alerts:live', wantBinary: false }).catch(() => {});
   }, [authed, hello, wsStatus]);
 
+  // Auto-redirect away from optional addon panel if its extension becomes inactive
+  useEffect(() => {
+    if (!hello) return;
+    const def = NAV_ITEMS.find((it) => it.id === activeNav);
+    if (!def || !def.hideWhenInactive) return;
+    const activeExts = new Set(
+      (hello.extensions || []).filter((e) => e.state === 'ENABLED' || e.state === 'DEGRADED').map((e) => e.id)
+    );
+    const caps = new Set(hello.capabilities || []);
+    const ok = (!def.extId || activeExts.has(def.extId)) && (!def.requiredCapability || caps.has(def.requiredCapability));
+    if (!ok) {
+      setActiveNav('dashboard');
+    }
+  }, [hello, activeNav]);
+
   async function applyTier(preset: TierPreset, extOverrides?: Record<string, Record<string, unknown>>) {
     const res = await socket.request('tier.set', { preset, extOverrides });
     const eff = (res.effectivePreset as TierPreset) || preset;
@@ -401,7 +435,19 @@ export function App() {
 
   const maxRank = hello ? (hello.serverLimits.maxTier === 'L1' ? 1 : hello.serverLimits.maxTier === 'L2' ? 2 : 3) : 3;
   const activeScale = scales[0] || null;
-  const activeExtSet = new Set((hello?.extensions || []).filter((e) => e.state === 'ENABLED').map((e) => e.id));
+  const activeExtSet = new Set(
+    (hello?.extensions || []).filter((e) => e.state === 'ENABLED' || e.state === 'DEGRADED').map((e) => e.id)
+  );
+  const capSet = new Set(hello?.capabilities || []);
+  const isNavItemVisible = (it: NavItemDef): boolean => {
+    if (it.opOnly && !hello?.user.op) return false;
+    if (it.hideWhenInactive) {
+      if (it.extId && !activeExtSet.has(it.extId)) return false;
+      if (it.requiredCapability && !capSet.has(it.requiredCapability)) return false;
+    }
+    return true;
+  };
+  const visibleFullNavCount = NAV_ITEMS.filter(isNavItemVisible).length;
   const currentNavDef = NAV_ITEMS.find((it) => it.id === activeNav);
   const isEn = prefs.lang === 'en';
 
@@ -491,19 +537,26 @@ export function App() {
       );
     }
 
-    const extDedicatedMap: Record<string, { extId: string; loader: () => Promise<{ default: ComponentType<PanelProps> }> }> = {
+    const extDedicatedMap: Record<
+      string,
+      { extId: string; requiredCapability?: string; loader: () => Promise<{ default: ComponentType<PanelProps> }> }
+    > = {
       recipes: { extId: 'recipe', loader: loadRecipesPanel },
       quests: { extId: 'quest', loader: loadQuestbookPanel },
       planner: { extId: 'planner', loader: loadPlannerPanel },
       monitors: { extId: 'monitor', loader: loadMonitorPanel },
       chat: { extId: 'social', loader: loadChatPanel },
       alerts: { extId: 'alerts', loader: loadAlertsPanel },
-      ai: { extId: 'ai', loader: loadAiPanel }
+      ai: { extId: 'ai', loader: loadAiPanel },
+      gtswn: { extId: 'gtswn', loader: loadGtswnPanel },
+      gtmb: { extId: 'gtmb', loader: loadGtmbPanel },
+      drawers: { extId: 'storage_plus', requiredCapability: 'ext.storage_plus.functionalstorage', loader: loadStoragePlusPanel },
+      gtsr: { extId: 'gtsr', loader: loadGtsrPanel }
     };
     if (extDedicatedMap[activeNav]) {
       const entry = extDedicatedMap[activeNav];
-      if (!activeExtSet.has(entry.extId)) {
-        return <div class="card muted">扩展 <code>{entry.extId}</code> 当前未启用，可在管理控制台启用。</div>;
+      if (!activeExtSet.has(entry.extId) || (entry.requiredCapability && !capSet.has(entry.requiredCapability))) {
+        return <div class="card muted">扩展 <code>{entry.extId}</code> 当前未启用或未检测到对应模组，可在管理控制台查看状态。</div>;
       }
       return (
         <PanelErrorBoundary key={`ext-${activeNav}`} panelKey={`ext-${activeNav}`}>
@@ -566,11 +619,12 @@ export function App() {
     { key: 'overview', i18nKey: 'sec.overview' },
     { key: 'ae', i18nKey: 'sec.ae' },
     { key: 'gt', i18nKey: 'sec.gt' },
+    { key: 'addons', i18nKey: 'sec.addons' },
     { key: 'collab', i18nKey: 'sec.collab' },
     { key: 'system', i18nKey: 'sec.system' }
   ];
 
-  const isWideView = activeNav === 'rts' || activeNav === 'quests' || activeNav === 'topology';
+  const isWideView = activeNav === 'rts' || activeNav === 'quests' || activeNav === 'topology' || activeNav === 'gtmb';
 
   return (
     <div class="gd-shell">
@@ -590,7 +644,7 @@ export function App() {
             const items = NAV_ITEMS.filter(
               (it) =>
                 it.section === sec.key &&
-                (!it.opOnly || hello?.user.op) &&
+                isNavItemVisible(it) &&
                 (!prefs.simpleNavMode || SIMPLE_NAV_IDS.has(it.id))
             );
             if (items.length === 0) return null;
@@ -647,8 +701,8 @@ export function App() {
               title={
                 prefs.simpleNavMode
                   ? isEn
-                    ? 'Show all 22 navigation entries'
-                    : '展开完整 22 项侧栏菜单'
+                    ? `Show all ${visibleFullNavCount} navigation entries`
+                    : `展开完整 ${visibleFullNavCount} 项侧栏菜单`
                   : isEn
                     ? 'Switch to Simple Mode (keep essential pages only)'
                     : '切换简洁模式（仅保留常用核心页面）'
@@ -659,8 +713,8 @@ export function App() {
               <span>
                 {prefs.simpleNavMode
                   ? isEn
-                    ? `Full Menu (${NAV_ITEMS.length})`
-                    : `完整菜单 (${NAV_ITEMS.length})`
+                    ? `Full Menu (${visibleFullNavCount})`
+                    : `完整菜单 (${visibleFullNavCount})`
                   : isEn
                     ? 'Simple Mode'
                     : '简洁模式'}
@@ -901,7 +955,7 @@ export function App() {
                     <span>{isEn ? 'Simple Nav Mode' : '简洁导航模式'}</span>
                   </label>
                   <span class="muted mono-sm" style="font-size:0.86rem">
-                    {prefs.simpleNavMode ? (isEn ? 'Core' : '精简') : isEn ? `All ${NAV_ITEMS.length}` : `全部 ${NAV_ITEMS.length}`}
+                    {prefs.simpleNavMode ? (isEn ? 'Core' : '精简') : isEn ? `All ${visibleFullNavCount}` : `全部 ${visibleFullNavCount}`}
                   </span>
                 </div>
 

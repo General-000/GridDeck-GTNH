@@ -22,6 +22,8 @@ export interface HelloExtension {
   version: string;
   state: string;
   reason?: string;
+  requiredMods?: string[];
+  missingMods?: string[];
   panels: string[];
   tierParams: ParamDescriptor[];
 }

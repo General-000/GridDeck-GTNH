@@ -2,6 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { socket } from '../../core/GridDeckSocket';
 import { PanelProps } from '../../core/panelRegistry';
 import { Icon } from '../../shell/icons';
+import { GtswnPowerCard } from '../addons/GtswnPanel';
+import { GtnlPowerCard } from '../addons/GtnlWidgets';
+import { TstDysonAndCompCard } from '../addons/TstWidgets';
+import { MessTechReactorSafetyBanner, OthEntanglementCard } from '../addons/AddonsWidgets';
 
 interface LscControllerItem {
   id: string;
@@ -296,8 +300,15 @@ function formatClock(ts: number): string {
 
 type ChartMode = 'lsc_io' | 'wireless_delta' | 'ae_usage';
 
-export default function PowerPanel({ lang, browsingMode, selectedNetworkId, onFocusInRts }: PanelProps) {
+export default function PowerPanel({ hello, lang, browsingMode, selectedNetworkId, onNavigate, onFocusInRts }: PanelProps) {
   const isEn = lang === 'en';
+  const isGuest = hello?.user?.role === 'GUEST';
+  const caps = useMemo(() => new Set(hello?.capabilities || []), [hello?.capabilities]);
+  const hasTst = caps.has('ext.tst.dyson') || caps.has('ext.tst.computation');
+  const hasGtnlPower = caps.has('ext.gtnl.steam') || caps.has('ext.gtnl.energy_monitor') || caps.has('ext.gtnl.stellar');
+  const hasGtswn = caps.has('ext.gtswn.overview');
+  const hasMessTech = caps.has('ext.addons.messtech');
+  const hasOth = caps.has('ext.addons.oth');
   const [snap, setSnap] = useState<PowerSnapshot | null>(null);
   const [history, setHistory] = useState<PowerHistoryPoint[]>([]);
   const [chartMode, setChartMode] = useState<ChartMode>('lsc_io');
@@ -468,6 +479,14 @@ export default function PowerPanel({ lang, browsingMode, selectedNetworkId, onFo
       )}
 
       {/* Active Alerts Banner */}
+      {hasMessTech && (
+        <MessTechReactorSafetyBanner
+          lang={lang}
+          browsingMode={browsingMode}
+          isGuest={isGuest}
+          onFocusInRts={onFocusInRts}
+        />
+      )}
       {(alertLscLow || alertNetNeg || alertWirelessLow) && (
         <div class="card" style="border-color:var(--amber);background:rgba(245,185,66,0.1);padding:10px 14px">
           <div class="row" style="gap:10px">
@@ -933,6 +952,12 @@ export default function PowerPanel({ lang, browsingMode, selectedNetworkId, onFo
           </div>
         )}
       </div>
+
+      {/* Optional Mod Expansion Power Cards (zero render/RPC on pure vanilla GTNH 2.9.0) */}
+      {hasGtswn && <GtswnPowerCard lang={lang} onNavigate={onNavigate} />}
+      {hasTst && <TstDysonAndCompCard lang={lang} onFocusInRts={onFocusInRts} />}
+      {hasGtnlPower && <GtnlPowerCard lang={lang} />}
+      {hasOth && <OthEntanglementCard lang={lang} onFocusInRts={onFocusInRts} />}
     </div>
   );
 }

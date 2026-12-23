@@ -12,9 +12,9 @@
 [![Zero Mixin](https://img.shields.io/badge/%E9%9B%B6%20Mixin-%E5%8D%95%E5%8C%85%E5%8F%8C%E7%AB%AF%2F%E7%BA%AF%E6%9C%8D%E5%8A%A1%E7%AB%AF-f59e0b?style=flat-square)](#核心架构)
 
 > **核心理念**：主体只是稳定的微内核平台，所有业务能力均以零耦合扩展热插拔运行。  
-> **纯 GTNH 2.9.0 原版生态** · 零 Mixin · 零外部 CDN · 内置预压缩 PWA 前端 · 单端口 HTTP + WebSocket 双帧复用
+> **纯 GTNH 2.9.0 原版零干扰 + 可选社区拓展「装即启用、缺即休眠隐藏」** · 零 Mixin · 零外部 CDN · 内置预压缩 PWA 前端 · 单端口 HTTP + WebSocket 双帧复用
 
-[快速安装](#-快速上手) · [功能一览](#-全站-12-大内置扩展与功能矩阵) · [实机截图](#-实机界面预览) · [命令手册](#-游戏内命令-gd) · [文档中心](docs/README.md) · [更新日志](CHANGELOG.md)
+[快速安装](#-快速上手) · [内置扩展](#-全站-12-大内置扩展与功能矩阵) · [可选社区拓展](#-可选社区拓展生态装了自动启用没装自动休眠隐藏) · [实机截图](#-实机界面预览) · [命令手册](#-游戏内命令-gd) · [文档中心](docs/README.md) · [更新日志](CHANGELOG.md)
 
 </div>
 
@@ -48,14 +48,14 @@
 ### 两种部署方式（双端完整模式 vs 服务端 Only 模式）
 
 1. **双端完整模式（默认，`compat.serverOnlyMode = false`）**：
-   - 将 `griddeck-2.4.0.jar` 放入服务端与客户端 `mods/`，解锁全部功能（含 32×32 像素物品图标、`zh_CN` 自动回传、3D RTS 视野节点方块与实验性载具实体）。
+   - 将 `griddeck-2.5.0.jar` 放入服务端与客户端 `mods/`，解锁全部功能（含 32×32 像素物品图标、`zh_CN` 自动回传、3D RTS 视野节点方块与实验性载具实体）。
 2. **服务端 Only 模式（允许无 Mod 原版客户端直接进服）**：
    - 仅将 JAR 放入服务端 `mods/`，在 `config/griddeck.cfg` 中设置 `compat.serverOnlyMode = true` 后重启；
-   - 服务端将自动跳过全部自定义方块/物品/载具实体注册并放行无 Mod 客户端，对无 Mod 玩家静默跳过客户端同步包，网页端 AE / 配方 / 任务书 / 电力 / 告警 / AI / 管理控制台全部照常可用！
+   - 服务端将自动跳过全部自定义方块/物品/载具实体注册并放行无 Mod 客户端，对无 Mod 玩家静默跳过客户端同步包，网页端 AE / 配方 / 任务书 / 电力 / 告警 / AI / 管理控制台及全部 8 个可选拓展生态模块全部照常可用！
    - ⚠️ 仅建议对**尚未放置过 GridDeck 自定义方块或载具的存档**开启 `serverOnlyMode = true`。
 
 ### 三步启用
-1. 前往 [**Releases**](https://github.com/General-000/GridDeck-GTNH/releases/latest) 下载最新的 `griddeck-2.4.0.jar`（Beta 测试版）。
+1. 前往 [**Releases**](https://github.com/General-000/GridDeck-GTNH/releases/latest) 下载最新的 `griddeck-2.5.0.jar`（Beta 测试版）。
 2. 放入 `mods/` 启动游戏（默认仅监听回环 `http://127.0.0.1:8090`；如经反代域名或局域网访问，请在 `config/griddeck.cfg` 的 `core.network.publicHosts` 填写允许的域名或 IP，以通过 Host/Origin 防 DNS Rebinding 校验）。
 3. 在游戏内或服务端控制台输入 `/gd code [玩家名]` 获取 6 位一次性登录码，打开 **`http://127.0.0.1:8090`** 登录；也可使用 `/gd passwd <密码>` 或 `/gd token` 长期访问。
 
@@ -80,7 +80,24 @@ GridDeck 2.x 提供 **22 个正式侧边栏入口**（支持全站中文/英文�
 | **协作、告警与 AI** | `ext.social` | 挂接原版 Forge `ServerChatEvent` 的网页 ↔ 游戏双向实时聊天、在线玩家目录（坐标 3D 定位）、认证截图上传灯箱（PNG/JPEG/WEBP 魔数校验 + 30 张 FIFO 淘汰） |
 | | `ext.alerts` | 6 指标跨扩展规则引擎（TPS / MSPT / LSC / 故障机器 / AE 功耗 / 载具电量）、500 条持久化历史、全局网页 Toast + 浏览器桌面通知 + 游戏内转发 + AES-256-GCM 加密多模板 Webhook（Generic / Discord / 飞书 / 钉钉） |
 | | `ext.ai` | **多模型 AI 工业指挥官**：支持 OpenAI 兼容 / Gemini / Anthropic 三协议，提供 OP 共享多配置故障切换（AES-256-GCM 加密）/ 浏览器个人直连 / 零密钥离线工业词典回退；内置只读基地运维简报与强制 5 分钟二次确认制写操作（AE 下单、取货防满原子回滚、计划器、载具调度） |
-| **平台微内核与运维** | `core` (+ `ext.example`) | 9 标签页 OP 管理控制台：分阶段 TPS/MSPT 诊断、内置零依赖 JVM 热点采样与对比（一键「🤖 AI 瓶颈解读」）、高危二次确认服务端后台、Owner/Guest 令牌管理、多网络 ACL、资源缓存中心、L1/L2/L3 带宽分级与 QQ 群机器人 SPI 预留位 |
+| **平台微内核与运维** | `core` (+ `ext.example`) | 9+1 标签页 OP 管理控制台：分阶段 TPS/MSPT 诊断、内置零依赖 JVM 热点采样与对比（一键「🤖 AI 瓶颈解读」）、高危二次确认服务端后台、Owner/Guest 令牌管理、多网络 ACL、资源缓存中心、L1/L2/L3 带宽分级、QQ 群机器人 SPI 预留位与动态 DH 远景运维台 |
+
+---
+
+## 🔌 可选社区拓展生态（装了自动启用，没装自动休眠隐藏）
+
+自 `v2.5.0 (Beta)` 起，GridDeck 内置 **8 个零编译依赖、纯反射驱动的可选社区拓展扩展**（覆盖 14 个流行 GTNH 大型/中大型模组）。**纯原版 GTNH 2.9.0 下它们全部停留在 `WAITING_DEP` 零开销休眠，前端侧栏和卡片完全隐藏、零菜单噪音，且不注册任何自定义方块/物品/实体**：
+
+| 扩展 ID | 自动探测目标 Mod (`modid`) | 网页端呈现方式 | 核心能力 |
+|---|---|---|---|
+| `ext.gtswn` | `gtswn` (GT Simple Wireless Network) | 独立侧栏「无线与量子网」+ 电力页摘要卡 | 无线电网存储/吞吐曲线、多 Profile、设备明细、量子控制器拓扑、OP 安全保护开关 |
+| `ext.gtnl` | `sciencenotleisure` (GTNotLeisure) | 嵌入电力页 & AE 拓扑页 | 无限蒸汽网络储量/速率、无线电网监视器、无线 ME 节点批量启停、星辰升级进度 |
+| `ext.tst` | `TwistSpaceTechnology` (扭曲空间) | 嵌入电力页 | 8 大星系戴森球太阳帆/节点/功率与超限自毁告警、无线算力网络上传/下载/星辰阵列 |
+| `ext.gtmb` | `gtmb` (喵蓝图 GT-Miao-Blueprint) | 独立侧栏「喵蓝图库」 | Three.js 3D 体素 + 2D 分层蓝图预览、BOM vs AE 库存实时缺口、作业进度、OP 崩溃恢复与配额 |
+| `ext.storage_plus` | `functionalstorage` / `ae2patterngen` / `aeinfinitycell` / `ae2thing` / `wtct` (OR 激活) | 独立侧栏「抽屉与自适应仓储」+ 样板/拓扑嵌入 | FunctionalStorage 抽屉监控与远程锁定、AE2PatternGen 虚拟样板批量生成、无限盘审计、无线终端映射 |
+| `ext.gtsr` | `gtsr` (GT Steam Reborn) | 独立侧栏「蒸汽枢纽终端」 | 蒸汽枢纽联机阵列控制（重命名/模式/流速/容量）、奇点钻井枢纽启停、矿物物流与 TCDS 流量设定 |
+| `ext.dh` | `distanthorizons` (Distant Horizons) | 管理控制台动态第 10 标签页「DH 远景运维」 | 7 大线程池实时监控、玩家同步带宽、59 维度 SQLite 容量与信标分布、预生成启停与配置热调（OP） |
+| `ext.addons` | `programmablehatches` / `MessTech` / `123technology` (OR 激活) | 嵌入电力页 / GT 机器页 / AE 拓扑页 | MessTech 核反应堆温度与两步确认紧急停堆横幅、ProgrammableHatches 诊断、OTH 纠缠能源遥测 |
 
 ---
 
@@ -94,7 +111,7 @@ GridDeck 2.x 提供 **22 个正式侧边栏入口**（支持全站中文/英文�
 | `/gd passwd <密码>` | 所有玩家 | 设置长期网页登录密码（PBKDF2-HMAC-SHA256 哈希存储） |
 | `/gd sync` | 所有玩家 / 控制台 | 向在线中文客户端触发 `zh_CN` 全量汉化与 32×32 图标同步，并查看缓存统计 |
 | `/gd token [guest <名>] [小时]` | 所有玩家 | 签发主人 (`gdo_`) 或只读访客 (`gdg_`) 访问令牌（支持 `list` / `revoke <id>`） |
-| `/gd ext list` | OP | 查看全部 12 个扩展的状态、版本与运行模式 |
+| `/gd ext list` | OP | 查看全部 20 个内置与可选拓展的状态、版本、依赖模组与运行模式 |
 | `/gd ext enable\|disable <id> [persist]` | OP | 动态启停扩展（禁用后保留存档方块；加 `persist` 写入配置文件） |
 | `/gd ext reset\|reload [id]` | OP | 重置熔断计数或重新评估 `WAITING_DEP` 依赖 |
 
@@ -116,9 +133,9 @@ GridDeck-GTNH/
 ├── docs/                            # 文档中心（架构蓝图、GTNH 调研、实机截图与历史任务书归档）
 ├── web/                             # 内嵌前端 SPA（Vite + Preact + TypeScript + Three.js + PWA）
 ├── src/main/java/.../core/          # 平台微内核（零业务/模组依赖）
-├── src/main/java/.../ext/           # 12 大内置业务扩展（ServiceLoader 发现）
+├── src/main/java/.../ext/           # 12 大核心内置扩展 + 8 大可选社区拓展（ServiceLoader 发现）
 ├── src/faulttest/                   # 故障注入测试扩展（仅 -PenableFaultTest 编译，不打入正式包）
-└── src/test/                        # 100 项全栈 JUnit 单元测试与 SPI 契约测试
+└── src/test/                        # 全栈 JUnit 单元测试与 SPI 契约测试
 ```
 
 ### 构建命令（需 Node.js 22+ 与 JDK 25）
@@ -126,7 +143,7 @@ GridDeck-GTNH/
 # 1. 构建前端 SPA 并预生成 .gz 静态资源
 cd web && npm install && npm run build && cd ..
 
-# 2. 执行包边界门禁 + 全部 100 项单元测试 + 打正式双端 JAR
+# 2. 执行包边界门禁 + 全部单元测试 + 打正式双端 JAR
 ./gradlew verifyCoreBoundary test build -x spotlessCheck
 ```
 正式构建产物输出至 `build/libs/griddeck-<version>.jar`。
@@ -138,6 +155,6 @@ cd web && npm install && npm run build && cd ..
 - 📖 **[文档中心索引](docs/README.md)** — 架构蓝图、需求基线 v1.4、GTNH 多版本调研及历史迭代任务书
 - 📝 **[完整更新日志](CHANGELOG.md)** — `v2.1.0` 及全部历史迭代记录
 - 🌿 **分支与开源协议**：
-  - `main`：GridDeck 2.x 当前开发/测试主线（最新版 [`v2.4.0`](https://github.com/General-000/GridDeck-GTNH/releases/tag/v2.4.0)，Beta 测试阶段）
+  - `main`：GridDeck 2.x 当前开发/测试主线（最新版 [`v2.5.0`](https://github.com/General-000/GridDeck-GTNH/releases/tag/v2.5.0)，Beta 测试阶段）
   - `legacy/v0.3`：早期单体型 WebAE 原型归档（标签 [`v0.3.0`](https://github.com/General-000/GridDeck-GTNH/releases/tag/v0.3.0)）
   - 📄 **开源协议**：本项目基于 [MIT License](LICENSE) 开源。

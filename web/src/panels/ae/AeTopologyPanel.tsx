@@ -3,6 +3,9 @@ import { socket } from '../../core/GridDeckSocket';
 import { labelNetStatus } from '../../core/i18n';
 import { PanelProps } from '../../core/panelRegistry';
 import { Icon } from '../../shell/icons';
+import { GtnlWirelessMeCard } from '../addons/GtnlWidgets';
+import { AeAddonsTopologyCard, InfinityCellAuditCard } from '../addons/StoragePlusWidgets';
+import { ProgHatchesDiagnosticsCard } from '../addons/AddonsWidgets';
 
 interface AeNetOption {
   bridgeId: string;
@@ -283,8 +286,14 @@ function csvEscape(v: unknown): string {
   return s;
 }
 
-export default function AeTopologyPanel({ lang, selectedNetworkId, onSelectNetwork, onFocusInRts }: PanelProps) {
+export default function AeTopologyPanel({ hello, lang, browsingMode, selectedNetworkId, onSelectNetwork, onFocusInRts }: PanelProps) {
   const isEn = lang === 'en';
+  const isGuest = hello?.user?.role === 'GUEST';
+  const caps = useMemo(() => new Set(hello?.capabilities || []), [hello?.capabilities]);
+  const hasGtnlWirelessMe = caps.has('ext.gtnl.wireless_me');
+  const hasInfinityCell = caps.has('ext.storage_plus.infinitycell');
+  const hasAeWireless = caps.has('ext.storage_plus.wireless');
+  const hasProgHatch = caps.has('ext.addons.proghatch');
   const [networks, setNetworks] = useState<AeNetOption[]>([]);
   const [bridgeId, setBridgeId] = useState(selectedNetworkId || '');
   const [topo, setTopo] = useState<TopologyData | null>(null);
@@ -1321,6 +1330,12 @@ export default function AeTopologyPanel({ lang, selectedNetworkId, onSelectNetwo
           )}
         </div>
       )}
+
+      {/* Optional Mod Expansion Topology Cards (auto-hidden on vanilla GTNH 2.9.0) */}
+      {hasGtnlWirelessMe && <GtnlWirelessMeCard lang={lang} browsingMode={browsingMode} isGuest={isGuest} />}
+      {hasInfinityCell && <InfinityCellAuditCard lang={lang} />}
+      {hasAeWireless && <AeAddonsTopologyCard lang={lang} onFocusInRts={onFocusInRts} />}
+      {hasProgHatch && <ProgHatchesDiagnosticsCard lang={lang} onFocusInRts={onFocusInRts} />}
     </div>
   );
 }

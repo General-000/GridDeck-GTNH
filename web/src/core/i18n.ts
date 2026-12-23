@@ -34,13 +34,18 @@ const ZH: Record<string, string> = {
   'nav.settings': '设置',
   'nav.rts': '3D 指挥沙盘',
   'nav.vehicles': '载具机库',
+  'nav.gtswn': '无线与量子网',
+  'nav.gtmb': '喵蓝图库',
+  'nav.drawers': '抽屉与自适应仓储',
+  'nav.gtsr': '蒸汽枢纽终端',
   // Sidebar sections
   'sec.overview': '总览与指挥',
   'sec.ae': 'AE2 与物流',
   'sec.gt': '格雷科技与生产',
+  'sec.addons': '拓展生态',
   'sec.collab': '协同与智能',
   'sec.system': '系统管理',
-  // Admin Console 9 tabs
+  // Admin Console tabs
   'admin.title': '管理控制台',
   'admin.subtitle': '服务端命令、强制刷新、性能诊断、热点分析、玩家网络与资源管理。',
   'admin.tab.status': '状态',
@@ -52,6 +57,7 @@ const ZH: Record<string, string> = {
   'admin.tab.console': '服务端后台',
   'admin.tab.networks': '玩家网络',
   'admin.tab.resources': '资源',
+  'admin.tab.dh': 'DH 远景运维',
   // Dashboard
   'dash.title': '基地总览仪表盘',
   'dash.subtitle': '实时汇总服务端体征、网络健康、AE 存储、合成队列与 3D RTS/载具编队，支持拖拽重排与浏览模式。',
@@ -101,9 +107,14 @@ const EN: Record<string, string> = {
   'nav.settings': 'Settings',
   'nav.rts': '3D RTS Sandbox',
   'nav.vehicles': 'Vehicle Hangar',
+  'nav.gtswn': 'Wireless & Quantum',
+  'nav.gtmb': 'Blueprint Library',
+  'nav.drawers': 'Drawers & Storage',
+  'nav.gtsr': 'Steam Hub Terminal',
   'sec.overview': 'Overview & RTS',
   'sec.ae': 'AE2 & Logistics',
   'sec.gt': 'GregTech & Industry',
+  'sec.addons': 'Mod Addons',
   'sec.collab': 'Collab & AI',
   'sec.system': 'System',
   'admin.title': 'Admin Console',
@@ -117,6 +128,7 @@ const EN: Record<string, string> = {
   'admin.tab.console': 'Server Console',
   'admin.tab.networks': 'Player Networks',
   'admin.tab.resources': 'Resources',
+  'admin.tab.dh': 'DH Ops',
   'dash.title': 'Base Operations Dashboard',
   'dash.subtitle': 'Unified live vitals, network health, AE storage, crafting queues, and 3D RTS/Vehicle fleet overview.',
   'dash.edit': 'Edit Layout',
@@ -272,7 +284,15 @@ const EXT_NAME_ZH: Record<string, string> = {
   social: '双向聊天与截图',
   alerts: '多通道实时告警',
   ai: 'AI 工业指挥官',
-  example: '示例验证扩展'
+  example: '示例验证扩展',
+  gtswn: 'GTSWN 无线与量子网',
+  gtnl: 'GTNL 无线蒸汽与 ME',
+  tst: 'TST 戴森球与无线算力',
+  gtmb: 'GTMB 喵蓝图库',
+  storage_plus: '抽屉与 AE2 仓储拓展',
+  gtsr: 'GTSR 蒸汽枢纽终端',
+  dh: 'Distant Horizons 远景运维',
+  addons: '特色拓展遥测包'
 };
 
 export function labelExtName(lang: UiLang | undefined, extId: string, fallbackName?: string): string {

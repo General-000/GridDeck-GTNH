@@ -5,6 +5,7 @@ import { PanelProps } from '../../core/panelRegistry';
 import { Icon } from '../../shell/icons';
 import { formatCompactCount } from './format';
 import { matchesSearch } from './pinyin';
+import { PatternGenSubTab } from '../addons/StoragePlusWidgets';
 
 interface AeNetOption {
   bridgeId: string;
@@ -155,6 +156,10 @@ export default function AePatternWorkbenchPanel({
   const isEn = lang === 'en';
   const isGuest = hello?.user?.role === 'GUEST';
   const canEdit = !isGuest && !browsingMode;
+  const hasPatternGen = useMemo(
+    () => (hello?.capabilities || []).includes('ext.storage_plus.patterngen'),
+    [hello?.capabilities]
+  );
 
   const [networks, setNetworks] = useState<AeNetOption[]>([]);
   const [bridgeId, setBridgeId] = useState(selectedNetworkId || '');
@@ -1510,6 +1515,13 @@ export default function AePatternWorkbenchPanel({
           </div>
         </div>
       </div>
+
+      {/* Optional AE2PatternGen Virtual Pattern Bulk Generator (auto-hidden when mod absent) */}
+      {hasPatternGen && (
+        <div style="margin-top:12px">
+          <PatternGenSubTab lang={lang} browsingMode={browsingMode} isGuest={isGuest} />
+        </div>
+      )}
     </div>
   );
 }

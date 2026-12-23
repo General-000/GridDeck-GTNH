@@ -80,6 +80,16 @@ export function Icon({ name, size = 16 }: IconProps): VNode {
       return <svg {...common}><polyline points="15 18 9 12 15 6" /></svg>;
     case 'chevronRight':
       return <svg {...common}><polyline points="9 18 15 12 9 6" /></svg>;
+    case 'gtswn':
+      return <svg {...common}><path d="M5 12.55a11 11 0 0 1 14.08 0" /><path d="M8.53 16.11a6 6 0 0 1 6.95 0" /><circle cx="12" cy="19.5" r="1.2" /><path d="M2 8.82a15 15 0 0 1 20 0" /></svg>;
+    case 'gtmb':
+      return <svg {...common}><rect x="3" y="3" width="18" height="18" rx="2" /><path d="M3 9h18M3 15h18M9 3v18M15 3v18" /></svg>;
+    case 'drawers':
+      return <svg {...common}><rect x="3" y="3" width="18" height="18" rx="2" /><line x1="3" y1="12" x2="21" y2="12" /><line x1="12" y1="3" x2="12" y2="21" /><line x1="6.5" y1="7.5" x2="8.5" y2="7.5" /><line x1="15.5" y1="7.5" x2="17.5" y2="7.5" /><line x1="6.5" y1="16.5" x2="8.5" y2="16.5" /><line x1="15.5" y1="16.5" x2="17.5" y2="16.5" /></svg>;
+    case 'gtsr':
+      return <svg {...common}><circle cx="12" cy="12" r="8" /><path d="M12 12l3.5-3.5" /><path d="M8 21h8M12 2v2M4 12H2M22 12h-2" /></svg>;
+    case 'dh':
+      return <svg {...common}><path d="M2 18l6-9 4 6 3-4 7 7H2z" /><circle cx="17.5" cy="6.5" r="1.8" /></svg>;
     default:
       return <svg {...common}><circle cx="12" cy="12" r="8" /></svg>;
   }

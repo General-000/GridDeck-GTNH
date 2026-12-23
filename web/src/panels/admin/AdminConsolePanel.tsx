@@ -4,6 +4,7 @@ import { PanelProps } from '../../core/panelRegistry';
 import { labelExtName, labelExtState, labelNetStatus, labelRole, labelTier, t } from '../../core/i18n';
 import { NetworkDirectoryItem } from '../../core/protocol';
 import { Icon } from '../../shell/icons';
+import { DhOpsTab } from '../addons/DhOpsTab';
 
 type AdminTab =
   | 'status'
@@ -14,7 +15,8 @@ type AdminTab =
   | 'qq'
   | 'console'
   | 'networks'
-  | 'resources';
+  | 'resources'
+  | 'dh';
 
 interface ExtDiag {
   id: string;
@@ -25,6 +27,8 @@ interface ExtDiag {
   reason: string;
   runtimeOverride: boolean;
   requires: string[];
+  requiredMods?: string[];
+  missingMods?: string[];
   recentFailures: number;
   autoRetries: number;
   quota: Record<string, unknown>;
@@ -275,8 +279,12 @@ function auditCategoryBadge(category: string): string {
   return 'badge';
 }
 
-export default function AdminConsolePanel({ lang, routeHint, onNavigate }: PanelProps) {
+export default function AdminConsolePanel({ hello, lang, browsingMode, routeHint, onNavigate, onFocusInRts }: PanelProps) {
   const isEn = lang === 'en';
+  const hasDhOps = (hello?.capabilities || []).includes('ext.dh.ops');
+  const visibleAdminTabs = hasDhOps
+    ? [...ADMIN_TABS, { id: 'dh' as AdminTab, icon: 'dh', i18nKey: 'admin.tab.dh' }]
+    : ADMIN_TABS;
   const [tab, setTab] = useState<AdminTab>(() => (routeHint?.adminTab as AdminTab) || 'diagnostics');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -334,10 +342,10 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
   const [issuedTk, setIssuedTk] = useState('');
 
   useEffect(() => {
-    if (routeHint?.adminTab && ADMIN_TABS.some((x) => x.id === routeHint.adminTab)) {
+    if (routeHint?.adminTab && visibleAdminTabs.some((x) => x.id === routeHint.adminTab)) {
       setTab(routeHint.adminTab as AdminTab);
     }
-  }, [routeHint?.adminTab]);
+  }, [routeHint?.adminTab, hasDhOps]);
 
   async function loadPersistentAudit(category = auditCategory, limit = auditLimit) {
     setAuditLoading(true);
@@ -662,9 +670,9 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
         </button>
       </div>
 
-      {/* 9-Tab Navigation Strip */}
+      {/* Admin Tab Navigation Strip (9 core tabs + dynamic DH Ops tab when Distant Horizons is installed) */}
       <div class="gd-tabbar">
-        {ADMIN_TABS.map((tb) => (
+        {visibleAdminTabs.map((tb) => (
           <button
             key={tb.id}
             class={`gd-tab ${tab === tb.id ? 'active' : ''}`}
@@ -795,6 +803,16 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
                         {e.id === 'vehicle' && (
                           <span class="badge b-warn" style="margin-left:6px">
                             {isEn ? 'Experimental' : '实验'}
+                          </span>
+                        )}
+                        {e.requiredMods && e.requiredMods.length > 0 && (
+                          <span class="badge b-info" style="margin-left:6px">
+                            {isEn ? 'Optional Mod' : '可选拓展'}
+                          </span>
+                        )}
+                        {e.missingMods && e.missingMods.length > 0 && (
+                          <span class="badge" style="margin-left:6px">
+                            {isEn ? `Missing: ${e.missingMods.join(', ')}` : `未安装：${e.missingMods.join(', ')}`}
                           </span>
                         )}
                         {e.runtimeOverride && (
@@ -1883,6 +1901,11 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
             </div>
           )}
         </div>
+      )}
+
+      {/* TAB 10 (Dynamic): Distant Horizons Ops (only when ext.dh.ops is active) */}
+      {tab === 'dh' && hasDhOps && (
+        <DhOpsTab lang={lang} browsingMode={browsingMode} onFocusInRts={onFocusInRts} />
       )}
     </div>
   );

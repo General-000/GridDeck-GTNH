@@ -1,9 +1,34 @@
 # Changelog
 
 > **TL;DR（最近 3 版速览）**
+> - **`v2.5.0 (Beta)`**：上线 **Wave A–D 可选社区拓展生态全家桶（8 个零硬依赖扩展、覆盖 14 个大型/中大型 GTNH 拓展模组）**——装了自动激活、没装自动休眠隐藏，零影响纯原版 GTNH 2.9.0（零新增方块/实体、纯反射桥）。涵盖 GTSWN 无线与量子网、GTNL 无线蒸汽/ME、TST 戴森球与无线算力、GTMB 喵蓝图库（3D+2D 预览与 AE BOM 缺口）、抽屉与 AE2 仓储拓展套件、GTSR 蒸汽枢纽终端、Distant Horizons 远景 SQLite 运维台与 ProgrammableHatches/MessTech/123Technology 遥测安全横幅。
 > - **`v2.4.0 (Beta)`**：修复 `.gitignore` 吞源码导致 CI 失败并升级 CI 至 JDK 25 + 补 MIT `LICENSE`；补齐安全三件套（Host/Origin 校验、安全头/CSP、持久化 JSONL 审计）；新增真正可让无 Mod 客户端进服的 `compat.serverOnlyMode`；收紧默认预算至 `1.0 / 0.5ms` 并上线每扩展 MSPT 账单、反射桥自检、`ext.vehicle` 默认关闭与侧栏简洁模式。
 > - **`v2.3.0–v2.3.1 (Beta)`**：全站中文枚举彻底补全，新增 10 套浅/柔/深主题 + 自定义调色工坊 + 字体与 `12.5–20px` 全站 `rem` 等比字号缩放 + 防旧版前端缓存自动刷新。
-> - **`v2.1.0–v2.2.0 (Beta)`**：全量 `zh_CN` 词条同步与实时 32×32 图标管道、游戏内级 BetterQuesting 任务书与 NEI 配方查询、WebSocket 分片重组与聊天内联图片、GTNH 像素工业风全面重构。
+
+---
+
+## [2.5.0] - 2026-12-23 (Wave A–D 可选社区拓展生态全家桶 · 装即启用 / 缺即休眠隐藏 · Beta)
+
+### Architecture (Wave A — SPI 模组门控与前端动态显隐基座)
+- **SPI 模组依赖自动门控 (`GridDeckExtension` + `ExtensionHost`)**：新增 `requiredMods()` 与 `matchAnyRequiredMod()`（支持 AND/OR 语义）。扩展宿主机在启动时通过 `Loader.isModLoaded(...)` 自动检测目标模组：缺失时直接进入 `WAITING_DEP` 静默休眠（零 `onEnable`、零反射、零 Tick 消耗），存在时自动激活并向管理控制台上报反射桥自检状态。
+- **前端渐进增强动态隐藏 (`App.tsx` + 业务面板能力门控)**：侧栏新增「拓展生态」动态分组（纯原版 GTNH 2.9.0 下完全隐藏，不增加任何菜单噪音）；嵌入式卡片按 `hello.capabilities` 动态挂载；`MessageRouter.isMutatingAction(...)` 同步补齐访客只读拦截后缀。
+- **零新增方块/物品/实体**：全部 8 个可选扩展均 100% 存档安全，完全兼容 `compat.serverOnlyMode = true`。
+
+### Added (Wave B–D — 8 个可选社区拓展扩展 · 覆盖 14 个大型/中大型 Mod)
+- **`ext.gtswn`（`gtswn` · 无线与量子网）**：独立「无线与量子网」面板 + 电力页摘要卡。接入无线电网存储/收支曲线、多 Profile 监控、`DeviceManager` 运行设备功率明细、量子网络控制器/并网/安全模块拓扑与在线无线传输节点，支持 OP 切换安全保护模式并审计落盘。
+- **`ext.gtnl`（`sciencenotleisure` · GTNL 无线蒸汽与 ME）**：渐进嵌入电力页与 AE 拓扑页。监控全服/队伍无限蒸汽储量与速率曲线、无线电网监视器明细、`WirelessNetworkManager` 无线 ME 节点批量暂停/恢复（非访客+审计）及星辰/科技升级树进度。
+- **`ext.tst`（`TwistSpaceTechnology` · TST 戴森球与无线算力）**：渐进嵌入电力页。展示 8 大星系戴森球太阳帆/节点/发电功率利用与超限自毁预警（联动 `alerts.emit.v1` 推送告警），以及全服无线算力网络上传/下载/裕度与星辰阵列状态。
+- **`ext.gtmb`（`gtmb` · 喵蓝图库门户）**：独立「喵蓝图库」面板。读取服务器蓝图库并支持 **Three.js 3D 体素预览 + 2D 分层切片查看**、**BOM 清单实时比对 AE 库存缺口**（一键跳转 AE 下单或计划器）、活跃建造/拆除作业进度、OP 崩溃恢复凭证审计与在线限速/配额配置（安全红线：绝不从网页端盲目触发世界放置）。
+- **`ext.storage_plus`（`functionalstorage` / `ae2patterngen` / `aeinfinitycell` / `ae2thing` / `wtct` · 抽屉与 AE2 仓储拓展，OR 语义激活）**：
+  - 独立「抽屉与自适应仓储」面板：扫描已加载区块 FunctionalStorage 抽屉/控制器/压缩抽屉与装满率，支持非访客远程锁定/解锁。
+  - 样板工作台嵌入 **AE2PatternGen 虚拟样板批量生成与配方表浏览**。
+  - AE 拓扑页嵌入 **无限磁盘磁盘占用/UUID 审计** 与 **WTCT / AE2Things 无线终端与磁盘映射**。
+- **`ext.gtsr`（`gtsr` · 蒸汽枢纽终端）**：独立「蒸汽枢纽终端」面板。完整网页化呈现蒸汽枢纽阵列与联机节点（支持安全写操作：重命名、输入/输出模式切换、流速/容量阈值调节）、奇点钻井枢纽启停、蒸汽矿物物流集群与 TCDS 流量设定点控制。
+- **`ext.dh`（`distanthorizons` · DH 远景运维台）**：在管理控制台动态注入 OP 专属第 10 标签页「DH 远景运维」。实时监测 7 大线程池负载与队列、在线玩家远景同步队列与共享带宽、59 维度 `DistantHorizons.sqlite`（含 WAL/SHM）只读磁盘容量与信标分布，支持在线启停预生成并热调线程与带宽配置。
+- **`ext.addons`（`programmablehatches` / `MessTech` / `123technology` · 特色拓展遥测包，OR 语义激活）**：
+  - **MessTech 核反应堆熔毁安全横幅**（嵌入电力页与 GT 机器页）：实时监测最热页面温度与熔毁倒计时，提供两步确认制远程紧急停堆（SCRAM）。
+  - **ProgrammableHatches 样板总线/输入总线/双接口诊断卡**（嵌入 AE 拓扑页与 GT 机器页）。
+  - **123Technology / OTH 纠缠网络与量子能源遥测卡**（嵌入电力页）。
 
 ---
 

@@ -4,6 +4,7 @@ import { PanelProps } from '../../core/panelRegistry';
 import { Icon } from '../../shell/icons';
 import { matchesSearch } from '../ae/pinyin';
 import { formatCompactCount } from '../ae/format';
+import { MessTechReactorSafetyBanner, ProgHatchesDiagnosticsCard } from '../addons/AddonsWidgets';
 
 interface MachineStack {
   name: string;
@@ -236,6 +237,9 @@ export default function GtMachinesPanel({ hello, lang, browsingMode, onFocusInRt
   const isEn = lang === 'en';
   const isGuest = hello?.user?.role === 'GUEST';
   const canControl = !isGuest && !browsingMode;
+  const caps = useMemo(() => new Set(hello?.capabilities || []), [hello?.capabilities]);
+  const hasMessTech = caps.has('ext.addons.messtech');
+  const hasProgHatch = caps.has('ext.addons.proghatch');
 
   const [machines, setMachines] = useState<GtMachineRow[]>([]);
   const [summary, setSummary] = useState<MachineSummary>({ total: 0, running: 0, idle: 0, maintenance: 0, disabled: 0 });
@@ -422,6 +426,16 @@ export default function GtMachinesPanel({ hello, lang, browsingMode, onFocusInRt
       )}
       {err && (
         <div class="card" style="border-color:var(--red);color:var(--red);padding:9px 14px">{err}</div>
+      )}
+
+      {/* Optional MessTech Nuclear Reactor Safety Banner (auto-hidden when MessTech absent) */}
+      {hasMessTech && (
+        <MessTechReactorSafetyBanner
+          lang={lang}
+          browsingMode={browsingMode}
+          isGuest={isGuest}
+          onFocusInRts={onFocusInRts}
+        />
       )}
 
       {/* Filter & Sort Toolbar */}
@@ -665,6 +679,9 @@ export default function GtMachinesPanel({ hello, lang, browsingMode, onFocusInRt
           </div>
         )}
       </div>
+
+      {/* Optional ProgrammableHatches Diagnostics Card (auto-hidden when mod absent) */}
+      {hasProgHatch && <ProgHatchesDiagnosticsCard lang={lang} onFocusInRts={onFocusInRts} />}
     </div>
   );
 }

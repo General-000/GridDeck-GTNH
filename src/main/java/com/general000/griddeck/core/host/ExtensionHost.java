@@ -12,9 +12,12 @@ import java.util.Map;
 import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 import org.apache.logging.log4j.Logger;
+
+import cpw.mods.fml.common.Loader;
 
 import com.general000.griddeck.core.asset.AssetCacheService;
 import com.general000.griddeck.core.audit.AuditLogger;
@@ -90,6 +93,7 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
     private final List<String> discoveryOrder = new ArrayList<String>();
     private volatile StateListener stateListener;
     private volatile boolean serverRunning = false;
+    private volatile Predicate<String> modLoadedChecker = ExtensionHost::isForgeModLoaded;
 
     public ExtensionHost(int coreApiVersion, Logger log, CoreConfig config, CoreScheduler scheduler,
         SessionManager sessionManager, ContractBus contractBus, TierGovernor tierGovernor,
@@ -181,6 +185,30 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
 
     public void setStateListener(StateListener listener) {
         this.stateListener = listener;
+    }
+
+    /** Overrides the Forge mod presence checker (used by unit tests to simulate modded vs vanilla GTNH). */
+    public void setModLoadedChecker(Predicate<String> checker) {
+        this.modLoadedChecker = checker != null ? checker : ExtensionHost::isForgeModLoaded;
+    }
+
+    public boolean isModLoaded(String modId) {
+        if (modId == null || modId.trim().isEmpty()) {
+            return false;
+        }
+        try {
+            return modLoadedChecker.test(modId.trim());
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static boolean isForgeModLoaded(String modId) {
+        try {
+            return Loader.isModLoaded(modId);
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     /**
@@ -329,7 +357,7 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
             for (String id : discoveryOrder) {
                 ExtensionContainer c = containers.get(id);
                 if (c != null && c.getState() == ExtensionState.WAITING_DEP) {
-                    if (allRequiredContractsAvailable(c)) {
+                    if (allRequiredModsAvailable(c) && allRequiredContractsAvailable(c)) {
                         if (tryEnableInternal(c, false)) {
                             activatedThisPass++;
                             totalActivated++;
@@ -449,6 +477,8 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
             m.put("version", c.extension.version());
             m.put("state", c.getState().name());
             m.put("reason", c.getStatusReason());
+            m.put("requiredMods", new ArrayList<String>(safeRequiredMods(c)));
+            m.put("missingMods", missingMods(c));
             m.put("panels", c.isActive() ? new ArrayList<String>(c.extension.providedPanels()) : Collections.emptyList());
             m.put("tierParams", c.isActive() ? tierGovernor.describeParamsForHello(c.id) : Collections.emptyList());
             list.add(m);
@@ -469,6 +499,8 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
             m.put("reason", c.getStatusReason());
             m.put("runtimeOverride", Boolean.valueOf(c.isRuntimeOverride()));
             m.put("requires", new ArrayList<String>(c.extension.requires()));
+            m.put("requiredMods", new ArrayList<String>(safeRequiredMods(c)));
+            m.put("missingMods", missingMods(c));
             m.put("recentFailures", Integer.valueOf(c.circuitBreaker.recentFailureCount(now)));
             m.put("autoRetries", Integer.valueOf(c.circuitBreaker.getAutoRetryCount()));
             m.put("quota", c.quota.snapshot(scheduler.getExtensionTaskCount(c.id)));
@@ -536,6 +568,11 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
     }
 
     private boolean tryEnableInternal(ExtensionContainer c, boolean manual) {
+        if (!allRequiredModsAvailable(c)) {
+            List<String> missing = missingMods(c);
+            transition(c, ExtensionState.WAITING_DEP, "Missing required mod(s): " + missing);
+            return false;
+        }
         if (!allRequiredContractsAvailable(c)) {
             List<String> missing = missingContracts(c);
             transition(c, ExtensionState.WAITING_DEP, "Waiting for contracts: " + missing);
@@ -603,6 +640,54 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
                 }
             }
         }
+    }
+
+    private Set<String> safeRequiredMods(ExtensionContainer c) {
+        Set<String> reqs = c.extension.requiredMods();
+        return reqs != null ? reqs : Collections.<String>emptySet();
+    }
+
+    private boolean allRequiredModsAvailable(ExtensionContainer c) {
+        Set<String> mods = safeRequiredMods(c);
+        if (mods.isEmpty()) {
+            return true;
+        }
+        if (c.extension.matchAnyRequiredMod()) {
+            for (String m : mods) {
+                if (isModLoaded(m)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        for (String m : mods) {
+            if (!isModLoaded(m)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private List<String> missingMods(ExtensionContainer c) {
+        Set<String> mods = safeRequiredMods(c);
+        if (mods.isEmpty()) {
+            return Collections.emptyList();
+        }
+        if (c.extension.matchAnyRequiredMod()) {
+            for (String m : mods) {
+                if (isModLoaded(m)) {
+                    return Collections.emptyList();
+                }
+            }
+            return new ArrayList<String>(mods);
+        }
+        List<String> missing = new ArrayList<String>();
+        for (String m : mods) {
+            if (!isModLoaded(m)) {
+                missing.add(m);
+            }
+        }
+        return missing;
     }
 
     private boolean allRequiredContractsAvailable(ExtensionContainer c) {

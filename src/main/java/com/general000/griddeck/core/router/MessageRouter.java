@@ -832,7 +832,13 @@ public final class MessageRouter {
             || a.endsWith(".pop") || a.contains(".pop.")
             || a.endsWith(".send") || a.contains(".send.")
             || a.endsWith(".ack") || a.contains(".ack.")
-            || a.endsWith(".test") || a.contains(".test.");
+            || a.endsWith(".test") || a.contains(".test.")
+            || a.endsWith(".stop") || a.contains(".stop.")
+            || a.endsWith(".start") || a.contains(".start.")
+            || a.endsWith(".lock") || a.contains(".lock.")
+            || a.endsWith(".generate") || a.contains(".generate.")
+            || a.endsWith(".action") || a.contains(".action.")
+            || a.endsWith(".flow") || a.contains(".flow.");
     }
 
     private static String getString(JsonObject obj, String key) {
