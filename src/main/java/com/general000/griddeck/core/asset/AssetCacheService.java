@@ -27,7 +27,7 @@ import com.google.gson.reflect.TypeToken;
 public final class AssetCacheService implements AssetRegistry {
 
     private static final int MAX_PNG_BYTES = 16384;
-    private static final long RETRY_COOLDOWN_MS = 60_000L;
+    private static final long RETRY_COOLDOWN_MS = 15_000L;
 
     public static final class IconDescriptor {
         public final String key;
@@ -64,12 +64,20 @@ public final class AssetCacheService implements AssetRegistry {
     private final Map<String, String> localizedNames = new ConcurrentHashMap<String, String>();
     private final Map<String, Long> nameRequestedAt = new ConcurrentHashMap<String, Long>();
     private final ConcurrentLinkedQueue<IconDescriptor> pendingNameQueue = new ConcurrentLinkedQueue<IconDescriptor>();
+    private final ConcurrentLinkedQueue<String> newlyReadyIcons = new ConcurrentLinkedQueue<String>();
+    private final ConcurrentLinkedQueue<String> newlyReadyNames = new ConcurrentLinkedQueue<String>();
+    private final LangTranslationService langService;
 
     private File cacheDir;
     private File namesFile;
 
     public AssetCacheService(Logger log) {
         this.log = log;
+        this.langService = new LangTranslationService(log);
+    }
+
+    public LangTranslationService getLangService() {
+        return langService;
     }
 
     public synchronized void init(File configDir) {
@@ -79,6 +87,47 @@ public final class AssetCacheService implements AssetRegistry {
         }
         this.namesFile = new File(configDir, "griddeck-names.json");
         loadNames();
+        this.langService.init(configDir);
+    }
+
+    @Override
+    public String translate(String langKey) {
+        return langService.translate(langKey);
+    }
+
+    @Override
+    public int translationCount() {
+        return langService.size();
+    }
+
+    @Override
+    public String translationFingerprint() {
+        return langService.getSyncedFingerprint();
+    }
+
+    public void resetRequestCooldowns() {
+        requestedAt.clear();
+        nameRequestedAt.clear();
+    }
+
+    public List<String> drainNewlyReadyIcons(int maxBatch) {
+        List<String> out = new ArrayList<String>(Math.min(maxBatch, 64));
+        while (out.size() < maxBatch) {
+            String k = newlyReadyIcons.poll();
+            if (k == null) break;
+            out.add(k);
+        }
+        return out;
+    }
+
+    public List<String> drainNewlyReadyNames(int maxBatch) {
+        List<String> out = new ArrayList<String>(Math.min(maxBatch, 128));
+        while (out.size() < maxBatch) {
+            String k = newlyReadyNames.poll();
+            if (k == null) break;
+            out.add(k);
+        }
+        return out;
     }
 
     @Override
@@ -127,6 +176,7 @@ public final class AssetCacheService implements AssetRegistry {
                 String prev = localizedNames.put(k, clean);
                 if (!clean.equals(prev)) {
                     changed = true;
+                    newlyReadyNames.add(k);
                 }
             }
         }
@@ -246,6 +296,7 @@ public final class AssetCacheService implements AssetRegistry {
         }
         CachedIcon icon = new CachedIcon(pngBytes, "\"" + sha256Short(pngBytes) + "\"");
         memoryCache.put(key, icon);
+        newlyReadyIcons.add(key);
         File disk = fileForKey(key);
         if (disk != null) {
             try {
@@ -324,6 +375,8 @@ public final class AssetCacheService implements AssetRegistry {
         m.put("diskBytes", Long.valueOf(diskBytes));
         m.put("registeredDescriptors", Integer.valueOf(descriptors.size()));
         m.put("localizedNames", Integer.valueOf(localizedNames.size()));
+        m.put("langTranslations", Integer.valueOf(langService.size()));
+        m.put("langFingerprint", langService.getSyncedFingerprint());
         m.put("pendingIconQueue", Integer.valueOf(pendingQueue.size()));
         m.put("pendingNameQueue", Integer.valueOf(pendingNameQueue.size()));
         m.put("cacheDir", cacheDir != null ? cacheDir.getAbsolutePath() : "");

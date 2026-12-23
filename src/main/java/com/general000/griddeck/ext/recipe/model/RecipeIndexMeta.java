@@ -12,6 +12,8 @@ public final class RecipeIndexMeta {
     public static final class CategorySummary {
         public String id;
         public String label;
+        public String enLabel;
+        public boolean core;
         public int count;
 
         public CategorySummary() {}
@@ -19,6 +21,14 @@ public final class RecipeIndexMeta {
         public CategorySummary(String id, String label, int count) {
             this.id = id;
             this.label = label;
+            this.count = count;
+        }
+
+        public CategorySummary(String id, String label, String enLabel, boolean core, int count) {
+            this.id = id;
+            this.label = label;
+            this.enLabel = enLabel;
+            this.core = core;
             this.count = count;
         }
     }
@@ -59,7 +69,7 @@ public final class RecipeIndexMeta {
             for (int i = 0; i < this.categories.size(); i++) {
                 CategorySummary s = this.categories.get(i);
                 if (s != null) {
-                    c.categories.add(new CategorySummary(s.id, s.label, s.count));
+                    c.categories.add(new CategorySummary(s.id, s.label, s.enLabel, s.core, s.count));
                 }
             }
         }

@@ -11,7 +11,7 @@ import com.general000.griddeck.ext.recipe.model.RecipeRecord;
  */
 public interface RecipeCollectorBridge {
 
-    int DEFAULT_MAX_RECIPES = 60_000;
+    int DEFAULT_MAX_RECIPES = 120_000;
 
     final class CollectionResult {
         public final List<RecipeRecord> recipes;

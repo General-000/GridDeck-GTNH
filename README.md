@@ -73,6 +73,7 @@ GridDeck 2.0 提供 **22 个正式侧边栏入口**（支持中 / EN 双语、4 
 |---|---|---|
 | `/gd code [玩家名]` | 所有玩家 / 控制台 | 生成 5 分钟有效 6 位一次性网页登录码 |
 | `/gd passwd <密码>` | 所有玩家 | 设置长期网页登录密码（PBKDF2-HMAC-SHA256 哈希存储） |
+| `/gd sync` | 所有玩家 / 控制台 | 向在线中文客户端触发 `zh_CN` 全量汉化与 32×32 图标同步，并查看缓存统计 |
 | `/gd token [guest <名>] [小时]` | 所有玩家 | 签发主人 (`gdo_`) 或只读访客 (`gdg_`) 访问令牌（支持 `list` / `revoke <id>`） |
 | `/gd ext list` | OP | 查看全部 12 个扩展的状态、版本与运行模式 |
 | `/gd ext enable\|disable <id> [persist]` | OP | 动态启停扩展（禁用后保留存档方块；加 `persist` 写入配置文件） |
@@ -98,7 +99,7 @@ GridDeck-GTNH/
 ├── src/main/java/.../core/          # 平台微内核（零业务/模组依赖）
 ├── src/main/java/.../ext/           # 12 大内置业务扩展（ServiceLoader 发现）
 ├── src/faulttest/                   # 故障注入测试扩展（仅 -PenableFaultTest 编译，不打入正式包）
-└── src/test/                        # 91 项全栈 JUnit 单元测试与 SPI 契约测试
+└── src/test/                        # 100 项全栈 JUnit 单元测试与 SPI 契约测试
 ```
 
 ### 构建命令（需 Node.js 22+ 与 JDK 25）
@@ -106,7 +107,7 @@ GridDeck-GTNH/
 # 1. 构建前端 SPA 并预生成 .gz 静态资源
 cd web && npm install && npm run build && cd ..
 
-# 2. 执行包边界门禁 + 全部 91 项单元测试 + 打正式双端 JAR
+# 2. 执行包边界门禁 + 全部 100 项单元测试 + 打正式双端 JAR
 ./gradlew verifyCoreBoundary test build -x spotlessCheck
 ```
 正式构建产物输出至 `build/libs/griddeck-<version>.jar`。
@@ -116,7 +117,7 @@ cd web && npm install && npm run build && cd ..
 ## 📚 文档与分支归档
 
 - 📖 **[文档中心索引](docs/README.md)** — 架构蓝图、需求基线 v1.4、GTNH 多版本调研及历史迭代任务书
-- 📝 **[完整更新日志](CHANGELOG.md)** — `v2.0.0` 及全部历史迭代记录
+- 📝 **[完整更新日志](CHANGELOG.md)** — `v2.1.0` 及全部历史迭代记录
 - 🌿 **分支说明**：
-  - `main`：GridDeck 2.0 当前主线（稳定版 [`v2.0.0`](https://github.com/General-000/GridDeck-GTNH/releases/tag/v2.0.0)）
+  - `main`：GridDeck 2.x 当前主线（稳定版 [`v2.1.0`](https://github.com/General-000/GridDeck-GTNH/releases/tag/v2.1.0)）
   - `legacy/v0.3`：早期单体型 WebAE 原型归档（标签 [`v0.3.0`](https://github.com/General-000/GridDeck-GTNH/releases/tag/v0.3.0)）

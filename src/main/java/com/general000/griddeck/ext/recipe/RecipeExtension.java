@@ -56,7 +56,7 @@ public final class RecipeExtension implements GridDeckExtension {
 
     @Override
     public String version() {
-        return "2.0.0-alpha.3";
+        return "2.1.0";
     }
 
     @Override
@@ -74,6 +74,7 @@ public final class RecipeExtension implements GridDeckExtension {
         return Collections.unmodifiableSet(new LinkedHashSet<String>(Arrays.asList(
             "ext.recipe.read",
             "ext.recipe.search",
+            "ext.recipe.lookup",
             "ext.recipe.rebuild")));
     }
 
@@ -203,6 +204,21 @@ public final class RecipeExtension implements GridDeckExtension {
             int limit = intVal(obj, "limit", RecipeIndexService.DEFAULT_SEARCH_LIMIT);
             int offset = intVal(obj, "offset", 0);
             return indexService.searchServerFallback(query, categories, limit, offset, mode);
+        });
+
+        ctx.registerHandler("lookup", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            String itemKey = str(obj, "itemKey");
+            if (itemKey == null) itemKey = str(obj, "key");
+            String query = str(obj, "query");
+            if (query == null) query = str(obj, "q");
+            String mode = str(obj, "mode");
+            if (mode == null) mode = str(obj, "matchMode");
+            String category = str(obj, "category");
+            if (category == null) category = str(obj, "cat");
+            int limit = intVal(obj, "limit", RecipeIndexService.DEFAULT_SEARCH_LIMIT);
+            int offset = intVal(obj, "offset", 0);
+            return indexService.lookupByItem(itemKey, query, mode, category, limit, offset);
         });
     }
 

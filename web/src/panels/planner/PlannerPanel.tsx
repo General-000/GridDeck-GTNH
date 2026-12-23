@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
+import { GameIcon } from '../../components/GameIcon';
 import { socket } from '../../core/GridDeckSocket';
 import { PanelProps } from '../../core/panelRegistry';
 import { Icon } from '../../shell/icons';
@@ -143,26 +144,7 @@ function parsePlans(payload: unknown): PlanItem[] {
 }
 
 function StackIcon({ iconKey, label, size = 22 }: { iconKey: string; label: string; size?: number }) {
-  const [failed, setFailed] = useState(false);
-  if (!iconKey || failed) {
-    return (
-      <span
-        class="ae-icon-fallback"
-        style={`width:${size}px;height:${size}px;font-size:${Math.max(9, Math.round(size * 0.42))}px;background:#1e293b;flex-shrink:0`}
-      >
-        {(label || '?').slice(0, 2)}
-      </span>
-    );
-  }
-  return (
-    <img
-      src={`/api/assets/icons?key=${encodeURIComponent(iconKey)}`}
-      alt=""
-      loading="lazy"
-      style={`width:${size}px;height:${size}px;image-rendering:pixelated;flex-shrink:0`}
-      onError={() => setFailed(true)}
-    />
-  );
+  return <GameIcon iconKey={iconKey} label={label} size={size} />;
 }
 
 export default function PlannerPanel({
@@ -260,6 +242,27 @@ export default function PlannerPanel({
   useEffect(() => {
     loadNetworks();
     loadPlans();
+    try {
+      const rawImp = sessionStorage.getItem('griddeck_planner_import');
+      if (rawImp) {
+        sessionStorage.removeItem('griddeck_planner_import');
+        const imp = asRec(JSON.parse(rawImp));
+        const impTitle = asStr(imp.title ?? imp.displayName ?? imp.name);
+        const impNotes = asStr(imp.notes ?? imp.summary);
+        if (impTitle) {
+          setNewTitle(impTitle);
+          if (impNotes) setNewNotes(impNotes);
+          setShowCreate(true);
+          setNotice(
+            isEn
+              ? `Prefilled new plan from recipe "${impTitle}".`
+              : `已从配方库预填生产计划「${impTitle}」，确认后即可创建。`
+          );
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
   }, []);
 
   useEffect(() => {

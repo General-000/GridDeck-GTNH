@@ -22,6 +22,7 @@ import com.general000.griddeck.ext.quest.model.QuestGraphNode;
 import com.general000.griddeck.ext.quest.model.QuestItemRequirement;
 import com.general000.griddeck.ext.quest.model.QuestLineSummary;
 import com.general000.griddeck.ext.quest.model.QuestRewardDto;
+import com.general000.griddeck.ext.quest.model.QuestSearchHit;
 import com.general000.griddeck.ext.quest.model.QuestSubmitInput;
 import com.general000.griddeck.ext.quest.model.QuestTaskApplyResult;
 import com.general000.griddeck.ext.quest.model.QuestTaskDto;
@@ -41,6 +42,9 @@ public final class QuestCoordinatorService {
     public static final String CONTRACT_AE_QUERY = "ae.storage.query.v1";
     public static final String CONTRACT_AE_TRANSFER = "ae.storage.transfer.v1";
     public static final int MAX_CHAIN_QUESTS = 16;
+    public static final int MAX_CLAIM_ALL_QUESTS = 64;
+    public static final int DEFAULT_SEARCH_LIMIT = 50;
+    public static final int MAX_SEARCH_LIMIT = 200;
 
     private static final long MAIN_THREAD_TIMEOUT_SEC = 5L;
     private static final long CONTRACT_TIMEOUT_MS = 4500L;
@@ -186,8 +190,10 @@ public final class QuestCoordinatorService {
         out.put("available", Boolean.TRUE);
         out.put("lineId", graph.lineId);
         out.put("name", graph.name);
+        out.put("enName", graph.enName != null ? graph.enName : "");
         out.put("colorCode", graph.colorCode != null ? graph.colorCode : "");
         out.put("description", graph.description != null ? graph.description : "");
+        out.put("richDescription", graph.richDescription != null ? graph.richDescription : "");
         out.put("completedCount", Integer.valueOf(graph.completedCount));
         out.put("totalCount", Integer.valueOf(graph.totalCount));
         out.put("unclaimedCount", Integer.valueOf(graph.unclaimedCount));
@@ -259,8 +265,12 @@ public final class QuestCoordinatorService {
         out.put("player", effPlayer);
         out.put("questId", detail.questId);
         out.put("name", detail.name);
+        out.put("enName", detail.enName != null ? detail.enName : "");
         out.put("colorCode", detail.colorCode != null ? detail.colorCode : "");
         out.put("description", detail.description != null ? detail.description : "");
+        out.put("richDescription", detail.richDescription != null ? detail.richDescription : "");
+        out.put("lineId", detail.lineId != null ? detail.lineId : "");
+        out.put("lineName", detail.lineName != null ? detail.lineName : "");
         out.put("isMain", Boolean.valueOf(detail.isMain));
         out.put("iconKey", detail.iconKey != null ? detail.iconKey : "");
         out.put("state", detail.state);
@@ -270,10 +280,59 @@ public final class QuestCoordinatorService {
         out.put("canSubmit", Boolean.valueOf(detail.canSubmit));
         out.put("canClaimToAe", Boolean.valueOf(detail.canClaimToAe));
         out.put("claimBlockReason", detail.claimBlockReason != null ? detail.claimBlockReason : "");
+        out.put("partyName", detail.partyName != null ? detail.partyName : "");
+        out.put("partyMembers", detail.partyMembers != null ? detail.partyMembers : Collections.emptyList());
         out.put("prereqs", detail.prereqs);
         out.put("prereqDetails", detail.prereqDetails);
+        out.put("dependents", detail.dependents != null ? detail.dependents : Collections.emptyList());
         out.put("tasks", detail.tasks);
         out.put("rewards", detail.rewards);
+        return out;
+    }
+
+    /**
+     * Searches quests across all chapters matching Chinese name, English name, quest ID, chapter name,
+     * and task requirement item/fluid names (case-insensitive multi-token AND match).
+     */
+    public Map<String, Object> searchQuests(String query, String stateFilter, boolean mainOnly, int limit,
+        String player) throws Exception {
+        long t0 = System.nanoTime();
+        String cleanQuery = query != null ? query.trim() : "";
+        String cleanState = stateFilter != null ? stateFilter.trim() : "";
+        String effPlayer = normalizePlayer(player);
+        int effLimit = limit <= 0 ? DEFAULT_SEARCH_LIMIT : Math.min(limit, MAX_SEARCH_LIMIT);
+
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        out.put("ok", Boolean.TRUE);
+        if (!isBridgeAvailable()) {
+            out.put("available", Boolean.FALSE);
+            out.put("reason", bridge != null ? bridge.unavailableReason() : "BetterQuesting 不可用");
+            out.put("query", cleanQuery);
+            out.put("totalMatched", Integer.valueOf(0));
+            out.put("results", Collections.emptyList());
+            return out;
+        }
+
+        List<QuestSearchHit> hits = ctx.runOnMainThread(
+            () -> bridge.searchQuestsOnMainThread(cleanQuery, cleanState, mainOnly, effLimit, effPlayer))
+            .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+        if (hits == null) {
+            hits = Collections.emptyList();
+        }
+        int totalMatched = hits.size();
+        List<QuestSearchHit> limited = hits.size() > effLimit
+            ? new ArrayList<QuestSearchHit>(hits.subList(0, effLimit))
+            : hits;
+
+        ctx.recordStageTiming("snapshot", "quest.search", System.nanoTime() - t0);
+
+        out.put("available", Boolean.TRUE);
+        out.put("player", effPlayer);
+        out.put("query", cleanQuery);
+        out.put("state", cleanState);
+        out.put("mainOnly", Boolean.valueOf(mainOnly));
+        out.put("totalMatched", Integer.valueOf(totalMatched));
+        out.put("results", limited);
         return out;
     }
 
@@ -640,6 +699,139 @@ public final class QuestCoordinatorService {
         }
     }
 
+    /**
+     * Batch-claims up to {@link #MAX_CLAIM_ALL_QUESTS} {@code UNCLAIMED} quests into the AE network,
+     * skipping multi-choice ({@code items.size() > 1}) and unsupported non-item rewards, and halting
+     * immediately if AE storage runs out of space.
+     */
+    public Map<String, Object> claimAllUnclaimedToAe(String bridgeId, String lineId, String player, boolean isGuest)
+        throws Exception {
+        if (isGuest || isGuestPlayer(player)) {
+            throw new SecurityException("访客只读会话不允许批量领取任务奖励");
+        }
+        String effPlayer = normalizePlayer(player);
+        if (effPlayer.isEmpty()) {
+            throw new IllegalArgumentException("缺少玩家名");
+        }
+        if (!isBridgeAvailable()) {
+            return errorMap("extension_unavailable", bridge != null ? bridge.unavailableReason() : "BetterQuesting 不可用");
+        }
+        if (ctx.contracts() == null || !ctx.contracts().isAvailable(CONTRACT_AE_TRANSFER)) {
+            return errorMap("ae_unavailable", "AE 存储存取契约 (ae.storage.transfer.v1) 不可用，无法批量领取奖励至 AE");
+        }
+
+        String cleanLineId = lineId != null ? lineId.trim() : "";
+        List<String> unclaimedIds = ctx.runOnMainThread(
+            () -> bridge.listUnclaimedQuestIdsOnMainThread(cleanLineId, effPlayer))
+            .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+        if (unclaimedIds == null) {
+            unclaimedIds = Collections.emptyList();
+        }
+
+        int cap = Math.min(unclaimedIds.size(), MAX_CLAIM_ALL_QUESTS);
+        List<Map<String, Object>> claimedQuests = new ArrayList<Map<String, Object>>();
+        int skippedChoiceCount = 0;
+        int skippedUnsupportedCount = 0;
+        int skippedSpaceCount = 0;
+
+        for (int i = 0; i < cap; i++) {
+            String qId = unclaimedIds.get(i);
+            if (isBlank(qId)) continue;
+            String cleanQuestId = qId.trim();
+
+            QuestDetail detail = fetchQuestDetail(cleanQuestId, effPlayer);
+            if (detail == null || !QuestGraphNode.STATE_UNCLAIMED.equals(detail.state)) {
+                continue;
+            }
+            if (detail.rewards == null || detail.rewards.isEmpty()) {
+                skippedUnsupportedCount++;
+                continue;
+            }
+
+            boolean hasMultiChoice = false;
+            boolean hasUnsupported = false;
+            for (QuestRewardDto rw : detail.rewards) {
+                if (rw == null) continue;
+                if (QuestRewardDto.TYPE_CHOICE.equals(rw.type)) {
+                    if (!rw.aeClaimable || rw.items == null || rw.items.isEmpty()) {
+                        hasUnsupported = true;
+                    } else if (rw.items.size() > 1) {
+                        hasMultiChoice = true;
+                    }
+                } else if (QuestRewardDto.TYPE_ITEM.equals(rw.type)) {
+                    if (!rw.aeClaimable || rw.items == null || rw.items.isEmpty()) {
+                        hasUnsupported = true;
+                    }
+                } else {
+                    hasUnsupported = true;
+                }
+            }
+
+            if (hasMultiChoice) {
+                skippedChoiceCount++;
+                continue;
+            }
+            if (hasUnsupported) {
+                skippedUnsupportedCount++;
+                continue;
+            }
+
+            Map<String, Object> claimRes = claimQuestRewardToAe(
+                cleanQuestId, bridgeId, Collections.<Integer, Integer>emptyMap(), effPlayer, false);
+            if (Boolean.TRUE.equals(claimRes.get("ok"))) {
+                Object rawItems = claimRes.get("claimedItems");
+                int itemCount = (rawItems instanceof List) ? ((List<?>) rawItems).size() : 0;
+                Map<String, Object> row = new LinkedHashMap<String, Object>();
+                row.put("questId", detail.questId);
+                row.put("name", safeLabel(detail.name, detail.questId));
+                row.put("itemCount", Integer.valueOf(itemCount));
+                claimedQuests.add(row);
+            } else {
+                String code = claimRes.get("code") != null ? String.valueOf(claimRes.get("code")) : "";
+                if ("ae_space_insufficient".equals(code) || "ae_inject_failed".equals(code)) {
+                    skippedSpaceCount++;
+                    break;
+                } else if ("choice_required".equals(code)) {
+                    skippedChoiceCount++;
+                } else if ("unsupported_reward".equals(code) || "no_rewards".equals(code)) {
+                    skippedUnsupportedCount++;
+                }
+            }
+        }
+
+        StringBuilder msg = new StringBuilder();
+        if (claimedQuests.isEmpty()) {
+            if (skippedSpaceCount > 0) {
+                msg.append("AE 存储空间不足，已停止批量领取");
+            } else if (skippedChoiceCount > 0 || skippedUnsupportedCount > 0) {
+                msg.append("没有可直接批量领取的纯物品奖励任务");
+            } else {
+                msg.append("当前没有待领取的任务奖励");
+            }
+        } else {
+            msg.append("已批量领取 ").append(claimedQuests.size()).append(" 个任务奖励至 AE");
+        }
+        if (skippedChoiceCount > 0) {
+            msg.append("，跳过 ").append(skippedChoiceCount).append(" 个多选一奖励");
+        }
+        if (skippedUnsupportedCount > 0) {
+            msg.append("，跳过 ").append(skippedUnsupportedCount).append(" 个非物品/不支持奖励");
+        }
+        if (skippedSpaceCount > 0 && !claimedQuests.isEmpty()) {
+            msg.append("，因 AE 空间不足提前停止");
+        }
+
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        out.put("ok", Boolean.TRUE);
+        out.put("claimedCount", Integer.valueOf(claimedQuests.size()));
+        out.put("claimedQuests", claimedQuests);
+        out.put("skippedChoiceCount", Integer.valueOf(skippedChoiceCount));
+        out.put("skippedUnsupportedCount", Integer.valueOf(skippedUnsupportedCount));
+        out.put("skippedSpaceCount", Integer.valueOf(skippedSpaceCount));
+        out.put("message", msg.toString());
+        return out;
+    }
+
     public Map<String, Object> buildRefreshSummary() throws Exception {
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         boolean avail = isBridgeAvailable();
@@ -680,6 +872,16 @@ public final class QuestCoordinatorService {
             player = ((String) payload).trim();
         }
 
+        if ("search".equalsIgnoreCase(action)) {
+            String query = (payload instanceof Map && ((Map<?, ?>) payload).get("query") != null)
+                ? String.valueOf(((Map<?, ?>) payload).get("query")) : "";
+            String state = (payload instanceof Map && ((Map<?, ?>) payload).get("state") != null)
+                ? String.valueOf(((Map<?, ?>) payload).get("state")) : "";
+            boolean mainOnly = (payload instanceof Map) && Boolean.TRUE.equals(((Map<?, ?>) payload).get("mainOnly"));
+            int limit = (payload instanceof Map && ((Map<?, ?>) payload).get("limit") instanceof Number)
+                ? ((Number) ((Map<?, ?>) payload).get("limit")).intValue() : DEFAULT_SEARCH_LIMIT;
+            return searchQuests(query, state, mainOnly, limit, player);
+        }
         if ("graph".equalsIgnoreCase(action) || (!isBlank(lineId) && isBlank(questId))) {
             return getLineGraph(lineId, player);
         }

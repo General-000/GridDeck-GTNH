@@ -6,7 +6,9 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -46,8 +48,10 @@ import com.general000.griddeck.ext.quest.model.QuestGraphData;
 import com.general000.griddeck.ext.quest.model.QuestGraphEdge;
 import com.general000.griddeck.ext.quest.model.QuestGraphNode;
 import com.general000.griddeck.ext.quest.model.QuestItemRequirement;
+import com.general000.griddeck.ext.quest.model.QuestLangKeys;
 import com.general000.griddeck.ext.quest.model.QuestLineSummary;
 import com.general000.griddeck.ext.quest.model.QuestRewardDto;
+import com.general000.griddeck.ext.quest.model.QuestSearchHit;
 import com.general000.griddeck.ext.quest.model.QuestSubmitInput;
 import com.general000.griddeck.ext.quest.model.QuestTaskApplyResult;
 import com.general000.griddeck.ext.quest.model.QuestTaskDto;
@@ -396,7 +400,7 @@ public final class QuestServicesUnitTest {
         QuestExtension ext = new QuestExtension();
         Assert.assertEquals("quest", ext.id());
         Assert.assertEquals("BetterQuesting", ext.displayName());
-        Assert.assertEquals("2.0.0-alpha.3", ext.version());
+        Assert.assertEquals("2.1.0", ext.version());
         Assert.assertEquals(3, ext.minCoreApi());
         Assert.assertEquals(Collections.singleton("quest.book"), ext.providedPanels());
         Assert.assertTrue(ext.optional().contains("ae.storage.query.v1"));
@@ -404,6 +408,196 @@ public final class QuestServicesUnitTest {
 
         Assert.assertEquals("Steam Age Chapter", BqReflectBridge.stripColorCodes("\u00A76\u00A7lSteam Age \u00A7rChapter"));
         Assert.assertEquals("\u00A76", BqReflectBridge.extractFirstColorCode("\u00A76\u00A7lSteam Age"));
+    }
+
+    @Test
+    public void testUuidBase64UrlNoPadKeysAndRichDescriptionFormatting() {
+        UUID zeroUuid = UUID.fromString("00000000-0000-0000-0000-000000000000");
+        UUID hex1baUuid = UUID.fromString("00000000-0000-0000-0000-0000000001ba");
+
+        Assert.assertEquals("AAAAAAAAAAAAAAAAAAAAAA", QuestLangKeys.encodeUuidBase64Url(zeroUuid));
+        Assert.assertEquals("AAAAAAAAAAAAAAAAAAAAAA", BqReflectBridge.encodeUuidBase64Url(zeroUuid));
+        Assert.assertEquals("AAAAAAAAAAAAAAAAAAABug", QuestLangKeys.encodeUuidBase64Url(hex1baUuid));
+        Assert.assertEquals("AAAAAAAAAAAAAAAAAAABug", BqReflectBridge.encodeUuidBase64Url(hex1baUuid));
+
+        Assert.assertEquals("betterquesting.questline.AAAAAAAAAAAAAAAAAAAAAA.name",
+            QuestLangKeys.questLineNameKey(zeroUuid));
+        Assert.assertEquals("betterquesting.questline.AAAAAAAAAAAAAAAAAAAAAA.desc",
+            QuestLangKeys.questLineDescKey(zeroUuid));
+        Assert.assertEquals("betterquesting.quest.AAAAAAAAAAAAAAAAAAABug.name",
+            QuestLangKeys.questNameKey(hex1baUuid));
+        Assert.assertEquals("betterquesting.quest.AAAAAAAAAAAAAAAAAAABug.desc",
+            QuestLangKeys.questDescKey(hex1baUuid));
+
+        Assert.assertTrue(QuestLangKeys.looksLikeLangKey("betterquesting.quest.foo.name"));
+        Assert.assertTrue(QuestLangKeys.looksLikeLangKey("gtnh.quest.steam.desc"));
+        Assert.assertTrue(QuestLangKeys.looksLikeLangKey("quest.custom.title"));
+        Assert.assertFalse(QuestLangKeys.looksLikeLangKey("Tier 0 - Stone Age"));
+
+        String rawBqDesc = "\u00A76欢迎来到 GTNH！%n[note]记得合成工作台[/note]\r\n[warn]小心爆炸[/warn]%n[url]https://gtnh.miraheze.org[/url]";
+        String rich = QuestLangKeys.normalizeRichDescription(rawBqDesc);
+        Assert.assertTrue(rich.contains("\u00A76欢迎来到 GTNH！\n[note]记得合成工作台[/note]\n[warn]小心爆炸[/warn]\n[url]https://gtnh.miraheze.org[/url]"));
+        String plain = QuestLangKeys.toPlainDescription(rawBqDesc);
+        Assert.assertEquals("欢迎来到 GTNH！\n记得合成工作台\n小心爆炸\nhttps://gtnh.miraheze.org", plain);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testQuestSearchFilteringAndDetailParityFields() throws Exception {
+        MockContext ctx = new MockContext(tmp.newFolder("quest-search"));
+        MockQuestBridge bridge = new MockQuestBridge();
+
+        bridge.searchPool.add(new QuestSearchHit(
+            "q-ebbf", "电力高炉", "Electric Blast Furnace", "\u00A7e",
+            "line-lv", "LV 阶段", QuestGraphNode.STATE_UNLOCKED, true, "item:gregtech:gt.blockmachines@1000"));
+        bridge.searchPool.add(new QuestSearchHit(
+            "q-ebbf-coil", "白铜线圈", "Cupronickel Coil", "\u00A76",
+            "line-lv", "LV 阶段", QuestGraphNode.STATE_COMPLETED, false, "item:gregtech:gt.blockcasings5@0"));
+        bridge.searchPool.add(new QuestSearchHit(
+            "q-boiler", "青铜锅炉", "Bronze Boiler", "\u00A76",
+            "line-steam", "蒸汽时代", QuestGraphNode.STATE_UNCLAIMED, true, "item:gregtech:gt.blockmachines@100"));
+
+        QuestDetail d = new QuestDetail();
+        d.questId = "q-ebbf";
+        d.name = "电力高炉";
+        d.enName = "Electric Blast Furnace";
+        d.richDescription = "\u00A7e多方块机器%n[warn]需要白铜线圈[/warn]";
+        d.description = "多方块机器\n需要白铜线圈";
+        d.state = QuestGraphNode.STATE_UNLOCKED;
+        d.partyName = "GTNH Builders";
+        d.partyMembers.add("Alice");
+        d.partyMembers.add("Bob");
+        d.dependents.add(new QuestExternalPrereq(
+            "q-aluminium", "铝锭", "Aluminium Ingot", "item:gregtech:gt.metaitem.01@11019",
+            QuestGraphNode.STATE_LOCKED, "line-mv", "MV 阶段"));
+        bridge.details.put("q-ebbf", d);
+
+        QuestCoordinatorService svc = new QuestCoordinatorService(ctx, bridge);
+
+        // Search by Chinese + state + mainOnly
+        Map<String, Object> s1 = svc.searchQuests("高炉", QuestGraphNode.STATE_UNLOCKED, true, 10, "Alice");
+        Assert.assertEquals(Boolean.TRUE, s1.get("ok"));
+        Assert.assertEquals(Boolean.TRUE, s1.get("available"));
+        Assert.assertEquals(Integer.valueOf(1), s1.get("totalMatched"));
+        List<QuestSearchHit> hits1 = (List<QuestSearchHit>) s1.get("results");
+        Assert.assertEquals(1, hits1.size());
+        Assert.assertEquals("q-ebbf", hits1.get(0).questId);
+        Assert.assertEquals("Electric Blast Furnace", hits1.get(0).enName);
+
+        // Search by English multi-token across chapters
+        Map<String, Object> s2 = svc.searchQuests("bronze boiler", "", false, 10, "Alice");
+        Assert.assertEquals(Integer.valueOf(1), s2.get("totalMatched"));
+        List<QuestSearchHit> hits2 = (List<QuestSearchHit>) s2.get("results");
+        Assert.assertEquals("q-boiler", hits2.get(0).questId);
+
+        // Filter mainOnly with empty query and limit=1
+        Map<String, Object> s3 = svc.searchQuests("", "", true, 1, "Alice");
+        List<QuestSearchHit> hits3 = (List<QuestSearchHit>) s3.get("results");
+        Assert.assertEquals(1, hits3.size());
+
+        // Verify new QuestDetail parity fields in coordinator map
+        Map<String, Object> detailRes = svc.getQuestDetail("q-ebbf", "b1", "Alice");
+        Assert.assertEquals("Electric Blast Furnace", detailRes.get("enName"));
+        Assert.assertEquals("\u00A7e多方块机器%n[warn]需要白铜线圈[/warn]", detailRes.get("richDescription"));
+        Assert.assertEquals("GTNH Builders", detailRes.get("partyName"));
+        Assert.assertEquals(Arrays.asList("Alice", "Bob"), detailRes.get("partyMembers"));
+        List<QuestExternalPrereq> deps = (List<QuestExternalPrereq>) detailRes.get("dependents");
+        Assert.assertEquals(1, deps.size());
+        Assert.assertEquals("line-mv", deps.get(0).lineId);
+        Assert.assertEquals("MV 阶段", deps.get(0).lineName);
+        Assert.assertEquals("line-mv", deps.get(0).sourceLineId);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testClaimAllSkipsChoiceAndUnsupportedAndStopsOnSpaceLimit() throws Exception {
+        MockContext ctx = new MockContext(tmp.newFolder("quest-claim-all"));
+        MockQuestBridge bridge = new MockQuestBridge();
+
+        // q1: pure item reward -> claimed
+        QuestDetail q1 = makeUnclaimedRewardQuest("q-item-1", false);
+        q1.name = "钢铁里程碑 1";
+        // q2: multi-choice reward -> skippedChoiceCount++
+        QuestDetail q2 = makeUnclaimedRewardQuest("q-choice-2", true);
+        q2.name = "多选一任务";
+        // q3: non-item XP reward -> skippedUnsupportedCount++
+        QuestDetail q3 = new QuestDetail();
+        q3.questId = "q-xp-3";
+        q3.name = "经验任务";
+        q3.state = QuestGraphNode.STATE_UNCLAIMED;
+        QuestRewardDto xpRw = new QuestRewardDto();
+        xpRw.index = 0;
+        xpRw.type = QuestRewardDto.TYPE_OTHER;
+        xpRw.className = "RewardXP";
+        xpRw.aeClaimable = false;
+        q3.rewards.add(xpRw);
+        // q4: pure item reward -> fails simulate_inject (AE full!) -> skippedSpaceCount++ and stops early!
+        QuestDetail q4 = makeUnclaimedRewardQuest("q-item-4", false);
+        q4.name = "钢铁里程碑 4";
+        // q5: pure item reward -> should NOT even be attempted after q4 hit space limit!
+        QuestDetail q5 = makeUnclaimedRewardQuest("q-item-5", false);
+        q5.name = "钢铁里程碑 5";
+
+        bridge.details.put(q1.questId, q1);
+        bridge.details.put(q2.questId, q2);
+        bridge.details.put(q3.questId, q3);
+        bridge.details.put(q4.questId, q4);
+        bridge.details.put(q5.questId, q5);
+
+        // Allow only the first simulate_inject call (for q1) to succeed; second call (for q4) fails space check!
+        ctx.failSimulateInjectAfter = 1;
+
+        QuestCoordinatorService svc = new QuestCoordinatorService(ctx, bridge);
+
+        // Guest rejected cleanly
+        try {
+            svc.claimAllUnclaimedToAe("b1", "", "Guest@Alice", true);
+            Assert.fail("Expected SecurityException for GUEST claim.all");
+        } catch (SecurityException expected) {}
+
+        Map<String, Object> res = svc.claimAllUnclaimedToAe("b1", "", "Alice", false);
+        Assert.assertEquals(Boolean.TRUE, res.get("ok"));
+        Assert.assertEquals(Integer.valueOf(1), res.get("claimedCount"));
+        Assert.assertEquals(Integer.valueOf(1), res.get("skippedChoiceCount"));
+        Assert.assertEquals(Integer.valueOf(1), res.get("skippedUnsupportedCount"));
+        Assert.assertEquals(Integer.valueOf(1), res.get("skippedSpaceCount"));
+
+        List<Map<String, Object>> claimedQuests = (List<Map<String, Object>>) res.get("claimedQuests");
+        Assert.assertEquals(1, claimedQuests.size());
+        Assert.assertEquals("q-item-1", claimedQuests.get(0).get("questId"));
+        Assert.assertEquals("钢铁里程碑 1", claimedQuests.get(0).get("name"));
+        Assert.assertEquals(Integer.valueOf(1), claimedQuests.get(0).get("itemCount"));
+
+        Assert.assertEquals(QuestGraphNode.STATE_COMPLETED, q1.state);
+        Assert.assertEquals(QuestGraphNode.STATE_UNCLAIMED, q2.state);
+        Assert.assertEquals(QuestGraphNode.STATE_UNCLAIMED, q3.state);
+        Assert.assertEquals(QuestGraphNode.STATE_UNCLAIMED, q4.state);
+        Assert.assertEquals(QuestGraphNode.STATE_UNCLAIMED, q5.state);
+        Assert.assertEquals("Should stop immediately after q4 space failure without probing q5",
+            2, ctx.simulateInjectCalls.get());
+        Assert.assertEquals(1, ctx.injectCalls.get());
+    }
+
+    @Test
+    public void testCheckboxSubmitSucceedsWithoutAeContracts() throws Exception {
+        MockContext ctx = new MockContext(tmp.newFolder("quest-checkbox-no-ae"));
+        ctx.aeContractsAvailable = false;
+
+        MockQuestBridge bridge = new MockQuestBridge();
+        QuestDetail qCheck = makeCheckboxQuest("q-check-only", "阅读说明", QuestGraphNode.STATE_UNLOCKED, null);
+        bridge.details.put("q-check-only", qCheck);
+
+        QuestCoordinatorService svc = new QuestCoordinatorService(ctx, bridge);
+
+        Map<String, Object> detailRes = svc.getQuestDetail("q-check-only", "", "Alice");
+        Assert.assertEquals(Boolean.FALSE, detailRes.get("aeAvailable"));
+        Assert.assertEquals(Boolean.TRUE, detailRes.get("canSubmit"));
+
+        Map<String, Object> submitRes = svc.submitQuestTask("q-check-only", 0, "", false, "Alice", false);
+        Assert.assertEquals(Boolean.TRUE, submitRes.get("ok"));
+        Assert.assertEquals(QuestGraphNode.STATE_COMPLETED, submitRes.get("state"));
+        Assert.assertEquals(0, ctx.queryCallCount.get());
+        Assert.assertEquals(0, ctx.transferCallCount.get());
     }
 
     // ---- Test Builders & Mocks ----
@@ -473,6 +667,7 @@ public final class QuestServicesUnitTest {
         final List<QuestLineSummary> lines = new ArrayList<QuestLineSummary>();
         final Map<String, QuestGraphData> graphs = new LinkedHashMap<String, QuestGraphData>();
         final Map<String, QuestDetail> details = new LinkedHashMap<String, QuestDetail>();
+        final List<QuestSearchHit> searchPool = new ArrayList<QuestSearchHit>();
 
         boolean throwOnSubmit = false;
         long partialAcceptCap = Long.MAX_VALUE;
@@ -596,6 +791,52 @@ public final class QuestServicesUnitTest {
             return details.size();
         }
 
+        @Override
+        public List<QuestSearchHit> searchQuestsOnMainThread(String query, String stateFilter, boolean mainOnly,
+            int limit, String playerName) {
+            String q = query != null ? query.trim().toLowerCase(Locale.ROOT) : "";
+            String[] tokens = q.isEmpty() ? new String[0] : q.split("\\s+");
+            String st = stateFilter != null ? stateFilter.trim().toUpperCase(Locale.ROOT) : "";
+            boolean filterState = !st.isEmpty() && !"ALL".equals(st);
+            int cap = limit <= 0 ? Integer.MAX_VALUE : limit;
+
+            List<QuestSearchHit> out = new ArrayList<QuestSearchHit>();
+            for (QuestSearchHit hit : searchPool) {
+                if (mainOnly && !hit.isMain) continue;
+                if (filterState && !st.equalsIgnoreCase(hit.state)) continue;
+                if (tokens.length > 0) {
+                    String hay = (hit.name + " " + hit.enName + " " + hit.questId + " " + hit.lineName)
+                        .toLowerCase(Locale.ROOT);
+                    boolean match = true;
+                    for (String tk : tokens) {
+                        if (!tk.isEmpty() && hay.indexOf(tk) < 0) {
+                            match = false;
+                            break;
+                        }
+                    }
+                    if (!match) continue;
+                }
+                out.add(hit);
+                if (out.size() >= cap) break;
+            }
+            return out;
+        }
+
+        @Override
+        public List<String> listUnclaimedQuestIdsOnMainThread(String lineIdFilter, String playerName) {
+            List<String> out = new ArrayList<String>();
+            for (QuestDetail d : details.values()) {
+                if (QuestGraphNode.STATE_UNCLAIMED.equals(d.state)) {
+                    if (lineIdFilter != null && !lineIdFilter.trim().isEmpty()
+                        && !lineIdFilter.trim().equals(d.lineId)) {
+                        continue;
+                    }
+                    out.add(d.questId);
+                }
+            }
+            return out;
+        }
+
         private void unlockDependents(String completedQuestId) {
             for (QuestDetail other : details.values()) {
                 if (QuestGraphNode.STATE_LOCKED.equals(other.state) && other.prereqs.contains(completedQuestId)) {
@@ -630,6 +871,8 @@ public final class QuestServicesUnitTest {
         final AtomicInteger injectCalls = new AtomicInteger();
         final AtomicInteger extractCalls = new AtomicInteger();
         boolean simulateInjectFails = false;
+        int failSimulateInjectAfter = -1;
+        boolean aeContractsAvailable = true;
 
         MockContext(File dataDir) {
             this.dataDir = dataDir;
@@ -678,6 +921,7 @@ public final class QuestServicesUnitTest {
 
                 @Override
                 public boolean isAvailable(String contractKey) {
+                    if (!aeContractsAvailable) return false;
                     return QuestCoordinatorService.CONTRACT_AE_QUERY.equals(contractKey)
                         || QuestCoordinatorService.CONTRACT_AE_TRANSFER.equals(contractKey);
                 }
@@ -705,8 +949,10 @@ public final class QuestServicesUnitTest {
                         Map<String, Object> res = new LinkedHashMap<String, Object>();
 
                         if ("simulate_inject".equalsIgnoreCase(action)) {
-                            simulateInjectCalls.incrementAndGet();
-                            if (simulateInjectFails) {
+                            int callNum = simulateInjectCalls.incrementAndGet();
+                            boolean failSpace = simulateInjectFails
+                                || (failSimulateInjectAfter >= 0 && callNum > failSimulateInjectAfter);
+                            if (failSpace) {
                                 res.put("ok", Boolean.FALSE);
                                 res.put("transferred", Long.valueOf(0L));
                                 res.put("remaining", Long.valueOf(count));

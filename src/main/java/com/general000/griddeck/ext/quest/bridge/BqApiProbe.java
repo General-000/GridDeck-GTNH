@@ -44,6 +44,7 @@ public final class BqApiProbe {
 
     public Object nameCacheInstance;
     public Method mNameCacheGetUuid;
+    public Method mNameCacheGetName;
 
     public Method mUuidConverterDecode;
 
@@ -51,6 +52,7 @@ public final class BqApiProbe {
     public Method mNetQuestSendSync;
 
     // NativeProps constants
+    public Class<?> cPropType;
     public Object propName;
     public Object propDesc;
     public Object propMain;
@@ -174,6 +176,7 @@ public final class BqApiProbe {
             p.propRepeatTime = readStaticField(cNativeProps, "REPEAT_TIME");
 
             Class<?> cPropType = tryClass("betterquesting.api.properties.IPropertyType");
+            p.cPropType = cPropType;
 
             // IQuestLine & IQuestLineEntry
             Class<?> cIQuestLine = Class.forName("betterquesting.api.questing.IQuestLine");
@@ -229,6 +232,7 @@ public final class BqApiProbe {
                 p.nameCacheInstance = readStaticField(cNameCache, "INSTANCE");
                 if (p.nameCacheInstance != null) {
                     p.mNameCacheGetUuid = findMethod(p.nameCacheInstance.getClass(), "getUUID", String.class);
+                    p.mNameCacheGetName = findMethod(p.nameCacheInstance.getClass(), "getName", UUID.class);
                 }
             }
             Class<?> cUuidConv = tryClass("betterquesting.api.utils.UuidConverter");

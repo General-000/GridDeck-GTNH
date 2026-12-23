@@ -21,4 +21,26 @@ public interface AssetRegistry {
      * Queues a lightweight non-GL name lookup on any connected client if not already cached.
      */
     default void requestLocalizedName(String key, String kind, String regName, int meta) {}
+
+    /**
+     * Translates an exact Minecraft/mod/BetterQuesting/GT5U {@code .lang} key using Core's
+     * persisted server + client-synced {@code zh_CN} dictionary, or {@code null} if unavailable.
+     */
+    default String translate(String langKey) {
+        return null;
+    }
+
+    /**
+     * Returns the number of loaded {@code zh_CN} localization entries in Core.
+     */
+    default int translationCount() {
+        return 0;
+    }
+
+    /**
+     * Returns the current localization dictionary fingerprint (changes whenever client lang sync completes).
+     */
+    default String translationFingerprint() {
+        return "";
+    }
 }

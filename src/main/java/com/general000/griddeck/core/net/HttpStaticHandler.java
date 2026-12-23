@@ -264,7 +264,10 @@ public final class HttpStaticHandler {
         }
         AssetCacheService.CachedIcon icon = assetCache.getOrRequest(key);
         if (icon == null) {
-            sendEmpty(ctx, req, HttpResponseStatus.NO_CONTENT);
+            FullHttpResponse resp = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.NO_CONTENT);
+            resp.headers().set(HttpHeaders.Names.CACHE_CONTROL, "no-store, no-cache, must-revalidate");
+            HttpHeaders.setContentLength(resp, 0);
+            finishResponse(ctx, req, resp);
             return;
         }
         String inm = req.headers().get(HttpHeaders.Names.IF_NONE_MATCH);

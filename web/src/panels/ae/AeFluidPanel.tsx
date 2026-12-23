@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { GameIcon } from '../../components/GameIcon';
 import { socket } from '../../core/GridDeckSocket';
 import { PanelProps } from '../../core/panelRegistry';
 import { Icon } from '../../shell/icons';
@@ -79,23 +80,7 @@ function formatClock(ts: number): string {
 }
 
 function FluidIcon({ iconKey, name }: { iconKey: string; name: string }) {
-  const [failed, setFailed] = useState(false);
-  if (!iconKey || failed) {
-    return (
-      <div class="ae-icon-fallback" style="width:26px;height:26px;font-size:11px;background:#0e7490;flex-shrink:0">
-        {(name || 'F').slice(0, 2)}
-      </div>
-    );
-  }
-  return (
-    <img
-      style="width:26px;height:26px;image-rendering:pixelated;border-radius:4px;flex-shrink:0"
-      src={`/api/assets/icons?key=${encodeURIComponent(iconKey)}`}
-      alt=""
-      loading="lazy"
-      onError={() => setFailed(true)}
-    />
-  );
+  return <GameIcon iconKey={iconKey} label={name} size={26} isFluid />;
 }
 
 type SortBy = 'amount' | 'name' | 'flow';

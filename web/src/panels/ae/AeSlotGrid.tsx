@@ -1,4 +1,5 @@
 import { useState } from 'preact/hooks';
+import { GameIcon } from '../../components/GameIcon';
 import { formatCompactCount, formatExactCount, formatFlow } from './format';
 
 export interface AeStackEntry {
@@ -29,26 +30,16 @@ interface Props {
   onNotify: (msg: string) => void;
 }
 
-function SlotIcon({ iconKey, name, stackType, eager }: { iconKey: string; name: string; stackType: string; eager: boolean }) {
-  const [failed, setFailed] = useState(false);
-  const src = iconKey ? `/api/assets/icons?key=${encodeURIComponent(iconKey)}` : '';
-  const initial = (name || '?').slice(0, 2);
-
-  if (!src || failed) {
-    const bg = stackType === 'fluid' ? '#0e7490' : stackType === 'essentia' ? '#6d28d9' : '#1e293b';
-    return (
-      <div class="ae-icon-fallback" style={`background:${bg}`}>
-        {initial}
-      </div>
-    );
-  }
+function SlotIcon({ iconKey, name, stackType, eager, size = 36 }: { iconKey: string; name: string; stackType: string; eager: boolean; size?: number }) {
   return (
-    <img
-      class="ae-icon-img"
-      src={src}
-      alt={name}
-      loading={eager ? 'eager' : 'lazy'}
-      onError={() => setFailed(true)}
+    <GameIcon
+      iconKey={iconKey}
+      label={name}
+      size={size}
+      isFluid={stackType === 'fluid'}
+      isEssentia={stackType === 'essentia'}
+      eager={eager}
+      className="ae-icon-img"
     />
   );
 }

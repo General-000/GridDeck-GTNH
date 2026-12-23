@@ -7,6 +7,7 @@ public final class QuestLineSummary {
 
     public String lineId;
     public String name;
+    public String enName = "";
     public String colorCode;
     public String description;
     public String iconKey;

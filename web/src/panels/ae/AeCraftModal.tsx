@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
+import { GameIcon } from '../../components/GameIcon';
 import { socket } from '../../core/GridDeckSocket';
 import { formatExactCount } from './format';
 
@@ -159,14 +160,13 @@ export function AeCraftModal({ bridgeId, target, supportsIgnoreMissing, onClose,
   }, [bridgeId, target.key]);
 
   const missingLines = (sim?.plan || []).filter((l) => l.missing > 0);
-  const iconSrc = target.iconKey ? `/api/assets/icons?key=${encodeURIComponent(target.iconKey)}` : '';
 
   return (
     <div class="ae-modal-backdrop" onClick={onClose}>
       <div class="ae-modal" onClick={(e) => e.stopPropagation()}>
         <div class="row" style="justify-content:space-between;margin-bottom:12px">
           <div class="row">
-            {iconSrc && <img class="ae-icon-img" src={iconSrc} alt={target.displayName} />}
+            <GameIcon iconKey={target.iconKey} label={target.displayName} size={36} isFluid={target.stackType === 'fluid'} />
             <div>
               <h3 style="margin:0;color:var(--cyan)">下单合成：{target.displayName}</h3>
               <div class="muted" style="font-size:12px">
@@ -284,14 +284,7 @@ export function AeCraftModal({ bridgeId, target, supportsIgnoreMissing, onClose,
                     <tr key={line.key} style={line.missing > 0 ? 'background:rgba(248,113,113,0.09)' : ''}>
                       <td>
                         <div class="row" style="gap:6px">
-                          {line.iconKey && (
-                            <img
-                              style="width:20px;height:20px;image-rendering:pixelated"
-                              src={`/api/assets/icons?key=${encodeURIComponent(line.iconKey)}`}
-                              alt=""
-                              onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
-                            />
-                          )}
+                          <GameIcon iconKey={line.iconKey} label={line.displayName} size={20} isFluid={line.stackType === 'fluid'} />
                           <span>{line.displayName}</span>
                         </div>
                       </td>

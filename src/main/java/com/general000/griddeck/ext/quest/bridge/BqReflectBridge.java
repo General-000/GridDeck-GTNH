@@ -18,8 +18,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.item.Item;
@@ -42,8 +40,10 @@ import com.general000.griddeck.ext.quest.model.QuestGraphData;
 import com.general000.griddeck.ext.quest.model.QuestGraphEdge;
 import com.general000.griddeck.ext.quest.model.QuestGraphNode;
 import com.general000.griddeck.ext.quest.model.QuestItemRequirement;
+import com.general000.griddeck.ext.quest.model.QuestLangKeys;
 import com.general000.griddeck.ext.quest.model.QuestLineSummary;
 import com.general000.griddeck.ext.quest.model.QuestRewardDto;
+import com.general000.griddeck.ext.quest.model.QuestSearchHit;
 import com.general000.griddeck.ext.quest.model.QuestSubmitInput;
 import com.general000.griddeck.ext.quest.model.QuestTaskApplyResult;
 import com.general000.griddeck.ext.quest.model.QuestTaskDto;
@@ -58,9 +58,6 @@ import cpw.mods.fml.common.registry.GameRegistry;
  * zero implicit chunk loading; all mutating and database reads execute on the server main thread.
  */
 public final class BqReflectBridge implements QuestBridge {
-
-    private static final Pattern MC_COLOR_ALL = Pattern.compile("\u00A7[0-9a-fA-Fk-oK-OrR]");
-    private static final Pattern MC_COLOR_FIRST = Pattern.compile("\u00A7[0-9a-fA-F]");
 
     private static final class IdValueEntry {
         final int id;
@@ -127,14 +124,17 @@ public final class BqReflectBridge implements QuestBridge {
             sum.lineId = lineUuid.toString();
             sum.order = idx++;
 
-            String rawName = readQuestLineName(line, sum.lineId);
-            String translatedName = translateText(rawName);
-            sum.colorCode = extractFirstColorCode(translatedName);
+            String rawName = readQuestLineName(line, "");
+            String lineNameKey = QuestLangKeys.questLineNameKey(lineUuid);
+            String translatedName = resolveLocalizedText(lineNameKey, rawName);
+            sum.colorCode = extractFirstColorCodeWithFallback(translatedName, rawName);
             sum.name = stripColorCodes(translatedName);
             if (sum.name.isEmpty()) sum.name = sum.lineId;
+            sum.enName = resolveEnglishFallbackName(lineNameKey, rawName);
 
             String rawDesc = readQuestLineDesc(line);
-            sum.description = stripColorCodes(translateText(rawDesc));
+            String lineDescKey = QuestLangKeys.questLineDescKey(lineUuid);
+            sum.description = QuestLangKeys.toPlainDescription(resolveLocalizedText(lineDescKey, rawDesc));
             sum.iconKey = readIconKeyFromProperty(line, probe.mLineGetProperty);
 
             int total = 0;
@@ -167,21 +167,29 @@ public final class BqReflectBridge implements QuestBridge {
         if (!isAvailable() || lineId == null || lineId.trim().isEmpty()) {
             return null;
         }
-        UUID lineUuid = parseUuid(lineId);
-        Object line = findQuestLine(lineUuid, lineId.trim());
-        if (line == null) {
+        UUID parsedLineUuid = parseUuid(lineId);
+        Map.Entry<UUID, Object> lineEntryFound = findQuestLineEntry(parsedLineUuid, lineId.trim());
+        if (lineEntryFound == null || lineEntryFound.getValue() == null) {
             return null;
         }
+        UUID lineUuid = lineEntryFound.getKey() != null ? lineEntryFound.getKey() : parsedLineUuid;
+        Object line = lineEntryFound.getValue();
         UUID playerUuid = resolvePlayerUuidInternal(playerName);
         Map<UUID, LineRef> questToLine = buildQuestToLineIndex();
 
         QuestGraphData data = new QuestGraphData();
         data.lineId = lineUuid != null ? lineUuid.toString() : lineId.trim();
-        String translatedName = translateText(readQuestLineName(line, data.lineId));
-        data.colorCode = extractFirstColorCode(translatedName);
+        String rawLineName = readQuestLineName(line, "");
+        String lineNameKey = QuestLangKeys.questLineNameKey(lineUuid);
+        String translatedName = resolveLocalizedText(lineNameKey, rawLineName);
+        data.colorCode = extractFirstColorCodeWithFallback(translatedName, rawLineName);
         data.name = stripColorCodes(translatedName);
         if (data.name.isEmpty()) data.name = data.lineId;
-        data.description = stripColorCodes(translateText(readQuestLineDesc(line)));
+        data.enName = resolveEnglishFallbackName(lineNameKey, rawLineName);
+        String rawLineDesc = readQuestLineDesc(line);
+        String translatedLineDesc = resolveLocalizedText(QuestLangKeys.questLineDescKey(lineUuid), rawLineDesc);
+        data.richDescription = QuestLangKeys.normalizeRichDescription(translatedLineDesc);
+        data.description = QuestLangKeys.toPlainDescription(translatedLineDesc);
 
         List<Map.Entry<UUID, Object>> entries = getQuestLineEntries(line);
         Set<UUID> inLineIds = new LinkedHashSet<UUID>();
@@ -208,11 +216,13 @@ public final class BqReflectBridge implements QuestBridge {
             node.sizeX = Math.max(1, invokeInt(probe.mLineEntrySizeX, lineEntry, 24));
             node.sizeY = Math.max(1, invokeInt(probe.mLineEntrySizeY, lineEntry, 24));
 
-            String qRawName = readQuestStringProp(quest, probe.propName, node.questId);
-            String qTranslated = translateText(qRawName);
-            node.colorCode = extractFirstColorCode(qTranslated);
+            String qRawName = readQuestStringProp(quest, probe.propName, "");
+            String qNameKey = QuestLangKeys.questNameKey(qUuid);
+            String qTranslated = resolveLocalizedText(qNameKey, qRawName);
+            node.colorCode = extractFirstColorCodeWithFallback(qTranslated, qRawName);
             node.name = stripColorCodes(qTranslated);
             if (node.name.isEmpty()) node.name = node.questId;
+            node.enName = resolveEnglishFallbackName(qNameKey, qRawName);
 
             node.isMain = readQuestBoolProp(quest, probe.propMain, false);
             node.iconKey = readIconKeyFromProperty(quest, probe.mQuestGetProperty);
@@ -266,13 +276,25 @@ public final class BqReflectBridge implements QuestBridge {
         QuestDetail detail = new QuestDetail();
         detail.questId = questUuid.toString();
 
-        String qTranslatedName = translateText(readQuestStringProp(quest, probe.propName, detail.questId));
-        detail.colorCode = extractFirstColorCode(qTranslatedName);
+        String qRawName = readQuestStringProp(quest, probe.propName, "");
+        String qNameKey = QuestLangKeys.questNameKey(questUuid);
+        String qTranslatedName = resolveLocalizedText(qNameKey, qRawName);
+        detail.colorCode = extractFirstColorCodeWithFallback(qTranslatedName, qRawName);
         detail.name = stripColorCodes(qTranslatedName);
         if (detail.name.isEmpty()) detail.name = detail.questId;
+        detail.enName = resolveEnglishFallbackName(qNameKey, qRawName);
 
-        String qTranslatedDesc = translateText(readQuestStringProp(quest, probe.propDesc, ""));
-        detail.description = stripColorCodes(qTranslatedDesc);
+        String qRawDesc = readQuestStringProp(quest, probe.propDesc, "");
+        String qDescKey = QuestLangKeys.questDescKey(questUuid);
+        String qTranslatedDesc = resolveLocalizedText(qDescKey, qRawDesc);
+        detail.richDescription = QuestLangKeys.normalizeRichDescription(qTranslatedDesc);
+        detail.description = QuestLangKeys.toPlainDescription(qTranslatedDesc);
+
+        LineRef currentLineRef = questToLine.get(questUuid);
+        if (currentLineRef != null) {
+            detail.lineId = currentLineRef.lineId;
+            detail.lineName = currentLineRef.lineName;
+        }
 
         detail.isMain = readQuestBoolProp(quest, probe.propMain, false);
         detail.iconKey = readIconKeyFromProperty(quest, probe.mQuestGetProperty);
@@ -281,6 +303,9 @@ public final class BqReflectBridge implements QuestBridge {
         detail.questLogic = readQuestLogicProp(quest, probe.propLogicQuest, "AND");
         detail.repeatable = readQuestIntProp(quest, probe.propRepeatTime, -1) >= 0;
 
+        // Party info (safely wrapped)
+        populatePartyInfo(detail, playerUuid);
+
         // Prerequisites
         List<UUID> reqs = readQuestRequirements(quest);
         for (UUID reqUuid : reqs) {
@@ -288,6 +313,29 @@ public final class BqReflectBridge implements QuestBridge {
             detail.prereqs.add(reqUuid.toString());
             detail.prereqDetails.add(buildExternalPrereq(reqUuid, playerUuid, questToLine));
         }
+
+        // Reverse edges: dependents (quests that require THIS quest as a prerequisite)
+        List<QuestExternalPrereq> sameLineDeps = new ArrayList<QuestExternalPrereq>();
+        List<QuestExternalPrereq> otherLineDeps = new ArrayList<QuestExternalPrereq>();
+        Set<UUID> seenDep = new LinkedHashSet<UUID>();
+        for (Map.Entry<UUID, Object> qEntry : getAllQuests()) {
+            UUID otherUuid = qEntry.getKey();
+            Object otherQuest = qEntry.getValue();
+            if (otherUuid == null || otherQuest == null || otherUuid.equals(questUuid)) continue;
+            if (seenDep.contains(otherUuid)) continue;
+            List<UUID> otherReqs = readQuestRequirements(otherQuest);
+            if (otherReqs.contains(questUuid)) {
+                seenDep.add(otherUuid);
+                QuestExternalPrereq dep = buildExternalPrereq(otherUuid, playerUuid, questToLine);
+                if (currentLineRef != null && currentLineRef.lineId.equals(dep.lineId)) {
+                    sameLineDeps.add(dep);
+                } else {
+                    otherLineDeps.add(dep);
+                }
+            }
+        }
+        detail.dependents.addAll(sameLineDeps);
+        detail.dependents.addAll(otherLineDeps);
 
         // Tasks
         List<IdValueEntry> taskEntries = getDbEntries(invokeNoArg(probe.mQuestGetTasks, quest));
@@ -702,6 +750,118 @@ public final class BqReflectBridge implements QuestBridge {
         return 0;
     }
 
+    @Override
+    public List<QuestSearchHit> searchQuestsOnMainThread(String query, String stateFilter, boolean mainOnly,
+        int limit, String playerName) {
+        if (!isAvailable()) {
+            return Collections.emptyList();
+        }
+        UUID playerUuid = resolvePlayerUuidInternal(playerName);
+        String cleanQuery = query != null ? query.trim().toLowerCase(Locale.ROOT) : "";
+        String[] tokens = cleanQuery.isEmpty() ? new String[0] : cleanQuery.split("\\s+");
+        String cleanState = stateFilter != null ? stateFilter.trim().toUpperCase(Locale.ROOT) : "";
+        boolean filterState = !cleanState.isEmpty() && !"ALL".equals(cleanState);
+        int effLimit = limit <= 0 ? Integer.MAX_VALUE : limit;
+
+        List<QuestSearchHit> out = new ArrayList<QuestSearchHit>();
+        Set<UUID> visited = new LinkedHashSet<UUID>();
+
+        for (Map.Entry<UUID, Object> le : getOrderedQuestLines()) {
+            UUID lineUuid = le.getKey();
+            Object line = le.getValue();
+            if (lineUuid == null || line == null) continue;
+
+            String lineIdStr = lineUuid.toString();
+            String lineRawName = readQuestLineName(line, "");
+            String lineNameKey = QuestLangKeys.questLineNameKey(lineUuid);
+            String lineTranslated = resolveLocalizedText(lineNameKey, lineRawName);
+            String lineName = stripColorCodes(lineTranslated);
+            if (lineName.isEmpty()) lineName = lineIdStr;
+            String lineEnName = resolveEnglishFallbackName(lineNameKey, lineRawName);
+            String lineHaystack = (lineName + " " + lineEnName).toLowerCase(Locale.ROOT);
+
+            for (Map.Entry<UUID, Object> qe : getQuestLineEntries(line)) {
+                UUID qUuid = qe.getKey();
+                if (qUuid == null || !visited.add(qUuid)) continue;
+                Object quest = getQuestByUuid(qUuid);
+                if (quest == null) continue;
+
+                boolean isMain = readQuestBoolProp(quest, probe.propMain, false);
+                if (mainOnly && !isMain) continue;
+
+                String state = computeQuestState(quest, playerUuid);
+                if (filterState && !cleanState.equals(state)) continue;
+
+                String qIdStr = qUuid.toString();
+                String qRawName = readQuestStringProp(quest, probe.propName, "");
+                String qNameKey = QuestLangKeys.questNameKey(qUuid);
+                String qTranslated = resolveLocalizedText(qNameKey, qRawName);
+                String qColor = extractFirstColorCodeWithFallback(qTranslated, qRawName);
+                String qName = stripColorCodes(qTranslated);
+                if (qName.isEmpty()) qName = qIdStr;
+                String qEnName = resolveEnglishFallbackName(qNameKey, qRawName);
+
+                if (tokens.length > 0) {
+                    String baseHaystack = (qName + " " + qEnName + " " + qIdStr + " " + lineHaystack)
+                        .toLowerCase(Locale.ROOT);
+                    if (!matchesAllTokens(baseHaystack, tokens)) {
+                        String taskItemsHaystack = collectTaskItemNamesLower(quest);
+                        if (taskItemsHaystack.isEmpty()
+                            || !matchesAllTokens(baseHaystack + " " + taskItemsHaystack, tokens)) {
+                            continue;
+                        }
+                    }
+                }
+
+                QuestSearchHit hit = new QuestSearchHit();
+                hit.questId = qIdStr;
+                hit.name = qName;
+                hit.enName = qEnName;
+                hit.colorCode = qColor;
+                hit.lineId = lineIdStr;
+                hit.lineName = lineName;
+                hit.state = state;
+                hit.isMain = isMain;
+                hit.iconKey = readIconKeyFromProperty(quest, probe.mQuestGetProperty);
+                out.add(hit);
+
+                if (out.size() >= effLimit) {
+                    return out;
+                }
+            }
+        }
+        return out;
+    }
+
+    @Override
+    public List<String> listUnclaimedQuestIdsOnMainThread(String lineIdFilter, String playerName) {
+        if (!isAvailable()) {
+            return Collections.emptyList();
+        }
+        UUID playerUuid = resolvePlayerUuidInternal(playerName);
+        if (playerUuid == null) {
+            return Collections.emptyList();
+        }
+        Set<String> unclaimed = new LinkedHashSet<String>();
+        String cleanLineId = lineIdFilter != null ? lineIdFilter.trim() : "";
+
+        if (!cleanLineId.isEmpty()) {
+            Map.Entry<UUID, Object> lineFound = findQuestLineEntry(parseUuid(cleanLineId), cleanLineId);
+            if (lineFound == null || lineFound.getValue() == null) {
+                return Collections.emptyList();
+            }
+            collectUnclaimedInLine(lineFound.getValue(), playerUuid, unclaimed);
+            return new ArrayList<String>(unclaimed);
+        }
+
+        for (Map.Entry<UUID, Object> le : getOrderedQuestLines()) {
+            if (le.getValue() != null) {
+                collectUnclaimedInLine(le.getValue(), playerUuid, unclaimed);
+            }
+        }
+        return new ArrayList<String>(unclaimed);
+    }
+
     // ---- Internal Helpers ----
 
     private UUID resolvePlayerUuidInternal(String playerName) {
@@ -804,6 +964,55 @@ public final class BqReflectBridge implements QuestBridge {
         }
     }
 
+    private List<Map.Entry<UUID, Object>> getAllQuests() {
+        List<Map.Entry<UUID, Object>> out = new ArrayList<Map.Entry<UUID, Object>>();
+        try {
+            if (probe.mQuestDbEntrySet != null) {
+                Object raw = probe.mQuestDbEntrySet.invoke(probe.questDatabaseInstance);
+                if (raw instanceof Iterable) {
+                    for (Object item : (Iterable<?>) raw) {
+                        if (item instanceof Map.Entry) {
+                            Map.Entry<?, ?> me = (Map.Entry<?, ?>) item;
+                            if (me.getKey() instanceof UUID && me.getValue() != null) {
+                                out.add(new AbstractMap.SimpleImmutableEntry<UUID, Object>((UUID) me.getKey(), me.getValue()));
+                            }
+                        }
+                    }
+                    return out;
+                }
+            }
+            if (probe.mQuestDbKeySet != null) {
+                Object keys = probe.mQuestDbKeySet.invoke(probe.questDatabaseInstance);
+                if (keys instanceof Iterable) {
+                    for (Object k : (Iterable<?>) keys) {
+                        if (k instanceof UUID) {
+                            Object q = getQuestByUuid((UUID) k);
+                            if (q != null) {
+                                out.add(new AbstractMap.SimpleImmutableEntry<UUID, Object>((UUID) k, q));
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            if (log != null) {
+                log.warn("[ext.quest] Failed reading QuestDatabase entries", t);
+            }
+        }
+        return out;
+    }
+
+    private void collectUnclaimedInLine(Object line, UUID playerUuid, Set<String> out) {
+        for (Map.Entry<UUID, Object> qe : getQuestLineEntries(line)) {
+            UUID qUuid = qe.getKey();
+            if (qUuid == null) continue;
+            Object quest = getQuestByUuid(qUuid);
+            if (quest != null && QuestGraphNode.STATE_UNCLAIMED.equals(computeQuestState(quest, playerUuid))) {
+                out.add(qUuid.toString());
+            }
+        }
+    }
+
     private List<Map.Entry<UUID, Object>> getOrderedQuestLines() {
         List<Map.Entry<UUID, Object>> out = new ArrayList<Map.Entry<UUID, Object>>();
         try {
@@ -829,19 +1038,21 @@ public final class BqReflectBridge implements QuestBridge {
         return out;
     }
 
-    private Object findQuestLine(UUID lineUuid, String rawId) {
+    private Map.Entry<UUID, Object> findQuestLineEntry(UUID lineUuid, String rawId) {
         if (lineUuid != null && probe.mLineDbGet != null) {
             try {
                 Object found = probe.mLineDbGet.invoke(probe.questLineDatabaseInstance, lineUuid);
-                if (found != null) return found;
+                if (found != null) {
+                    return new AbstractMap.SimpleImmutableEntry<UUID, Object>(lineUuid, found);
+                }
             } catch (Throwable ignored) {}
         }
         for (Map.Entry<UUID, Object> e : getOrderedQuestLines()) {
             if (lineUuid != null && lineUuid.equals(e.getKey())) {
-                return e.getValue();
+                return e;
             }
             if (e.getKey() != null && rawId.equalsIgnoreCase(e.getKey().toString())) {
-                return e.getValue();
+                return e;
             }
         }
         return null;
@@ -873,7 +1084,8 @@ public final class BqReflectBridge implements QuestBridge {
             Object line = le.getValue();
             if (lineUuid == null || line == null) continue;
             String lineIdStr = lineUuid.toString();
-            String cleanName = stripColorCodes(translateText(readQuestLineName(line, lineIdStr)));
+            String rawLineName = readQuestLineName(line, "");
+            String cleanName = stripColorCodes(resolveLocalizedText(QuestLangKeys.questLineNameKey(lineUuid), rawLineName));
             if (cleanName.isEmpty()) cleanName = lineIdStr;
             LineRef ref = new LineRef(lineIdStr, cleanName);
             for (Map.Entry<UUID, Object> qe : getQuestLineEntries(line)) {
@@ -889,11 +1101,15 @@ public final class BqReflectBridge implements QuestBridge {
         String reqId = reqUuid.toString();
         Object reqQuest = getQuestByUuid(reqUuid);
         String name = reqId;
+        String enName = "";
         String iconKey = "";
         String state = QuestGraphNode.STATE_LOCKED;
         if (reqQuest != null) {
-            name = stripColorCodes(translateText(readQuestStringProp(reqQuest, probe.propName, reqId)));
+            String rawName = readQuestStringProp(reqQuest, probe.propName, "");
+            String qNameKey = QuestLangKeys.questNameKey(reqUuid);
+            name = stripColorCodes(resolveLocalizedText(qNameKey, rawName));
             if (name.isEmpty()) name = reqId;
+            enName = resolveEnglishFallbackName(qNameKey, rawName);
             iconKey = readIconKeyFromProperty(reqQuest, probe.mQuestGetProperty);
             state = computeQuestState(reqQuest, playerUuid);
         }
@@ -901,10 +1117,191 @@ public final class BqReflectBridge implements QuestBridge {
         return new QuestExternalPrereq(
             reqId,
             name,
+            enName,
             iconKey,
             state,
             ref != null ? ref.lineId : "",
             ref != null ? ref.lineName : "");
+    }
+
+    private void populatePartyInfo(QuestDetail detail, UUID playerUuid) {
+        if (detail == null || playerUuid == null) return;
+        if (probe.partyManagerInstance == null || probe.mPartyGetParty == null) return;
+        try {
+            Object partyRaw = probe.mPartyGetParty.invoke(probe.partyManagerInstance, playerUuid);
+            Object party = unwrapParty(partyRaw);
+            if (party == null) return;
+
+            String pName = "";
+            if (probe.propName != null) {
+                Method mGetProps = BqApiProbe.findMethod(party.getClass(), "getProperties");
+                if (mGetProps != null) {
+                    Object props = mGetProps.invoke(party);
+                    if (props != null) {
+                        Method mGetProp = findPropertyMethod(props.getClass());
+                        if (mGetProp != null) {
+                            Object val = mGetProp.invoke(props, probe.propName);
+                            if (val != null) pName = String.valueOf(val);
+                        }
+                    }
+                }
+                if (pName.isEmpty()) {
+                    Method mGetProp = findPropertyMethod(party.getClass());
+                    if (mGetProp != null) {
+                        Object val = mGetProp.invoke(party, probe.propName);
+                        if (val != null) pName = String.valueOf(val);
+                    }
+                }
+            }
+            if (pName.isEmpty()) {
+                Method mGetName = BqApiProbe.findMethod(party.getClass(), "getName");
+                if (mGetName != null) {
+                    Object val = mGetName.invoke(party);
+                    if (val != null) pName = String.valueOf(val);
+                }
+            }
+            detail.partyName = stripColorCodes(pName);
+
+            Method mGetMembers = BqApiProbe.findMethod(party.getClass(), "getMembers");
+            Method mGetStatus = BqApiProbe.findMethod(party.getClass(), "getStatus", UUID.class);
+            if (mGetMembers != null) {
+                Object rawMembers = mGetMembers.invoke(party);
+                if (rawMembers instanceof Iterable) {
+                    Set<String> seen = new LinkedHashSet<String>();
+                    for (Object item : (Iterable<?>) rawMembers) {
+                        if (!(item instanceof UUID)) continue;
+                        UUID memberUuid = (UUID) item;
+                        if (mGetStatus != null) {
+                            try {
+                                Object status = mGetStatus.invoke(party, memberUuid);
+                                if (status != null && "INVITE".equalsIgnoreCase(String.valueOf(status))) {
+                                    continue;
+                                }
+                            } catch (Throwable ignored) {}
+                        }
+                        String memberName = resolvePlayerNameFromUuid(memberUuid);
+                        if (memberName != null && !memberName.isEmpty() && seen.add(memberName)) {
+                            detail.partyMembers.add(memberName);
+                        }
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            if (log != null) {
+                log.debug("[ext.quest] Party info lookup skipped: {}", t.getMessage());
+            }
+        }
+    }
+
+    private Method findPropertyMethod(Class<?> cls) {
+        if (cls == null) return null;
+        if (probe.cPropType != null) {
+            Method m = BqApiProbe.findMethod(cls, "getProperty", probe.cPropType);
+            if (m != null) return m;
+        }
+        for (Method m : cls.getMethods()) {
+            if ("getProperty".equals(m.getName()) && m.getParameterTypes().length == 1) {
+                m.setAccessible(true);
+                return m;
+            }
+        }
+        return null;
+    }
+
+    private String resolvePlayerNameFromUuid(UUID uuid) {
+        if (uuid == null) return "";
+        if (probe.nameCacheInstance != null && probe.mNameCacheGetName != null) {
+            try {
+                Object n = probe.mNameCacheGetName.invoke(probe.nameCacheInstance, uuid);
+                if (n != null) {
+                    String s = String.valueOf(n).trim();
+                    if (!s.isEmpty() && !s.equalsIgnoreCase(uuid.toString())) {
+                        return s;
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        EntityPlayerMP mp = findOnlinePlayer(uuid);
+        if (mp != null) {
+            return mp.getCommandSenderName();
+        }
+        MinecraftServer server = MinecraftServer.getServer();
+        if (server != null) {
+            try {
+                if (server.func_152358_ax() != null) {
+                    GameProfile gp = server.func_152358_ax().func_152652_a(uuid);
+                    if (gp != null && gp.getName() != null && !gp.getName().trim().isEmpty()) {
+                        return gp.getName().trim();
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        return uuid.toString();
+    }
+
+    private String collectTaskItemNamesLower(Object quest) {
+        if (quest == null) return "";
+        List<IdValueEntry> taskEntries = getDbEntries(invokeNoArg(probe.mQuestGetTasks, quest));
+        if (taskEntries.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < taskEntries.size(); i++) {
+            Object task = taskEntries.get(i).value;
+            if (task == null) continue;
+            if (probe.cTaskRetrieval != null && probe.cTaskRetrieval.isInstance(task)) {
+                List<?> reqItems = readListField(probe.fRetrievalRequiredItems, task);
+                for (int j = 0; j < reqItems.size(); j++) {
+                    Object bigObj = reqItems.get(j);
+                    ItemStack base = extractBaseItemStack(bigObj);
+                    if (base == null || base.getItem() == null) continue;
+                    int rawMeta = base.getItemDamage();
+                    int meta = (rawMeta < 0 || rawMeta == OreDictionary.WILDCARD_VALUE) ? 0 : rawMeta;
+                    String reg = getItemRegistryName(base.getItem());
+                    String iconKey = "item:" + reg + "@" + meta;
+                    String loc = resolveItemDisplayNameReadOnly(base, iconKey, reg);
+                    if (!loc.isEmpty()) sb.append(' ').append(loc);
+                    try {
+                        String en = stripColorCodes(base.getDisplayName());
+                        if (!en.isEmpty() && !en.equalsIgnoreCase(loc)) {
+                            sb.append(' ').append(en);
+                        }
+                    } catch (Throwable ignored) {}
+                    String ore = readBigStackOreDict(bigObj);
+                    if (!ore.isEmpty()) sb.append(' ').append(ore);
+                }
+            } else if (probe.cTaskFluid != null && probe.cTaskFluid.isInstance(task)) {
+                List<?> reqFluids = readListField(probe.fFluidRequiredFluids, task);
+                for (int j = 0; j < reqFluids.size(); j++) {
+                    Object fObj = reqFluids.get(j);
+                    if (!(fObj instanceof FluidStack)) continue;
+                    FluidStack fs = (FluidStack) fObj;
+                    Fluid fluid = fs.getFluid();
+                    if (fluid == null) continue;
+                    String fName = fluid.getName();
+                    if (fName == null || fName.isEmpty()) continue;
+                    String iconKey = "fluid:" + fName;
+                    String loc = resolveFluidDisplayNameReadOnly(fs, fluid, iconKey, fName);
+                    if (!loc.isEmpty()) sb.append(' ').append(loc);
+                    sb.append(' ').append(fName);
+                    try {
+                        String en = stripColorCodes(fs.getLocalizedName());
+                        if (!en.isEmpty() && !en.equalsIgnoreCase(loc)) {
+                            sb.append(' ').append(en);
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            }
+        }
+        return sb.toString().toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean matchesAllTokens(String haystackLower, String[] tokens) {
+        for (int i = 0; i < tokens.length; i++) {
+            String tk = tokens[i];
+            if (tk != null && !tk.isEmpty() && haystackLower.indexOf(tk) < 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private String computeQuestState(Object quest, UUID playerUuid) {
@@ -990,7 +1387,7 @@ public final class BqReflectBridge implements QuestBridge {
             dto.type = QuestTaskDto.TYPE_OTHER;
             dto.consume = false;
             String unloc = readUnlocName(task);
-            dto.title = !unloc.isEmpty() ? stripColorCodes(translateText(unloc)) : dto.className;
+            dto.title = !unloc.isEmpty() ? stripColorCodes(resolveLocalizedText(null, unloc)) : dto.className;
             dto.submittable = false;
         }
         return dto;
@@ -1033,7 +1430,7 @@ public final class BqReflectBridge implements QuestBridge {
         } else {
             dto.type = QuestRewardDto.TYPE_OTHER;
             String unloc = readUnlocName(reward);
-            dto.title = !unloc.isEmpty() ? stripColorCodes(translateText(unloc)) : dto.className;
+            dto.title = !unloc.isEmpty() ? stripColorCodes(resolveLocalizedText(null, unloc)) : dto.className;
             dto.aeClaimable = false;
         }
         return dto;
@@ -1046,7 +1443,8 @@ public final class BqReflectBridge implements QuestBridge {
             return null;
         }
         int required = Math.max(1, readBigStackCount(bigStackObj));
-        int meta = base.getItemDamage() == OreDictionary.WILDCARD_VALUE ? 0 : base.getItemDamage();
+        int rawMeta = base.getItemDamage();
+        int meta = (rawMeta < 0 || rawMeta == OreDictionary.WILDCARD_VALUE) ? 0 : rawMeta;
         String reg = getItemRegistryName(base.getItem());
         String iconKey = "item:" + reg + "@" + meta;
         boolean hasNbt = base.hasTagCompound() && base.getTagCompound() != null;
@@ -1064,22 +1462,7 @@ public final class BqReflectBridge implements QuestBridge {
         req.unit = "";
         req.hasNbt = hasNbt;
         req.nbtBase64 = serializeItemStackNbtBase64(base);
-
-        String displayName = "";
-        try {
-            displayName = stripColorCodes(base.getDisplayName());
-        } catch (Throwable ignored) {}
-        if (displayName.isEmpty()) displayName = reg;
-        if (assets != null && reg != null && !reg.isEmpty()) {
-            assets.registerIconDescriptor(iconKey, "item", reg, meta);
-            String zh = assets.getLocalizedName(iconKey);
-            if (zh != null && !zh.isEmpty()) {
-                displayName = zh;
-            } else {
-                assets.requestLocalizedName(iconKey, "item", reg, meta);
-            }
-        }
-        req.displayName = displayName;
+        req.displayName = resolveItemDisplayName(base, iconKey, reg, meta);
         return req;
     }
 
@@ -1106,22 +1489,7 @@ public final class BqReflectBridge implements QuestBridge {
         req.remaining = Math.max(0L, req.required - req.progress);
         req.unit = "mB";
         req.hasNbt = hasNbt;
-
-        String displayName = "";
-        try {
-            displayName = stripColorCodes(fs.getLocalizedName());
-        } catch (Throwable ignored) {}
-        if (displayName.isEmpty()) displayName = fluidName;
-        if (assets != null) {
-            assets.registerIconDescriptor(iconKey, "fluid", fluidName, 0);
-            String zh = assets.getLocalizedName(iconKey);
-            if (zh != null && !zh.isEmpty()) {
-                displayName = zh;
-            } else {
-                assets.requestLocalizedName(iconKey, "fluid", fluidName, 0);
-            }
-        }
-        req.displayName = displayName;
+        req.displayName = resolveFluidDisplayName(fs, fluid, iconKey, fluidName);
         return req;
     }
 
@@ -1345,13 +1713,122 @@ public final class BqReflectBridge implements QuestBridge {
         Object iconObj = invokeProperty(mGetProperty, target, probe.propIcon);
         ItemStack base = extractBaseItemStack(iconObj);
         if (base == null || base.getItem() == null) return "";
-        int meta = base.getItemDamage() == OreDictionary.WILDCARD_VALUE ? 0 : base.getItemDamage();
+        int rawMeta = base.getItemDamage();
+        int meta = (rawMeta < 0 || rawMeta == OreDictionary.WILDCARD_VALUE) ? 0 : rawMeta;
         String reg = getItemRegistryName(base.getItem());
         String iconKey = "item:" + reg + "@" + meta;
-        if (assets != null && reg != null && !reg.isEmpty()) {
+        if (assets != null && reg != null && !reg.isEmpty() && !"unknown:item".equals(reg)) {
             assets.registerIconDescriptor(iconKey, "item", reg, meta);
+            String cachedName = assets.getLocalizedName(iconKey);
+            if (cachedName == null || cachedName.trim().isEmpty()) {
+                assets.requestLocalizedName(iconKey, "item", reg, meta);
+            }
         }
         return iconKey;
+    }
+
+    private String resolveItemDisplayName(ItemStack base, String iconKey, String reg, int meta) {
+        if (assets != null && reg != null && !reg.isEmpty() && !"unknown:item".equals(reg)) {
+            assets.registerIconDescriptor(iconKey, "item", reg, meta);
+            String cached = assets.getLocalizedName(iconKey);
+            if (cached != null && !cached.trim().isEmpty()) {
+                return stripColorCodes(cached);
+            }
+            assets.requestLocalizedName(iconKey, "item", reg, meta);
+        }
+        return resolveItemDisplayNameReadOnly(base, iconKey, reg);
+    }
+
+    private String resolveItemDisplayNameReadOnly(ItemStack base, String iconKey, String reg) {
+        if (assets != null && iconKey != null && !iconKey.isEmpty()) {
+            String cached = assets.getLocalizedName(iconKey);
+            if (cached != null && !cached.trim().isEmpty()) {
+                return stripColorCodes(cached);
+            }
+        }
+        if (assets != null && base != null) {
+            String unloc = null;
+            try {
+                unloc = base.getUnlocalizedName();
+            } catch (Throwable ignored) {}
+            if (unloc != null && !unloc.trim().isEmpty()) {
+                String cleanUnloc = unloc.trim();
+                String trDot = assets.translate(cleanUnloc + ".name");
+                if (trDot != null && !trDot.trim().isEmpty() && !trDot.equals(cleanUnloc + ".name")) {
+                    return stripColorCodes(trDot);
+                }
+                String trRaw = assets.translate(cleanUnloc);
+                if (trRaw != null && !trRaw.trim().isEmpty() && !trRaw.equals(cleanUnloc)) {
+                    return stripColorCodes(trRaw);
+                }
+            }
+        }
+        String displayName = "";
+        if (base != null) {
+            try {
+                displayName = stripColorCodes(base.getDisplayName());
+            } catch (Throwable ignored) {}
+        }
+        return !displayName.isEmpty() ? displayName : (reg != null ? reg : "");
+    }
+
+    private String resolveFluidDisplayName(FluidStack fs, Fluid fluid, String iconKey, String fluidName) {
+        if (assets != null && fluidName != null && !fluidName.isEmpty()) {
+            assets.registerIconDescriptor(iconKey, "fluid", fluidName, 0);
+            String cached = assets.getLocalizedName(iconKey);
+            if (cached != null && !cached.trim().isEmpty()) {
+                return stripColorCodes(cached);
+            }
+            assets.requestLocalizedName(iconKey, "fluid", fluidName, 0);
+        }
+        return resolveFluidDisplayNameReadOnly(fs, fluid, iconKey, fluidName);
+    }
+
+    private String resolveFluidDisplayNameReadOnly(FluidStack fs, Fluid fluid, String iconKey, String fluidName) {
+        if (assets != null && iconKey != null && !iconKey.isEmpty()) {
+            String cached = assets.getLocalizedName(iconKey);
+            if (cached != null && !cached.trim().isEmpty()) {
+                return stripColorCodes(cached);
+            }
+        }
+        if (assets != null && fluid != null) {
+            String unloc = null;
+            try {
+                unloc = fs != null ? fluid.getUnlocalizedName(fs) : fluid.getUnlocalizedName();
+            } catch (Throwable ignored) {}
+            if (unloc == null || unloc.trim().isEmpty()) {
+                try {
+                    unloc = fluid.getUnlocalizedName();
+                } catch (Throwable ignored) {}
+            }
+            if (unloc != null && !unloc.trim().isEmpty()) {
+                String cleanUnloc = unloc.trim();
+                String trDot = assets.translate(cleanUnloc + ".name");
+                if (trDot != null && !trDot.trim().isEmpty() && !trDot.equals(cleanUnloc + ".name")) {
+                    return stripColorCodes(trDot);
+                }
+                String trRaw = assets.translate(cleanUnloc);
+                if (trRaw != null && !trRaw.trim().isEmpty() && !trRaw.equals(cleanUnloc)) {
+                    return stripColorCodes(trRaw);
+                }
+            }
+            if (fluidName != null && !fluidName.isEmpty()) {
+                String fluidKey = "fluid." + fluidName;
+                String trFluid = assets.translate(fluidKey);
+                if (trFluid != null && !trFluid.trim().isEmpty() && !trFluid.equals(fluidKey)) {
+                    return stripColorCodes(trFluid);
+                }
+            }
+        }
+        String displayName = "";
+        try {
+            if (fs != null) {
+                displayName = stripColorCodes(fs.getLocalizedName());
+            } else if (fluid != null) {
+                displayName = stripColorCodes(fluid.getLocalizedName());
+            }
+        } catch (Throwable ignored) {}
+        return !displayName.isEmpty() ? displayName : (fluidName != null ? fluidName : "");
     }
 
     private ItemStack extractBaseItemStack(Object bigStackObj) {
@@ -1594,27 +2071,85 @@ public final class BqReflectBridge implements QuestBridge {
         return "unknown:item";
     }
 
-    private static String translateText(String raw) {
-        if (raw == null || raw.isEmpty()) return "";
+    private String resolveLocalizedText(String uuidKey, String rawText) {
+        String raw = rawText != null ? rawText : "";
+        // (a) Core's synced zh_CN dictionary by BetterQuesting UUID Base64-URL-no-pad key
+        if (assets != null && uuidKey != null && !uuidKey.isEmpty()) {
+            String tr = assets.translate(uuidKey);
+            if (tr != null && !tr.isEmpty() && !tr.equals(uuidKey)) {
+                return tr;
+            }
+        }
+        // (b) Core's synced zh_CN dictionary by raw text if raw BQ string is itself a lang key
+        if (assets != null && !raw.isEmpty() && QuestLangKeys.looksLikeLangKey(raw)) {
+            String key = raw.trim();
+            String tr = assets.translate(key);
+            if (tr != null && !tr.isEmpty() && !tr.equals(key)) {
+                return tr;
+            }
+        }
+        // (c) StatCollector.translateToLocal(...) only if it actually changes the key
+        if (uuidKey != null && !uuidKey.isEmpty()) {
+            String tr = translateViaStatCollector(uuidKey);
+            if (tr != null) {
+                return tr;
+            }
+        }
+        if (!raw.isEmpty()) {
+            String tr = translateViaStatCollector(raw.trim());
+            if (tr != null) {
+                return tr;
+            }
+        }
+        // (d) Raw fallback string from BQ DB
+        return raw;
+    }
+
+    private String resolveEnglishFallbackName(String uuidKey, String rawText) {
+        String raw = rawText != null ? rawText : "";
+        if (raw.isEmpty()) return "";
+        if (QuestLangKeys.looksLikeLangKey(raw)) {
+            String tr = translateViaStatCollector(raw.trim());
+            if (tr != null) {
+                return stripColorCodes(tr);
+            }
+            if (uuidKey != null && !uuidKey.isEmpty()) {
+                String trUuid = translateViaStatCollector(uuidKey);
+                if (trUuid != null) {
+                    return stripColorCodes(trUuid);
+                }
+            }
+        }
+        return stripColorCodes(raw);
+    }
+
+    private static String translateViaStatCollector(String key) {
+        if (key == null || key.isEmpty()) return null;
         try {
-            if (StatCollector.canTranslate(raw)) {
-                String tr = StatCollector.translateToLocal(raw);
-                if (tr != null && !tr.isEmpty()) {
+            if (StatCollector.canTranslate(key)) {
+                String tr = StatCollector.translateToLocal(key);
+                if (tr != null && !tr.isEmpty() && !tr.equals(key)) {
                     return tr;
                 }
             }
         } catch (Throwable ignored) {}
-        return raw;
+        return null;
+    }
+
+    private static String extractFirstColorCodeWithFallback(String translated, String fallback) {
+        String color = extractFirstColorCode(translated);
+        return color.isEmpty() ? extractFirstColorCode(fallback) : color;
+    }
+
+    public static String encodeUuidBase64Url(UUID uuid) {
+        return QuestLangKeys.encodeUuidBase64Url(uuid);
     }
 
     public static String extractFirstColorCode(String raw) {
-        if (raw == null || raw.isEmpty()) return "";
-        Matcher m = MC_COLOR_FIRST.matcher(raw);
-        return m.find() ? m.group() : "";
+        return QuestLangKeys.extractFirstColorCode(raw);
     }
 
     public static String stripColorCodes(String raw) {
-        if (raw == null || raw.isEmpty()) return "";
-        return MC_COLOR_ALL.matcher(raw).replaceAll("").trim();
+        return QuestLangKeys.stripColorCodes(raw);
     }
 }

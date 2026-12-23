@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { GameIcon } from '../../components/GameIcon';
 import { socket } from '../../core/GridDeckSocket';
 import { PanelProps } from '../../core/panelRegistry';
 import { Icon } from '../../shell/icons';
@@ -7,6 +8,7 @@ import { matchesSearch } from '../ae/pinyin';
 import {
   clearAll,
   countLocalRecipes,
+  formatChancePct,
   getMeta,
   isIndexedDbSupported,
   normalizeCategories,
@@ -14,7 +16,7 @@ import {
   putBatch,
   RecipeCategoryMeta,
   RecipeDbMeta,
-  RecipeEntry,
+  RecipeItem,
   RecipeStack,
   searchLocal,
   setMeta
@@ -22,6 +24,31 @@ import {
 
 type LayoutMode = 'compact' | 'detailed' | 'grouped';
 type MatchMode = 'all' | 'output' | 'input';
+
+interface NeiFocus {
+  mode: 'output' | 'input' | 'search';
+  itemKey?: string;
+  query: string;
+  label: string;
+  iconKey?: string;
+  isFluid?: boolean;
+  category?: string;
+}
+
+interface FocusCatTab {
+  id: string;
+  label: string;
+  enLabel?: string;
+  count: number;
+  iconKey?: string;
+}
+
+interface AeStockHint {
+  count: number;
+  unit: string;
+  craftable: boolean;
+  displayName: string;
+}
 
 interface ServerRecipeMeta {
   revision: string;
@@ -62,6 +89,49 @@ const GT_TIERS: Array<{ maxEut: number; name: string; color: string }> = [
   { maxEut: Number.POSITIVE_INFINITY, name: 'MAX', color: '#e879f9' }
 ];
 
+// Core GTNH machine category priority + fallback Chinese labels when server lang sync is pending
+const CORE_CAT_ORDER: Array<{ match: string; zh: string; en: string }> = [
+  { match: 'minecraft.crafting', zh: '工作台', en: 'Crafting Table' },
+  { match: 'minecraft.smelting', zh: '熔炉', en: 'Furnace' },
+  { match: 'blastfurnace', zh: '工业高炉', en: 'Electric Blast Furnace' },
+  { match: 'assembler', zh: '组装机', en: 'Assembling Machine' },
+  { match: 'circuitassembler', zh: '电路组装机', en: 'Circuit Assembler' },
+  { match: 'assemblyline', zh: '装配线', en: 'Assembly Line' },
+  { match: 'chemicalreactor', zh: '化学反应釜', en: 'Chemical Reactor' },
+  { match: 'largechemicalreactor', zh: '大型化学反应釜', en: 'Large Chemical Reactor' },
+  { match: 'alloysmelter', zh: '合金炉', en: 'Alloy Smelter' },
+  { match: 'bender', zh: '卷板机', en: 'Bending Machine' },
+  { match: 'wiremill', zh: '线材轧机', en: 'Wiremill' },
+  { match: 'lathe', zh: '车床', en: 'Lathe' },
+  { match: 'cutter', zh: '切割机', en: 'Cutting Machine' },
+  { match: 'extruder', zh: '压模机', en: 'Extruder' },
+  { match: 'compressor', zh: '压缩机', en: 'Compressor' },
+  { match: 'macerator', zh: '研磨机', en: 'Macerator' },
+  { match: 'extractor', zh: '提取机', en: 'Extractor' },
+  { match: 'centrifuge', zh: '离心机', en: 'Centrifuge' },
+  { match: 'electrolyzer', zh: '电解机', en: 'Electrolyzer' },
+  { match: 'mixer', zh: '搅拌机', en: 'Mixer' },
+  { match: 'distillationtower', zh: '蒸馏塔', en: 'Distillation Tower' },
+  { match: 'distillery', zh: '蒸馏室', en: 'Distillery' },
+  { match: 'vacuumfreezer', zh: '真空冷冻机', en: 'Vacuum Freezer' },
+  { match: 'implosioncompressor', zh: '聚爆压缩机', en: 'Implosion Compressor' },
+  { match: 'fluidsolidifier', zh: '流体固化机', en: 'Fluid Solidifier' },
+  { match: 'fluidextractor', zh: '流体提取机', en: 'Fluid Extractor' },
+  { match: 'laserengraver', zh: '激光蚀刻机', en: 'Laser Engraver' },
+  { match: 'formingpress', zh: '冲压机床', en: 'Forming Press' },
+  { match: 'forgehammer', zh: '锻造锤', en: 'Forge Hammer' },
+  { match: 'autoclave', zh: '高压釜', en: 'Autoclave' },
+  { match: 'chemicalbath', zh: '化学浸洗机', en: 'Chemical Bath' },
+  { match: 'arcfurnace', zh: '电弧炉', en: 'Arc Furnace' },
+  { match: 'crackingunit', zh: '裂化机', en: 'Oil Cracker' },
+  { match: 'pyrolyse', zh: '热解炉', en: 'Pyrolyse Oven' },
+  { match: 'canner', zh: '装罐机', en: 'Canner' },
+  { match: 'sifter', zh: '筛选机', en: 'Sifter' },
+  { match: 'brewery', zh: '酿造室', en: 'Brewery' },
+  { match: 'fermenter', zh: '发酵槽', en: 'Fermenter' },
+  { match: 'polarizer', zh: '磁化机', en: 'Polarizer' }
+];
+
 function asRec(v: unknown): Record<string, unknown> {
   return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
 }
@@ -85,6 +155,37 @@ function asNum(v: unknown, def = 0): number {
 
 function asBool(v: unknown, def = false): boolean {
   return typeof v === 'boolean' ? v : def;
+}
+
+function hasCjk(s: string): boolean {
+  return /[\u4e00-\u9fff]/.test(s);
+}
+
+function getCoreCatIndex(cat: Pick<RecipeCategoryMeta, 'id' | 'core'>): number {
+  const lower = cat.id.toLowerCase();
+  for (let i = 0; i < CORE_CAT_ORDER.length; i++) {
+    const rule = CORE_CAT_ORDER[i];
+    if (lower === rule.match || lower.endsWith(`.${rule.match}`) || lower.includes(rule.match)) {
+      return i;
+    }
+  }
+  return cat.core ? 100 : -1;
+}
+
+function resolveCatDisplayLabel(catId: string, rawName: string, enName: string | undefined, isEn: boolean): string {
+  if (isEn) {
+    if (enName) return enName;
+    if (rawName && !hasCjk(rawName) && rawName !== catId) return rawName;
+  } else {
+    if (rawName && hasCjk(rawName)) return rawName;
+  }
+  const lower = catId.toLowerCase();
+  for (const rule of CORE_CAT_ORDER) {
+    if (lower === rule.match || lower.endsWith(`.${rule.match}`) || lower.includes(rule.match)) {
+      return isEn ? rule.en : rule.zh;
+    }
+  }
+  return rawName || catId;
 }
 
 function parseServerMeta(raw: unknown): ServerRecipeMeta {
@@ -122,12 +223,11 @@ function formatDuration(ticks: number, isEn: boolean): string {
   if (!ticks || ticks <= 0) return isEn ? 'Instant' : '瞬时';
   const sec = ticks / 20;
   if (sec < 60) {
-    const s = sec >= 10 ? sec.toFixed(1) : sec.toFixed(2).replace(/\.?0+$/, '');
-    return `${s}s (${ticks}t)`;
+    return `${sec.toFixed(1)}s`;
   }
   const min = Math.floor(sec / 60);
   const rem = Math.round(sec % 60);
-  return `${min}m${rem}s (${ticks}t)`;
+  return `${min}m${rem}s`;
 }
 
 function formatBytes(b: number): string {
@@ -146,71 +246,193 @@ function formatTime(ts: number): string {
   }
 }
 
-function StackChip({
-  stack,
-  compact = false,
-  isEn,
-  onClick
-}: {
-  stack: RecipeStack;
-  compact?: boolean;
-  isEn: boolean;
-  onClick?: (s: RecipeStack) => void;
-}) {
-  const [failed, setFailed] = useState(false);
-  const isFluid = stack.stackType === 'fluid';
-  const sz = compact ? 22 : 28;
-  const qtyText =
-    stack.count > 0
-      ? isFluid
-        ? formatCompactCount(stack.count, 'mB')
-        : `×${formatCompactCount(stack.count)}`
-      : isEn
-        ? 'NC'
-        : '不消耗';
-  const exactTitle = `${stack.displayName}${stack.enName && stack.enName !== stack.displayName ? ` (${stack.enName})` : ''}\n${stack.key}\n${stack.count === 0 ? (isEn ? 'Not consumed (circuit/mold/catalyst)' : '不消耗（编程电路/模具/催化剂）') : formatExactCount(stack.count, stack.unit)}${stack.chance !== undefined ? `\n${isEn ? 'Chance' : '概率'}: ${stack.chance}%` : ''}`;
+function getCatalystBadge(stack: RecipeStack): string | null {
+  const isCat = Boolean(stack.catalyst || (!stack.fluid && stack.amount === 0));
+  if (!isCat) return null;
+  const hay = `${stack.name} ${stack.enName || ''} ${stack.key}`;
+  // Programmed circuit detection
+  if (/circuit|电路|integrated_circuit|programmed/i.test(hay)) {
+    const m = hay.match(/(?:#|config(?:uration)?\s*=?\s*|电路\s*#?)(\d{1,2})/i);
+    if (m) return `C#${m[1]}`;
+    if (stack.meta > 0 && stack.meta <= 24) return `C#${stack.meta}`;
+    return 'C';
+  }
+  return '不消耗';
+}
 
+function isCraftingRecipe(rec: RecipeItem): boolean {
+  const lower = `${rec.cat} ${rec.catLabel}`.toLowerCase();
+  const hasFluid = rec.inputs.some((s) => s.fluid) || rec.outputs.some((s) => s.fluid);
   return (
-    <button
-      type="button"
-      title={exactTitle}
-      onClick={() => onClick?.(stack)}
-      style={`display:inline-flex;align-items:center;gap:5px;padding:${compact ? '2px 6px' : '4px 8px'};border-radius:7px;border:1px solid ${isFluid ? 'rgba(24,224,232,0.38)' : 'var(--border)'};background:${isFluid ? 'rgba(24,224,232,0.08)' : '#0a1220'};color:var(--text);cursor:pointer;max-width:${compact ? '170px' : '240px'};text-align:left;font-size:${compact ? '11.5px' : '12.5px'}`}
-    >
-      {stack.iconKey && !failed ? (
-        <img
-          src={`/api/assets/icons?key=${encodeURIComponent(stack.iconKey)}`}
-          alt=""
-          loading="lazy"
-          style={`width:${sz}px;height:${sz}px;image-rendering:pixelated;flex-shrink:0`}
-          onError={() => setFailed(true)}
-        />
-      ) : (
-        <span
-          class="ae-icon-fallback"
-          style={`width:${sz}px;height:${sz}px;font-size:10px;background:${isFluid ? '#0e7490' : '#1e293b'};flex-shrink:0`}
-        >
-          {(stack.displayName || '?').slice(0, 2)}
-        </span>
-      )}
-      <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">
-        {stack.displayName}
-      </span>
-      {qtyText && (
-        <span class="mono-sm" style={`font-size:11px;font-weight:700;color:${isFluid ? 'var(--cyan)' : '#e2e8f0'};flex-shrink:0`}>
-          {qtyText}
-        </span>
-      )}
-      {stack.chance !== undefined && (
-        <span class="badge b-warn" style="font-size:10px;padding:0 4px;flex-shrink:0">
-          {stack.chance}%
-        </span>
-      )}
-    </button>
+    !hasFluid &&
+    (lower === 'minecraft.crafting' ||
+      lower.includes('crafting') ||
+      lower.includes('workbench') ||
+      lower.includes('工作台')) &&
+    rec.inputs.length <= 9
   );
 }
 
-export default function RecipesPanel({ hello, lang, browsingMode, onNavigate }: PanelProps) {
+function isFurnaceRecipe(rec: RecipeItem): boolean {
+  const lower = `${rec.cat} ${rec.catLabel}`.toLowerCase();
+  return (
+    lower === 'minecraft.smelting' ||
+    lower.includes('smelting') ||
+    (rec.eut === 0 && (lower.includes('furnace') || lower.includes('熔炉')) && !lower.includes('blast'))
+  );
+}
+
+function isBlastFurnaceRecipe(rec: RecipeItem): boolean {
+  const lower = `${rec.cat} ${rec.catLabel} ${rec.catEnLabel || ''}`.toLowerCase();
+  return lower.includes('blast') || lower.includes('高炉') || lower.includes('ebf');
+}
+
+function stackMatchesFocusedKey(s: RecipeStack, focusedKey?: string): boolean {
+  if (!focusedKey) return false;
+  if (s.key === focusedKey || s.iconKey === focusedKey) return true;
+  const strip = (k: string) => k.replace(/^(item|fluid):/, '');
+  return strip(s.key) === strip(focusedKey);
+}
+
+function NeiProgressArrow({ activeColor = '#18e0e8' }: { activeColor?: string }) {
+  return (
+    <svg width="46" height="18" viewBox="0 0 46 18" style="display:block;flex-shrink:0">
+      <line x1="2" y1="9" x2="36" y2="9" stroke={activeColor} stroke-width="2.2" stroke-linecap="round" opacity="0.85" />
+      <polygon points="34,3.5 44,9 34,14.5" fill={activeColor} />
+    </svg>
+  );
+}
+
+function FurnaceFlameIcon() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" style="display:block;flex-shrink:0">
+      <path
+        d="M12.5 2C12.5 2 17 6.2 17 11.2c0 2.1-.9 4-2.3 5.2.3-1.2.1-2.5-.8-3.4-.5 1.4-1.6 2.2-2.9 2.2-1.7 0-3-1.4-3-3.2 0-1.4.8-2.7 1.6-3.7-1.9 1.2-3.6 3.5-3.6 6.2C6 18.6 8.7 21 12 21c3.8 0 6.5-2.8 6.5-6.6C18.5 9.6 15.6 5.2 12.5 2z"
+        fill="#fb923c"
+        stroke="#f59e0b"
+        stroke-width="0.6"
+      />
+    </svg>
+  );
+}
+
+function NeiSlot({
+  stack,
+  isOutput = false,
+  big = false,
+  focusedKey,
+  onLookupR,
+  onLookupU,
+  onHover,
+  onLeave
+}: {
+  stack: RecipeStack;
+  isOutput?: boolean;
+  big?: boolean;
+  focusedKey?: string;
+  onLookupR: (s: RecipeStack) => void;
+  onLookupU: (s: RecipeStack) => void;
+  onHover: (s: RecipeStack, x: number, y: number) => void;
+  onLeave: () => void;
+}) {
+  const catBadge = !isOutput ? getCatalystBadge(stack) : null;
+  const chanceLabel = isOutput ? formatChancePct(stack.chance) : null;
+  const isFocused = stackMatchesFocusedKey(stack, focusedKey);
+  const qtyText = stack.fluid
+    ? formatCompactCount(stack.amount, 'mB')
+    : stack.amount > 1
+      ? formatCompactCount(stack.amount)
+      : '';
+
+  const cls = [
+    'nei-slot',
+    big ? 'big' : '',
+    stack.fluid ? 'fluid' : '',
+    catBadge ? 'catalyst' : '',
+    isFocused ? 'focused' : ''
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      class={cls}
+      onClick={(e) => {
+        e.stopPropagation();
+        onLookupR(stack);
+      }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        onLookupU(stack);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === 'r' || e.key === 'R') {
+          e.preventDefault();
+          onLookupR(stack);
+        } else if (e.key === 'u' || e.key === 'U') {
+          e.preventDefault();
+          onLookupU(stack);
+        }
+      }}
+      onMouseEnter={(e) => onHover(stack, e.clientX, e.clientY)}
+      onMouseMove={(e) => onHover(stack, e.clientX, e.clientY)}
+      onMouseLeave={onLeave}
+    >
+      <GameIcon
+        iconKey={stack.iconKey}
+        label={stack.name}
+        size={big ? 36 : 32}
+        isFluid={stack.fluid}
+      />
+
+      {/* Quick R / U hover pill buttons */}
+      <div class="nei-slot-ru">
+        <button
+          type="button"
+          class="nei-ru-btn r"
+          title="R 查合成"
+          onClick={(e) => {
+            e.stopPropagation();
+            onLookupR(stack);
+          }}
+        >
+          R
+        </button>
+        <button
+          type="button"
+          class="nei-ru-btn u"
+          title="U 查用途"
+          onClick={(e) => {
+            e.stopPropagation();
+            onLookupU(stack);
+          }}
+        >
+          U
+        </button>
+      </div>
+
+      {catBadge && <span class="nei-slot-cat">{catBadge}</span>}
+      {qtyText && <span class="nei-slot-qty">{qtyText}</span>}
+      {chanceLabel && (
+        <span class={`nei-slot-chance ${(stack.chance || 0) >= 5000 ? 'high' : 'low'}`}>
+          {chanceLabel}
+        </span>
+      )}
+    </div>
+  );
+}
+
+export default function RecipesPanel({
+  hello,
+  lang,
+  browsingMode,
+  selectedNetworkId,
+  networks,
+  onNavigate
+}: PanelProps) {
   const isEn = lang === 'en';
   const isGuest = hello?.user?.role === 'GUEST';
   const isOp = Boolean(hello?.user?.op || hello?.user?.role === 'OP');
@@ -218,10 +440,13 @@ export default function RecipesPanel({ hello, lang, browsingMode, onNavigate }: 
   const canRebuild = !isGuest && !browsingMode && (isOp || isOwner);
   const canClearServer = isOp && !browsingMode;
 
+  const activeBridgeId = selectedNetworkId || networks?.[0]?.networkId || '';
+
   const [serverMeta, setServerMeta] = useState<ServerRecipeMeta | null>(null);
   const [localMeta, setLocalMeta] = useState<RecipeDbMeta | null>(null);
   const [localCount, setLocalCount] = useState(0);
   const [metaLoading, setMetaLoading] = useState(false);
+  const [langRev, setLangRev] = useState(0);
 
   // Sync progress state
   const [syncProg, setSyncProg] = useState<SyncProgress>({
@@ -234,19 +459,35 @@ export default function RecipesPanel({ hello, lang, browsingMode, onNavigate }: 
   });
   const cancelSyncRef = useRef(false);
 
-  // Search & view controls
+  // Overview search & filters
   const [query, setQuery] = useState('');
   const [matchMode, setMatchMode] = useState<MatchMode>('all');
   const [selectedCats, setSelectedCats] = useState<string[]>([]);
   const [catFilterText, setCatFilterText] = useState('');
+  const [coreOnlyCats, setCoreOnlyCats] = useState(true);
   const [showAllCats, setShowAllCats] = useState(false);
   const [layout, setLayout] = useState<LayoutMode>('detailed');
-  const [pageSize, setPageSize] = useState(36);
+  const [pageSize, setPageSize] = useState(24);
   const [page, setPage] = useState(0);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
 
+  // NEI Focus & History Stack
+  const [history, setHistory] = useState<NeiFocus[]>([]);
+  const [historyIdx, setHistoryIdx] = useState(-1);
+  const [focusCatTabs, setFocusCatTabs] = useState<FocusCatTab[]>([]);
+  const [focusAeStock, setFocusAeStock] = useState<AeStockHint | null>(null);
+
+  const activeFocus: NeiFocus | null = historyIdx >= 0 && historyIdx < history.length ? history[historyIdx] : null;
+
+  // Hover Tooltip & Keyboard Shortcut Refs
+  const [hoveredSlot, setHoveredSlot] = useState<{ stack: RecipeStack; x: number; y: number } | null>(null);
+  const hoveredSlotRef = useRef<{ stack: RecipeStack; x: number; y: number } | null>(null);
+  const historyIdxRef = useRef(-1);
+  hoveredSlotRef.current = hoveredSlot;
+  historyIdxRef.current = historyIdx;
+
   // Results
-  const [results, setResults] = useState<RecipeEntry[]>([]);
+  const [results, setResults] = useState<RecipeItem[]>([]);
   const [totalMatches, setTotalMatches] = useState(0);
   const [searchMs, setSearchMs] = useState(0);
   const [searching, setSearching] = useState(false);
@@ -263,6 +504,14 @@ export default function RecipesPanel({ hello, lang, browsingMode, onNavigate }: 
   const needsSync =
     Boolean(serverMeta && serverMeta.totalRecipes > 0) &&
     (!hasLocalIndex || (Boolean(serverMeta?.revision) && serverMeta?.revision !== localMeta?.revision));
+
+  // Category lookup map for resolving Chinese labels quickly
+  const categoryMetaMap = useMemo(() => {
+    const m = new Map<string, RecipeCategoryMeta>();
+    for (const c of localMeta?.categories || []) m.set(c.id, c);
+    for (const c of serverMeta?.categories || []) m.set(c.id, c);
+    return m;
+  }, [localMeta, serverMeta]);
 
   async function refreshMeta() {
     setMetaLoading(true);
@@ -286,8 +535,160 @@ export default function RecipesPanel({ hello, lang, browsingMode, onNavigate }: 
     }
   }
 
+  // Push a NEI R/U focus entry onto the history stack
+  function pushNeiFocus(next: NeiFocus) {
+    setHoveredSlot(null);
+    setHistory((prev) => {
+      const base = prev.slice(0, historyIdxRef.current + 1);
+      const top = base[base.length - 1];
+      if (
+        top &&
+        top.mode === next.mode &&
+        (top.itemKey || '') === (next.itemKey || '') &&
+        top.query === next.query &&
+        (top.category || '') === (next.category || '')
+      ) {
+        return prev;
+      }
+      const combined = [...base, next];
+      const trimmed = combined.length > 30 ? combined.slice(combined.length - 30) : combined;
+      setHistoryIdx(trimmed.length - 1);
+      return trimmed;
+    });
+    setPage(0);
+  }
+
+  function lookupStackR(stack: RecipeStack) {
+    pushNeiFocus({
+      mode: 'output',
+      itemKey: stack.key,
+      query: stack.name,
+      label: stack.name,
+      iconKey: stack.iconKey,
+      isFluid: stack.fluid
+    });
+  }
+
+  function lookupStackU(stack: RecipeStack) {
+    pushNeiFocus({
+      mode: 'input',
+      itemKey: stack.key,
+      query: stack.name,
+      label: stack.name,
+      iconKey: stack.iconKey,
+      isFluid: stack.fluid
+    });
+  }
+
+  function goBack() {
+    setHoveredSlot(null);
+    setHistoryIdx((idx) => (idx >= 0 ? idx - 1 : -1));
+    setPage(0);
+  }
+
+  function goForward() {
+    setHoveredSlot(null);
+    setHistoryIdx((idx) => (idx + 1 < history.length ? idx + 1 : idx));
+    setPage(0);
+  }
+
+  function exitFocus() {
+    setHoveredSlot(null);
+    setHistoryIdx(-1);
+    setFocusCatTabs([]);
+    setFocusAeStock(null);
+    setPage(0);
+  }
+
+  function selectFocusCategory(catId: string) {
+    if (historyIdx < 0) return;
+    setHistory((prev) =>
+      prev.map((item, i) => (i === historyIdx ? { ...item, category: catId } : item))
+    );
+    setPage(0);
+  }
+
+  // On mount: load meta + consume `griddeck_recipe_jump` deep-link
   useEffect(() => {
     refreshMeta();
+    try {
+      const raw = sessionStorage.getItem('griddeck_recipe_jump');
+      if (raw) {
+        sessionStorage.removeItem('griddeck_recipe_jump');
+        const parsed = asRec(JSON.parse(raw));
+        const modeRaw = asStr(parsed.mode, 'output');
+        const mode: NeiFocus['mode'] = modeRaw === 'input' ? 'input' : modeRaw === 'search' ? 'search' : 'output';
+        const itemKey = asStr(parsed.itemKey, '') || undefined;
+        const q = asStr(parsed.query ?? parsed.label ?? parsed.name, '');
+        const label = asStr(parsed.label ?? parsed.query ?? parsed.itemKey, q || 'Recipe');
+        if (itemKey || q) {
+          pushNeiFocus({
+            mode,
+            itemKey,
+            query: q || label,
+            label,
+            iconKey: asStr(parsed.iconKey, itemKey || ''),
+            isFluid: Boolean(parsed.isFluid)
+          });
+        }
+      }
+    } catch {
+      // ignore malformed jump payload
+    }
+  }, []);
+
+  // Live `lang.updated` WebSocket auto-refresh (debounced 600ms)
+  useEffect(() => {
+    let timer: number | null = null;
+    const off = socket.onText((msg) => {
+      if (msg.type === 'lang.updated') {
+        if (timer !== null) window.clearTimeout(timer);
+        timer = window.setTimeout(() => {
+          timer = null;
+          refreshMeta();
+          setLangRev((n) => n + 1);
+        }, 600);
+      }
+    });
+    return () => {
+      off();
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, []);
+
+  // Global NEI keyboard shortcuts: R (查合成), U (查用途), Backspace (后退)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === 'r' || e.key === 'R') {
+        if (hoveredSlotRef.current) {
+          e.preventDefault();
+          lookupStackR(hoveredSlotRef.current.stack);
+        }
+      } else if (e.key === 'u' || e.key === 'U') {
+        if (hoveredSlotRef.current) {
+          e.preventDefault();
+          lookupStackU(hoveredSlotRef.current.stack);
+        }
+      } else if (e.key === 'Backspace') {
+        if (historyIdxRef.current >= 0) {
+          e.preventDefault();
+          goBack();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
   // Poll server meta automatically while server is rebuilding index
@@ -299,14 +700,184 @@ export default function RecipesPanel({ hello, lang, browsingMode, onNavigate }: 
     return () => window.clearInterval(t);
   }, [serverMeta?.building]);
 
-  // Execute search: prefer local IndexedDB when synced, otherwise fall back to ext.recipe.search
+  // Fetch AE stock hint for the currently focused NEI item when an AE bridge is connected
+  useEffect(() => {
+    if (!activeFocus || !activeBridgeId) {
+      setFocusAeStock(null);
+      return;
+    }
+    let alive = true;
+    const q = activeFocus.label || activeFocus.query;
+    socket
+      .request(
+        'ext.ae.storage.page',
+        {
+          payload: {
+            bridgeId: activeBridgeId,
+            query: q,
+            stackType: activeFocus.isFluid ? 'fluid' : '',
+            craftableOnly: false,
+            sortBy: 'count',
+            sortDir: 'desc',
+            page: 1,
+            pageSize: 12
+          }
+        },
+        4500
+      )
+      .then((res) => {
+        if (!alive) return;
+        const items = asArr(asRec(res.payload).items);
+        if (items.length === 0) {
+          setFocusAeStock(null);
+          return;
+        }
+        const strip = (k: string) => k.replace(/^(item|fluid):/, '');
+        const exact =
+          items.find((it) => {
+            const r = asRec(it);
+            const k = asStr(r.key);
+            return (
+              (activeFocus.itemKey && (k === activeFocus.itemKey || strip(k) === strip(activeFocus.itemKey))) ||
+              asStr(r.displayName) === activeFocus.label
+            );
+          }) || items[0];
+        const er = asRec(exact);
+        setFocusAeStock({
+          count: Math.max(0, asNum(er.count, 0)),
+          unit: asStr(er.unit, activeFocus.isFluid ? 'mB' : ''),
+          craftable: asBool(er.craftable, false),
+          displayName: asStr(er.displayName, activeFocus.label)
+        });
+      })
+      .catch(() => {
+        if (alive) setFocusAeStock(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [activeFocus?.itemKey, activeFocus?.label, activeBridgeId]);
+
+  function buildFocusTabsFromRaw(rawCats: unknown, recipesFallback: RecipeItem[]): FocusCatTab[] {
+    const out: FocusCatTab[] = [];
+    if (Array.isArray(rawCats)) {
+      for (const item of rawCats) {
+        const r = asRec(item);
+        const id = asStr(r.id ?? r.cat ?? r.category);
+        if (!id) continue;
+        const meta = categoryMetaMap.get(id);
+        const rawLabel = asStr(r.label ?? r.catLabel ?? r.name, meta?.name || id);
+        const enLabel = asStr(r.enLabel ?? r.catEnLabel ?? r.enName, meta?.enName || '') || undefined;
+        out.push({
+          id,
+          label: resolveCatDisplayLabel(id, rawLabel, enLabel, isEn),
+          enLabel,
+          count: Math.max(0, asNum(r.count ?? r.total, 0)),
+          iconKey: asStr(r.iconKey, meta?.iconKey || '') || undefined
+        });
+      }
+    } else if (rawCats && typeof rawCats === 'object') {
+      for (const [id, val] of Object.entries(rawCats as Record<string, unknown>)) {
+        const meta = categoryMetaMap.get(id);
+        const cnt = typeof val === 'object' && val !== null ? asNum(asRec(val).count, 0) : asNum(val, 0);
+        const rawLabel =
+          typeof val === 'object' && val !== null
+            ? asStr(asRec(val).label ?? asRec(val).catLabel ?? asRec(val).name, meta?.name || id)
+            : meta?.name || id;
+        const enLabel = meta?.enName;
+        out.push({
+          id,
+          label: resolveCatDisplayLabel(id, rawLabel, enLabel, isEn),
+          enLabel,
+          count: Math.max(0, cnt),
+          iconKey: meta?.iconKey
+        });
+      }
+    }
+    if (out.length === 0 && recipesFallback.length > 0) {
+      const m = new Map<string, FocusCatTab>();
+      for (const rec of recipesFallback) {
+        const prev = m.get(rec.cat);
+        if (prev) {
+          prev.count++;
+        } else {
+          const meta = categoryMetaMap.get(rec.cat);
+          m.set(rec.cat, {
+            id: rec.cat,
+            label: resolveCatDisplayLabel(rec.cat, rec.catLabel || meta?.name || rec.cat, rec.catEnLabel || meta?.enName, isEn),
+            enLabel: rec.catEnLabel || meta?.enName,
+            count: 1,
+            iconKey: meta?.iconKey
+          });
+        }
+      }
+      out.push(...Array.from(m.values()));
+    }
+    return out.sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+  }
+
+  // Execute NEI Lookup (when activeFocus is set) OR Overview Search (local IndexedDB / server lookup)
   useEffect(() => {
     let alive = true;
-    const delay = hasLocalIndex ? 90 : 260;
+    const delay = activeFocus ? 40 : hasLocalIndex ? 85 : 220;
+
     const timer = window.setTimeout(async () => {
       setSearching(true);
+      const t0 = performance.now();
       try {
-        if (hasLocalIndex) {
+        if (activeFocus) {
+          // Authentic NEI Focus mode: call backend `ext.recipe.lookup` for live Chinese overlay, categoryCounts & client icon sync!
+          try {
+            const res = await socket.request(
+              'ext.recipe.lookup',
+              {
+                payload: {
+                  itemKey: activeFocus.itemKey || '',
+                  query: activeFocus.query || activeFocus.label,
+                  mode: activeFocus.mode === 'search' ? 'all' : activeFocus.mode,
+                  category: activeFocus.category || '',
+                  limit: 60,
+                  offset: page * pageSize
+                }
+              },
+              10000
+            );
+            if (!alive) return;
+            const p = asRec(res.payload);
+            const rawList = asArr(p.recipes ?? p.items ?? p.results ?? p.entries);
+            const normalized = rawList.map((r, i) => normalizeRecipeEntry(r, `nei-${i}`));
+            const tabs = buildFocusTabsFromRaw(p.categoryCounts ?? p.categories, normalized);
+            setFocusCatTabs(tabs);
+            setSearchSource('server');
+            setResults(normalized);
+            setTotalMatches(asNum(p.total ?? p.totalMatches ?? p.count, normalized.length));
+            setSearchMs(Math.round((performance.now() - t0) * 10) / 10);
+            setErr('');
+          } catch (lookupErr) {
+            // Fallback to local IndexedDB if server lookup unavailable
+            if (!alive) return;
+            if (hasLocalIndex) {
+              const locRes = await searchLocal({
+                itemKey: activeFocus.itemKey,
+                query: activeFocus.itemKey ? '' : activeFocus.query,
+                categories: activeFocus.category ? [activeFocus.category] : undefined,
+                matchMode: activeFocus.mode === 'search' ? 'all' : activeFocus.mode,
+                limit: 60,
+                offset: page * pageSize
+              });
+              if (!alive) return;
+              setFocusCatTabs(buildFocusTabsFromRaw(locRes.categoryCounts, locRes.items));
+              setSearchSource('local');
+              setResults(locRes.items);
+              setTotalMatches(locRes.total);
+              setSearchMs(locRes.elapsedMs);
+            } else {
+              setResults([]);
+              setTotalMatches(0);
+              setErr((lookupErr as Error).message);
+            }
+          }
+        } else if (hasLocalIndex) {
           const res = await searchLocal({
             query,
             categories: selectedCats,
@@ -320,22 +891,41 @@ export default function RecipesPanel({ hello, lang, browsingMode, onNavigate }: 
           setTotalMatches(res.total);
           setSearchMs(res.elapsedMs);
         } else {
-          const t0 = performance.now();
-          const res = await socket.request(
-            'ext.recipe.search',
-            {
-              payload: {
-                query: query.trim(),
-                categories: selectedCats,
-                category: selectedCats.length === 1 ? selectedCats[0] : '',
-                mode: matchMode,
-                matchMode,
-                limit: pageSize,
-                offset: page * pageSize
-              }
-            },
-            10000
-          );
+          // Server-side online search (prefer ext.recipe.lookup when single/empty cat, fallback to ext.recipe.search)
+          let res: Record<string, unknown>;
+          try {
+            res = await socket.request(
+              'ext.recipe.lookup',
+              {
+                payload: {
+                  itemKey: '',
+                  query: query.trim(),
+                  mode: matchMode,
+                  category: selectedCats.length === 1 ? selectedCats[0] : '',
+                  categories: selectedCats,
+                  limit: pageSize,
+                  offset: page * pageSize
+                }
+              },
+              10000
+            );
+          } catch {
+            res = await socket.request(
+              'ext.recipe.search',
+              {
+                payload: {
+                  query: query.trim(),
+                  categories: selectedCats,
+                  category: selectedCats.length === 1 ? selectedCats[0] : '',
+                  mode: matchMode,
+                  matchMode,
+                  limit: pageSize,
+                  offset: page * pageSize
+                }
+              },
+              10000
+            );
+          }
           if (!alive) return;
           const p = asRec(res.payload);
           const rawList = asArr(p.recipes ?? p.items ?? p.results ?? p.entries);
@@ -344,6 +934,7 @@ export default function RecipesPanel({ hello, lang, browsingMode, onNavigate }: 
           setResults(normalized);
           setTotalMatches(asNum(p.total ?? p.totalMatches ?? p.count, normalized.length));
           setSearchMs(Math.round((performance.now() - t0) * 10) / 10);
+          setErr('');
         }
       } catch (e) {
         if (!alive) return;
@@ -359,7 +950,20 @@ export default function RecipesPanel({ hello, lang, browsingMode, onNavigate }: 
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [hasLocalIndex, localMeta?.syncedAt, query, selectedCats, matchMode, pageSize, page]);
+  }, [
+    activeFocus?.mode,
+    activeFocus?.itemKey,
+    activeFocus?.query,
+    activeFocus?.category,
+    hasLocalIndex,
+    localMeta?.syncedAt,
+    query,
+    selectedCats,
+    matchMode,
+    pageSize,
+    page,
+    langRev
+  ]);
 
   // Reset to page 0 on filter change
   useEffect(() => {
@@ -411,7 +1015,7 @@ export default function RecipesPanel({ hello, lang, browsingMode, onNavigate }: 
       await clearAll();
 
       let totalWritten = 0;
-      const catCounts = new Map<string, { id: string; name: string; count: number }>();
+      const catCounts = new Map<string, RecipeCategoryMeta>();
 
       for (let i = 0; i < latestMeta.totalChunks; i++) {
         if (cancelSyncRef.current) {
@@ -451,14 +1055,19 @@ export default function RecipesPanel({ hello, lang, browsingMode, onNavigate }: 
         );
         const cp = asRec(chunkRes.payload);
         const rawRecipes = asArr(cp.recipes ?? cp.items ?? cp.entries ?? cp.data);
-        const batch: RecipeEntry[] = rawRecipes.map((r, j) => normalizeRecipeEntry(r, `c${i}-${j}`));
+        const batch: RecipeItem[] = rawRecipes.map((r, j) => normalizeRecipeEntry(r, `c${i}-${j}`));
 
         for (const rec of batch) {
-          const prev = catCounts.get(rec.category);
+          const prev = catCounts.get(rec.cat);
           if (prev) {
             prev.count++;
           } else {
-            catCounts.set(rec.category, { id: rec.category, name: rec.categoryName || rec.category, count: 1 });
+            catCounts.set(rec.cat, {
+              id: rec.cat,
+              name: rec.catLabel || rec.cat,
+              enName: rec.catEnLabel,
+              count: 1
+            });
           }
         }
 
@@ -542,45 +1151,36 @@ export default function RecipesPanel({ hello, lang, browsingMode, onNavigate }: 
     }
   }
 
-  function handleImportToPatternEditor(rec: RecipeEntry) {
-    const catLower = `${rec.category} ${rec.categoryName}`.toLowerCase();
-    const hasFluid =
-      (rec.inputs || []).some((s) => s.stackType === 'fluid') ||
-      (rec.outputs || []).some((s) => s.stackType === 'fluid');
-    const isCraftingCat =
-      catLower.includes('crafting') ||
-      catLower.includes('workbench') ||
-      catLower.includes('shaped') ||
-      catLower.includes('shapeless') ||
-      catLower.includes('工作台');
-    const mode: 'crafting' | 'processing' = isCraftingCat && !hasFluid && (rec.inputs || []).length <= 9 ? 'crafting' : 'processing';
+  function handleImportToPatternEditor(rec: RecipeItem) {
+    const isCrafting = isCraftingRecipe(rec);
+    const mode: 'crafting' | 'processing' = isCrafting ? 'crafting' : 'processing';
 
     const payload = {
       source: 'recipe',
       recipeId: rec.id,
-      category: rec.category,
-      categoryName: rec.categoryName,
+      category: rec.cat,
+      categoryName: rec.catLabel,
       mode,
       eut: rec.eut,
       durationTicks: rec.durationTicks,
       inputs: (rec.inputs || []).map((s, idx) => ({
         key: s.key,
-        displayName: s.displayName,
+        displayName: s.name,
         enName: s.enName,
         iconKey: s.iconKey,
         stackType: s.stackType,
-        unit: s.unit || (s.stackType === 'fluid' ? 'mB' : ''),
-        count: Math.max(1, s.count || 1),
+        unit: s.unit || (s.fluid ? 'mB' : ''),
+        count: Math.max(1, s.amount || 1),
         slot: s.slot ?? idx
       })),
       outputs: (rec.outputs || []).map((s, idx) => ({
         key: s.key,
-        displayName: s.displayName,
+        displayName: s.name,
         enName: s.enName,
         iconKey: s.iconKey,
         stackType: s.stackType,
-        unit: s.unit || (s.stackType === 'fluid' ? 'mB' : ''),
-        count: Math.max(1, s.count || 1),
+        unit: s.unit || (s.fluid ? 'mB' : ''),
+        count: Math.max(1, s.amount || 1),
         slot: s.slot ?? idx
       })),
       importedAt: Date.now()
@@ -593,38 +1193,86 @@ export default function RecipesPanel({ hello, lang, browsingMode, onNavigate }: 
     }
     setNotice(
       isEn
-        ? `Sent "${rec.outputs[0]?.displayName || rec.id}" to Pattern Editor.`
-        : `已将「${rec.outputs[0]?.displayName || rec.id}」配方导入样板编辑器。`
+        ? `Sent "${rec.outputs[0]?.name || rec.id}" to Pattern Editor.`
+        : `已将「${rec.outputs[0]?.name || rec.id}」配方导入样板编辑器。`
     );
     onNavigate?.('patterns');
   }
 
-  function quickSearchStack(stack: RecipeStack, targetMode: MatchMode) {
-    setQuery(stack.displayName);
-    setMatchMode(targetMode);
-    setPage(0);
+  function handleAddToPlanner(rec: RecipeItem) {
+    const out = rec.outputs[0];
+    const title = out ? `${out.name} ×${out.amount}` : rec.catLabel;
+    const inSummary = rec.inputs
+      .slice(0, 6)
+      .map((s) => `${s.name}×${s.fluid ? `${s.amount}mB` : s.amount}`)
+      .join(' + ');
+    const notes = `[${resolveCatDisplayLabel(rec.cat, rec.catLabel, rec.catEnLabel, isEn)}] ${rec.eut > 0 ? `${rec.eut} EU/t · ` : ''}${formatDuration(rec.durationTicks, isEn)} | 原料: ${inSummary}`;
+    try {
+      sessionStorage.setItem(
+        'griddeck_planner_import',
+        JSON.stringify({
+          title,
+          notes,
+          key: out?.key || '',
+          displayName: out?.name || title,
+          iconKey: out?.iconKey || '',
+          stackType: out?.stackType || 'item',
+          amount: out?.amount || 1
+        })
+      );
+    } catch {
+      // ignore
+    }
+    onNavigate?.('planner');
+  }
+
+  function handleJumpToAeOrder(label: string, isFluid = false) {
+    try {
+      sessionStorage.setItem('griddeck_ae_order_search', label);
+    } catch {
+      // ignore
+    }
+    onNavigate?.('ordering', { stackFilter: isFluid ? 'fluid' : 'all' });
   }
 
   function toggleCategory(catId: string) {
     setSelectedCats((prev) => (prev.includes(catId) ? prev.filter((c) => c !== catId) : [...prev, catId]));
   }
 
-  // Merge categories from localMeta or serverMeta
-  const availableCategories = useMemo<RecipeCategoryMeta[]>(() => {
-    const src = (hasLocalIndex && localMeta?.categories?.length ? localMeta.categories : serverMeta?.categories) || [];
-    if (!catFilterText.trim()) return src;
-    return src.filter((c) => matchesSearch(catFilterText, c.name, c.enName, c.id));
-  }, [hasLocalIndex, localMeta, serverMeta, catFilterText]);
+  // Merge overview categories from serverMeta (preferred for latest Chinese labels) or localMeta
+  const allCategories = useMemo<RecipeCategoryMeta[]>(() => {
+    const src = (serverMeta?.categories?.length ? serverMeta.categories : localMeta?.categories) || [];
+    return src.map((c) => ({
+      ...c,
+      name: resolveCatDisplayLabel(c.id, c.name, c.enName, isEn)
+    }));
+  }, [serverMeta, localMeta, isEn]);
 
-  const visibleCategories = showAllCats ? availableCategories : availableCategories.slice(0, 14);
+  const filteredCategories = useMemo<RecipeCategoryMeta[]>(() => {
+    let list = allCategories;
+    if (coreOnlyCats && !catFilterText.trim()) {
+      const cores = list
+        .map((c) => ({ c, idx: getCoreCatIndex(c) }))
+        .filter((x) => x.idx >= 0)
+        .sort((a, b) => a.idx - b.idx || b.c.count - a.c.count)
+        .map((x) => x.c);
+      if (cores.length > 0) list = cores;
+    }
+    if (catFilterText.trim()) {
+      list = list.filter((c) => matchesSearch(catFilterText, c.name, c.enName, c.id));
+    }
+    return list;
+  }, [allCategories, coreOnlyCats, catFilterText]);
+
+  const visibleCategories = showAllCats ? filteredCategories : filteredCategories.slice(0, 16);
 
   // Grouped view (按产物合并)
   const groupedResults = useMemo(() => {
     if (layout !== 'grouped') return [];
-    const map = new Map<string, { groupKey: string; primary: RecipeStack | null; recipes: RecipeEntry[] }>();
+    const map = new Map<string, { groupKey: string; primary: RecipeStack | null; recipes: RecipeItem[] }>();
     for (const rec of results) {
       const primary = rec.outputs[0] || null;
-      const gKey = primary ? `${primary.stackType}:${primary.key || primary.displayName}` : `no-out:${rec.id}`;
+      const gKey = primary ? `${primary.stackType}:${primary.key || primary.name}` : `no-out:${rec.id}`;
       const existing = map.get(gKey);
       if (existing) {
         existing.recipes.push(rec);
@@ -639,23 +1287,283 @@ export default function RecipesPanel({ hello, lang, browsingMode, onNavigate }: 
   const syncPct =
     syncProg.totalChunks > 0 ? Math.min(100, Math.round((syncProg.currentChunk / syncProg.totalChunks) * 100)) : 0;
 
+  function renderRecipeVisualBody(rec: RecipeItem) {
+    const focusedKey = activeFocus?.itemKey;
+    const tier = getVoltageTier(rec.eut);
+    const totalEu = rec.eut > 0 && rec.durationTicks > 0 ? rec.eut * rec.durationTicks : 0;
+
+    // 1. Genuine 3x3 Crafting Table Layout
+    if (isCraftingRecipe(rec)) {
+      const grid: Array<RecipeStack | null> = Array(9).fill(null);
+      const overflow: RecipeStack[] = [];
+      rec.inputs.forEach((inp) => {
+        if (inp.slot !== undefined && inp.slot >= 0 && inp.slot < 9 && !grid[inp.slot]) {
+          grid[inp.slot] = inp;
+        } else {
+          overflow.push(inp);
+        }
+      });
+      overflow.forEach((inp) => {
+        const emptyIdx = grid.findIndex((x) => x === null);
+        if (emptyIdx >= 0) grid[emptyIdx] = inp;
+      });
+
+      return (
+        <div style="display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:14px;padding:4px 0;min-width:0">
+          <div style="display:flex;flex-direction:column;align-items:center;gap:4px">
+            <div class="nei-craft-3x3">
+              {grid.map((cell, ci) =>
+                cell ? (
+                  <NeiSlot
+                    key={`cg-${ci}`}
+                    stack={cell}
+                    focusedKey={focusedKey}
+                    onLookupR={lookupStackR}
+                    onLookupU={lookupStackU}
+                    onHover={(s, x, y) => setHoveredSlot({ stack: s, x, y })}
+                    onLeave={() => setHoveredSlot(null)}
+                  />
+                ) : (
+                  <div key={`cg-empty-${ci}`} class="nei-slot empty" />
+                )
+              )}
+            </div>
+            {rec.shapeless && (
+              <span class="badge b-info" style="font-size:10px;padding:1px 6px">
+                {isEn ? 'Shapeless' : '无序合成'}
+              </span>
+            )}
+          </div>
+
+          <div class="nei-process-center" style="min-width:86px">
+            <NeiProgressArrow activeColor="#38bdf8" />
+            <span class="muted" style="font-size:11px">
+              {isEn ? '3×3 Craft' : '3×3 合成'}
+            </span>
+          </div>
+
+          <div class="nei-slot-group">
+            {rec.outputs.map((s, idx) => (
+              <NeiSlot
+                key={`co-${idx}`}
+                stack={s}
+                isOutput
+                big={idx === 0}
+                focusedKey={focusedKey}
+                onLookupR={lookupStackR}
+                onLookupU={lookupStackU}
+                onHover={(st, x, y) => setHoveredSlot({ stack: st, x, y })}
+                onLeave={() => setHoveredSlot(null)}
+              />
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    // 2. Furnace Smelting Layout
+    if (isFurnaceRecipe(rec)) {
+      const dur = rec.durationTicks > 0 ? rec.durationTicks : 200;
+      return (
+        <div style="display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:16px;padding:8px 0;min-width:0">
+          <div style="display:flex;flex-direction:column;align-items:center;gap:5px">
+            <div class="nei-slot-group">
+              {rec.inputs.map((s, idx) => (
+                <NeiSlot
+                  key={`fi-${idx}`}
+                  stack={s}
+                  focusedKey={focusedKey}
+                  onLookupR={lookupStackR}
+                  onLookupU={lookupStackU}
+                  onHover={(st, x, y) => setHoveredSlot({ stack: st, x, y })}
+                  onLeave={() => setHoveredSlot(null)}
+                />
+              ))}
+            </div>
+            <FurnaceFlameIcon />
+          </div>
+
+          <div class="nei-process-center" style="min-width:92px">
+            <NeiProgressArrow activeColor="#fb923c" />
+            <span class="mono-sm" style="font-size:11px;color:#fb923c">
+              {(dur / 20).toFixed(1)}s
+            </span>
+          </div>
+
+          <div class="nei-slot-group">
+            {rec.outputs.map((s, idx) => (
+              <NeiSlot
+                key={`fo-${idx}`}
+                stack={s}
+                isOutput
+                big={idx === 0}
+                focusedKey={focusedKey}
+                onLookupR={lookupStackR}
+                onLookupU={lookupStackU}
+                onHover={(st, x, y) => setHoveredSlot({ stack: st, x, y })}
+                onLeave={() => setHoveredSlot(null)}
+              />
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    // 3. Authentic GT5U Machine Layout
+    const itemInputs = rec.inputs.filter((s) => !s.fluid);
+    const fluidInputs = rec.inputs.filter((s) => s.fluid);
+    const itemOutputs = rec.outputs.filter((s) => !s.fluid);
+    const fluidOutputs = rec.outputs.filter((s) => s.fluid);
+    const isBlast = isBlastFurnaceRecipe(rec);
+
+    return (
+      <div class="nei-machine-grid">
+        {/* LEFT: Item Inputs + Fluid Inputs */}
+        <div style="display:flex;flex-direction:column;gap:6px;min-width:0">
+          {itemInputs.length > 0 && (
+            <div class="nei-slot-group">
+              {itemInputs.map((s, idx) => (
+                <NeiSlot
+                  key={`ii-${idx}`}
+                  stack={s}
+                  focusedKey={focusedKey}
+                  onLookupR={lookupStackR}
+                  onLookupU={lookupStackU}
+                  onHover={(st, x, y) => setHoveredSlot({ stack: st, x, y })}
+                  onLeave={() => setHoveredSlot(null)}
+                />
+              ))}
+            </div>
+          )}
+          {fluidInputs.length > 0 && (
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <span class="muted" style="font-size:10.5px;color:#67e8f9">
+                {isEn ? 'Fluid In' : '流体输入'}
+              </span>
+              <div class="nei-slot-group">
+                {fluidInputs.map((s, idx) => (
+                  <NeiSlot
+                    key={`fli-${idx}`}
+                    stack={s}
+                    focusedKey={focusedKey}
+                    onLookupR={lookupStackR}
+                    onLookupU={lookupStackU}
+                    onHover={(st, x, y) => setHoveredSlot({ stack: st, x, y })}
+                    onLeave={() => setHoveredSlot(null)}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+          {rec.inputs.length === 0 && <span class="muted" style="font-size:12px">—</span>}
+        </div>
+
+        {/* CENTER: NEI Progress Arrow + Voltage Tier + Duration + Total EU + Furnace Heat */}
+        <div class="nei-process-center">
+          <NeiProgressArrow activeColor={tier?.color || '#18e0e8'} />
+          <div style="display:flex;align-items:center;justify-content:center;gap:4px;flex-wrap:wrap">
+            {tier ? (
+              <span
+                class="badge"
+                style={`color:${tier.color};border-color:${tier.color}77;background:${tier.color}18;font-family:var(--mono);font-size:11px;padding:1px 6px`}
+              >
+                {tier.name} · {formatCompactCount(rec.eut)} EU/t
+                {rec.amps && rec.amps > 1 ? ` ×${rec.amps}A` : ''}
+              </span>
+            ) : (
+              <span class="badge" style="font-family:var(--mono);font-size:10.5px;padding:1px 6px">
+                0 EU/t
+              </span>
+            )}
+          </div>
+          <div class="muted mono-sm" style="font-size:11px">
+            ⏱ {formatDuration(rec.durationTicks, isEn)} ({rec.durationTicks}t)
+          </div>
+          {totalEu > 0 && (
+            <div class="muted mono-sm" style="font-size:10.5px">
+              ∑ {formatCompactCount(totalEu)} EU
+            </div>
+          )}
+          {isBlast && rec.special > 0 ? (
+            <span
+              class="badge"
+              style="color:#fb923c;border-color:rgba(251,146,60,0.65);background:rgba(234,88,12,0.16);font-family:var(--mono);font-size:10.5px;padding:1px 6px"
+            >
+              🔥 炉温 {rec.special} K
+            </span>
+          ) : rec.specialText ? (
+            <span class="badge b-warn" style="font-size:10.5px;padding:1px 6px">
+              {rec.specialText}
+            </span>
+          ) : rec.special > 0 ? (
+            <span class="badge b-warn" style="font-family:var(--mono);font-size:10.5px;padding:1px 6px">
+              {isEn ? `Special ${rec.special}` : `特殊值 ${rec.special}`}
+            </span>
+          ) : null}
+        </div>
+
+        {/* RIGHT: Item Outputs + Fluid Outputs */}
+        <div style="display:flex;flex-direction:column;gap:6px;align-items:flex-end;min-width:0">
+          {itemOutputs.length > 0 && (
+            <div class="nei-slot-group" style="justify-content:flex-end">
+              {itemOutputs.map((s, idx) => (
+                <NeiSlot
+                  key={`io-${idx}`}
+                  stack={s}
+                  isOutput
+                  focusedKey={focusedKey}
+                  onLookupR={lookupStackR}
+                  onLookupU={lookupStackU}
+                  onHover={(st, x, y) => setHoveredSlot({ stack: st, x, y })}
+                  onLeave={() => setHoveredSlot(null)}
+                />
+              ))}
+            </div>
+          )}
+          {fluidOutputs.length > 0 && (
+            <div style="display:flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap">
+              <span class="muted" style="font-size:10.5px;color:#67e8f9">
+                {isEn ? 'Fluid Out' : '流体输出'}
+              </span>
+              <div class="nei-slot-group" style="justify-content:flex-end">
+                {fluidOutputs.map((s, idx) => (
+                  <NeiSlot
+                    key={`flo-${idx}`}
+                    stack={s}
+                    isOutput
+                    focusedKey={focusedKey}
+                    onLookupR={lookupStackR}
+                    onLookupU={lookupStackU}
+                    onHover={(st, x, y) => setHoveredSlot({ stack: st, x, y })}
+                    onLeave={() => setHoveredSlot(null)}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+          {rec.outputs.length === 0 && <span class="muted" style="font-size:12px">—</span>}
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div>
-      {/* Page Banner */}
-      <div class="gd-page-banner">
-        <div>
-          <div class="gd-page-title">
+    <div class="gd-recipes-root">
+      {/* Page Banner (strict wrap, zero overflow) */}
+      <div class="gd-page-banner" style="flex-wrap:wrap;gap:10px">
+        <div style="flex:1 1 320px;min-width:0">
+          <div class="gd-page-title" style="flex-wrap:wrap">
             <span class="gd-live-dot" />
             <Icon name="recipes" size={18} />
-            <span>{isEn ? 'GTNH 2.9.0 Recipe Library (IndexedDB)' : 'GTNH 2.9.0 全量配方库（IndexedDB 本地检索）'}</span>
+            <span>{isEn ? 'GTNH 2.9.0 NEI Recipe Explorer' : 'GTNH 2.9.0 NEI 配方与用途查询'}</span>
           </div>
           <div class="muted" style="font-size:12.5px">
             {isEn
-              ? 'Vanilla GT5U RecipeMaps + Crafting/Furnace chunked index synced to browser IndexedDB for zero-latency Chinese/Pinyin search and 1-click Pattern Editor import.'
-              : '纯原版 GT5U 全量配方表 + 工作台/熔炉分块索引，一键同步至浏览器 IndexedDB 实现零延迟中文/拼音检索并直导样板编辑器。'}
+              ? 'Left-click or press R for recipes, right-click or press U for uses, Backspace to go back. Live 32×32 pixel icons, 3×3 crafting grid, GT5U machine view & AE2 integration.'
+              : '左键/R 查合成，右键/U 查用途，Backspace 返回上一级；支持实时像素图标、3×3 工作台、GT5U 机器槽位、中文/拼音检索与 AE 样板直导。'}
           </div>
         </div>
-        <div class="row" style="gap:6px">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;max-width:100%">
           <button
             class="btn primary"
             disabled={syncProg.active || Boolean(serverMeta?.building)}
@@ -666,8 +1574,8 @@ export default function RecipesPanel({ hello, lang, browsingMode, onNavigate }: 
                 ? `Syncing ${syncPct}%…`
                 : `同步中 ${syncPct}%…`
               : isEn
-                ? 'Sync Recipes to Browser'
-                : '获取/同步配方到浏览器'}
+                ? 'Sync to Browser'
+                : '同步配方到浏览器'}
           </button>
           {canRebuild && (
             <button class="btn" disabled={rebuilding || syncProg.active} onClick={handleServerRebuild}>
@@ -676,7 +1584,7 @@ export default function RecipesPanel({ hello, lang, browsingMode, onNavigate }: 
                   ? 'Rebuilding…'
                   : '重建中…'
                 : isEn
-                  ? 'Rebuild Server Index'
+                  ? 'Rebuild Index'
                   : '服务端重建索引'}
             </button>
           )}
@@ -686,7 +1594,7 @@ export default function RecipesPanel({ hello, lang, browsingMode, onNavigate }: 
               disabled={clearingServer || syncProg.active}
               onClick={() => setConfirmClearServer(true)}
             >
-              {isEn ? 'Clear Server Cache' : '清空服务端缓存'}
+              {isEn ? 'Clear Server' : '清空服务端缓存'}
             </button>
           )}
           <button class="btn" disabled={metaLoading} onClick={refreshMeta}>
@@ -695,71 +1603,73 @@ export default function RecipesPanel({ hello, lang, browsingMode, onNavigate }: 
         </div>
       </div>
 
-      {/* KPI Status Strip */}
-      <div class="gd-kpi-grid gd-kpi-4" style="margin-bottom:12px">
+      {/* Responsive KPI Grid (auto-fit minmax 175px -> zero right-edge overflow at 1280px!) */}
+      <div class="gd-recipes-kpi-grid">
         <div class="gd-kpi-card">
           <div class="gd-kpi-label">{isEn ? 'Server Recipe Index' : '服务端配方索引'}</div>
-          <div class="gd-kpi-big c-cyan" style="font-size:21px">
+          <div class="gd-kpi-big c-cyan" style="font-size:20px">
             {formatExactCount(serverMeta?.totalRecipes || 0)}
           </div>
-          <div class="muted mono-sm" style="font-size:11.5px;margin-top:4px">
+          <div class="muted mono-sm" style="font-size:11px;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
             {serverMeta?.totalChunks || 0} {isEn ? 'chunks' : '分块'}
             {serverMeta?.diskSizeBytes ? ` · ${formatBytes(serverMeta.diskSizeBytes)}` : ''}
-            {serverMeta?.building && <span class="badge b-warn" style="margin-left:6px">{isEn ? 'Building' : '构建中'}</span>}
+            {serverMeta?.building && <span class="badge b-warn" style="margin-left:5px">{isEn ? 'Building' : '构建中'}</span>}
           </div>
         </div>
 
         <div class="gd-kpi-card">
           <div class="gd-kpi-label">{isEn ? 'Browser IndexedDB Cache' : '浏览器 IndexedDB 缓存'}</div>
-          <div class="row" style="justify-content:space-between;align-items:baseline">
-            <span class={`gd-kpi-big ${hasLocalIndex ? 'c-ok' : 'c-warn'}`} style="font-size:21px">
+          <div class="row" style="justify-content:space-between;align-items:baseline;gap:4px">
+            <span class={`gd-kpi-big ${hasLocalIndex ? 'c-ok' : 'c-warn'}`} style="font-size:20px">
               {formatExactCount(localCount)}
             </span>
             {hasLocalIndex && (
               <button class="btn btn-xs" onClick={handleClearLocal}>
-                {isEn ? 'Clear Local' : '清空本地'}
+                {isEn ? 'Clear' : '清空本地'}
               </button>
             )}
           </div>
-          <div class="muted mono-sm" style="font-size:11.5px;margin-top:4px">
-            {localMeta?.syncedAt ? `${isEn ? 'Synced' : '同步于'} ${formatTime(localMeta.syncedAt)}` : isEn ? 'Not synced yet' : '尚未同步到本地'}
+          <div class="muted mono-sm" style="font-size:11px;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+            {localMeta?.syncedAt ? `${formatTime(localMeta.syncedAt)}` : isEn ? 'Not synced yet' : '尚未同步到本地'}
           </div>
         </div>
 
         <div class="gd-kpi-card">
-          <div class="gd-kpi-label">{isEn ? 'Revision Sync Status' : '修订版本同步状态'}</div>
-          <div class="row" style="gap:6px;margin-top:4px">
+          <div class="gd-kpi-label">{isEn ? 'Sync Status' : '修订同步状态'}</div>
+          <div class="row" style="gap:6px;margin-top:2px">
             {hasLocalIndex && !needsSync ? (
               <span class="gd-pill pill-ok">{isEn ? 'UP TO DATE' : '已是最新'}</span>
             ) : needsSync ? (
               <span class="gd-pill pill-warn">{isEn ? 'SYNC RECOMMENDED' : '待同步更新'}</span>
             ) : (
-              <span class="badge b-info">{isEn ? 'SERVER FALLBACK' : '服务端回退模式'}</span>
+              <span class="badge b-info">{isEn ? 'SERVER LIVE' : '服务端在线'}</span>
             )}
           </div>
-          <div class="muted mono-sm" style="font-size:11px;margin-top:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+          <div class="muted mono-sm" style="font-size:10.5px;margin-top:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
             SRV: {serverMeta?.revision || '—'} · LOC: {localMeta?.revision || '—'}
           </div>
         </div>
 
         <div class="gd-kpi-card">
-          <div class="gd-kpi-label">{isEn ? 'Active Query Performance' : '当前检索模式与耗时'}</div>
-          <div class="row" style="gap:8px;align-items:baseline">
-            <span class="gd-kpi-big" style="font-size:21px">
+          <div class="gd-kpi-label">{isEn ? 'Query Matches' : '当前匹配与耗时'}</div>
+          <div class="row" style="gap:6px;align-items:baseline">
+            <span class="gd-kpi-big" style="font-size:20px">
               {formatExactCount(totalMatches)}
             </span>
-            <span class="muted mono-sm" style="font-size:12px">
+            <span class="muted mono-sm" style="font-size:11.5px">
               ({searchMs} ms)
             </span>
           </div>
           <div style="margin-top:4px">
-            <span class={`badge ${searchSource === 'local' ? 'b-ok' : 'b-info'}`}>
-              {searchSource === 'local'
-                ? isEn
-                  ? 'IndexedDB Local'
-                  : 'IndexedDB 本地零延迟'
-                : isEn
-                  ? 'Server RPC Fallback'
+            <span class={`badge ${activeFocus ? 'b-warn' : searchSource === 'local' ? 'b-ok' : 'b-info'}`}>
+              {activeFocus
+                ? activeFocus.mode === 'output'
+                  ? 'NEI R · 查合成'
+                  : activeFocus.mode === 'input'
+                    ? 'NEI U · 查用途'
+                    : 'NEI 聚焦'
+                : searchSource === 'local'
+                  ? 'IndexedDB 本地'
                   : '服务端在线检索'}
             </span>
           </div>
@@ -770,7 +1680,7 @@ export default function RecipesPanel({ hello, lang, browsingMode, onNavigate }: 
       {syncProg.active && (
         <div class="card" style="border-color:var(--cyan);background:rgba(24,224,232,0.06)">
           <div class="row" style="justify-content:space-between;margin-bottom:8px">
-            <div class="row" style="gap:8px">
+            <div class="row" style="gap:8px;min-width:0">
               <span class="badge b-info">{syncPct}%</span>
               <strong>{syncProg.phase}</strong>
               <span class="muted mono-sm">
@@ -788,32 +1698,140 @@ export default function RecipesPanel({ hello, lang, browsingMode, onNavigate }: 
       )}
 
       {notice && (
-        <div class="card" style="border-color:var(--cyan);padding:9px 14px;display:flex;justify-content:space-between;align-items:center">
+        <div class="card" style="border-color:var(--cyan);padding:9px 14px;display:flex;justify-content:space-between;align-items:center;gap:8px">
           <span>{notice}</span>
           <button class="btn btn-xs" onClick={() => setNotice('')}>✕</button>
         </div>
       )}
       {err && (
-        <div class="card" style="border-color:var(--red);color:var(--red);padding:9px 14px;display:flex;justify-content:space-between;align-items:center">
+        <div class="card" style="border-color:var(--red);color:var(--red);padding:9px 14px;display:flex;justify-content:space-between;align-items:center;gap:8px">
           <span>{err}</span>
           <button class="btn btn-xs" onClick={() => setErr('')}>✕</button>
         </div>
       )}
 
-      {/* Search & Layout Toolbar */}
-      <div class="card">
-        <div class="row" style="gap:8px;margin-bottom:10px">
+      {/* NEI Navigation & History Breadcrumb Bar */}
+      {(history.length > 0 || activeFocus) && (
+        <div class="nei-nav-bar">
+          <div class="row" style="gap:4px;flex-shrink:0">
+            <button
+              class="btn btn-xs"
+              disabled={historyIdx < 0}
+              title={isEn ? 'Back (Backspace)' : '后退 (Backspace)'}
+              onClick={goBack}
+            >
+              ← {isEn ? 'Back' : '后退'}
+            </button>
+            <button
+              class="btn btn-xs"
+              disabled={historyIdx >= history.length - 1}
+              onClick={goForward}
+            >
+              → {isEn ? 'Fwd' : '前进'}
+            </button>
+          </div>
+
+          <div style="display:flex;align-items:center;flex-wrap:wrap;gap:4px;flex:1 1 180px;min-width:0">
+            {history.slice(Math.max(0, history.length - 7)).map((item, relIdx) => {
+              const absIdx = Math.max(0, history.length - 7) + relIdx;
+              const isCur = absIdx === historyIdx;
+              return (
+                <div key={`${absIdx}-${item.mode}-${item.label}`} style="display:inline-flex;align-items:center;gap:4px;max-width:100%;min-width:0">
+                  {relIdx > 0 && <span class="muted" style="font-size:11px">→</span>}
+                  <button
+                    type="button"
+                    class={`nei-crumb ${isCur ? 'active' : ''}`}
+                    onClick={() => {
+                      setHistoryIdx(absIdx);
+                      setPage(0);
+                    }}
+                  >
+                    <span
+                      style={`font-family:var(--mono);font-weight:800;font-size:10px;padding:0 4px;border-radius:3px;background:${
+                        item.mode === 'output'
+                          ? 'rgba(24,224,232,0.22)'
+                          : item.mode === 'input'
+                            ? 'rgba(245,185,66,0.24)'
+                            : 'rgba(148,163,184,0.2)'
+                      };color:${item.mode === 'output' ? 'var(--cyan)' : item.mode === 'input' ? 'var(--amber)' : 'var(--text)'}`}
+                    >
+                      {item.mode === 'output' ? 'R' : item.mode === 'input' ? 'U' : 'Q'}
+                    </span>
+                    {item.iconKey && (
+                      <GameIcon iconKey={item.iconKey} label={item.label} size={16} isFluid={item.isFluid} />
+                    )}
+                    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{item.label}</span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex-shrink:0">
+            {activeFocus && focusAeStock && (
+              <span class={`badge ${focusAeStock.count > 0 ? 'b-ok' : 'b-warn'}`} style="font-family:var(--mono);font-size:11px">
+                AE: {formatCompactCount(focusAeStock.count, focusAeStock.unit)}
+                {focusAeStock.craftable ? ' · 可合成' : ''}
+              </span>
+            )}
+            {activeFocus && (
+              <>
+                <button
+                  class="btn btn-xs"
+                  onClick={() =>
+                    pushNeiFocus({
+                      ...activeFocus,
+                      mode: activeFocus.mode === 'output' ? 'input' : 'output',
+                      category: ''
+                    })
+                  }
+                >
+                  {activeFocus.mode === 'output'
+                    ? isEn
+                      ? 'Switch to Uses (U)'
+                      : '切到查用途 U'
+                    : isEn
+                      ? 'Switch to Recipes (R)'
+                      : '切到查合成 R'}
+                </button>
+                <button
+                  class="btn btn-xs primary"
+                  onClick={() => handleJumpToAeOrder(activeFocus.label, activeFocus.isFluid)}
+                >
+                  {isEn ? 'AE Order' : 'AE 下单'}
+                </button>
+              </>
+            )}
+            <button class="btn btn-xs danger" onClick={exitFocus}>
+              ✕ {isEn ? 'Overview' : '返回总览'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Search & Machine Tabs Card */}
+      <div class="card" style="padding:13px 15px;min-width:0;max-width:100%">
+        {/* Search Bar + Mode + Layout (strict flex-wrap so buttons never clip!) */}
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:10px;width:100%;min-width:0">
           <input
             type="text"
-            style="flex:1;min-width:220px"
+            style="flex:1 1 240px;min-width:0;max-width:100%"
             placeholder={
               isEn
-                ? 'Search recipes by item, fluid, machine, or Pinyin initials (e.g. circuit, ebf, lbd)…'
-                : '搜索物品、流体、机器或拼音首字母（如：电路、dl、高炉、聚乙烯）…'
+                ? 'Search item, fluid, machine, or Pinyin (e.g. circuit, ebf, lbd)… Press Enter for NEI lookup'
+                : '搜索物品、流体、机器或拼音首字母（如：钢锭、gd、高炉、聚乙烯）…'
             }
             value={query}
-            onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
-            onCompositionEnd={(e) => setQuery((e.target as HTMLInputElement).value)}
+            onInput={(e) => {
+              const v = (e.target as HTMLInputElement).value;
+              setQuery(v);
+              if (activeFocus) exitFocus();
+            }}
+            onCompositionEnd={(e) => {
+              const v = (e.target as HTMLInputElement).value;
+              setQuery(v);
+              if (activeFocus) exitFocus();
+            }}
           />
           {query && (
             <button class="btn btn-xs" onClick={() => setQuery('')}>
@@ -822,106 +1840,192 @@ export default function RecipesPanel({ hello, lang, browsingMode, onNavigate }: 
           )}
 
           {/* Match Scope */}
-          <div class="gd-seg">
-            <button class={`gd-seg-btn ${matchMode === 'all' ? 'active' : ''}`} onClick={() => setMatchMode('all')}>
+          <div class="gd-seg" style="flex-shrink:0;max-width:100%">
+            <button
+              class={`gd-seg-btn ${!activeFocus && matchMode === 'all' ? 'active' : ''}`}
+              onClick={() => {
+                if (activeFocus) exitFocus();
+                setMatchMode('all');
+              }}
+            >
               {isEn ? 'All' : '全部'}
             </button>
-            <button class={`gd-seg-btn ${matchMode === 'output' ? 'active' : ''}`} onClick={() => setMatchMode('output')}>
-              {isEn ? 'Outputs' : '查合成(产物)'}
+            <button
+              class={`gd-seg-btn ${(!activeFocus && matchMode === 'output') || activeFocus?.mode === 'output' ? 'active' : ''}`}
+              onClick={() => {
+                if (activeFocus) {
+                  pushNeiFocus({ ...activeFocus, mode: 'output', category: '' });
+                } else {
+                  setMatchMode('output');
+                }
+              }}
+            >
+              {isEn ? 'Recipes R' : '查合成 R'}
             </button>
-            <button class={`gd-seg-btn ${matchMode === 'input' ? 'active' : ''}`} onClick={() => setMatchMode('input')}>
-              {isEn ? 'Uses' : '查用途(原料)'}
+            <button
+              class={`gd-seg-btn ${(!activeFocus && matchMode === 'input') || activeFocus?.mode === 'input' ? 'active' : ''}`}
+              onClick={() => {
+                if (activeFocus) {
+                  pushNeiFocus({ ...activeFocus, mode: 'input', category: '' });
+                } else {
+                  setMatchMode('input');
+                }
+              }}
+            >
+              {isEn ? 'Uses U' : '查用途 U'}
             </button>
           </div>
 
-          {/* Layout Toggle: 缩略 / 详细 / 按产物合并 */}
-          <div class="gd-seg">
+          {/* Layout Mode */}
+          <div class="gd-seg" style="flex-shrink:0;max-width:100%">
             <button class={`gd-seg-btn ${layout === 'compact' ? 'active' : ''}`} onClick={() => setLayout('compact')}>
               {isEn ? 'Compact' : '缩略'}
             </button>
             <button class={`gd-seg-btn ${layout === 'detailed' ? 'active' : ''}`} onClick={() => setLayout('detailed')}>
-              {isEn ? 'Detailed' : '详细'}
+              {isEn ? 'NEI View' : 'NEI 槽位'}
             </button>
             <button class={`gd-seg-btn ${layout === 'grouped' ? 'active' : ''}`} onClick={() => setLayout('grouped')}>
-              {isEn ? 'Group Output' : '按产物合并'}
+              {isEn ? 'Grouped' : '按产物合并'}
             </button>
           </div>
         </div>
 
-        {/* Category Multi-Select Chips */}
-        <div style="border-top:1px solid var(--border);padding-top:10px">
-          <div class="row" style="justify-content:space-between;margin-bottom:8px">
-            <div class="row" style="gap:6px">
-              <span class="muted" style="font-size:12px">
-                {isEn ? 'Recipe Categories (multi-select):' : '配方机器/分类（支持多选）：'}
+        {/* NEI Focus Machine Tabs vs Overview Machine Category Tabs */}
+        {activeFocus ? (
+          <div style="border-top:1px solid var(--border);padding-top:9px">
+            <div class="row" style="justify-content:space-between;margin-bottom:7px;gap:6px">
+              <div class="row" style="gap:6px;min-width:0">
+                <span class="badge b-info" style="font-size:11px">
+                  {activeFocus.mode === 'output' ? 'R 合成来源机器' : 'U 消耗用途机器'}
+                </span>
+                <strong style="font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                  {activeFocus.label}
+                </strong>
+              </div>
+              <span class="muted" style="font-size:11.5px">
+                {isEn ? 'Click machine tab to filter' : '点击机器页签切换分类（仿游戏内 NEI 顶栏）'}
               </span>
-              {selectedCats.length > 0 && (
-                <button class="btn btn-xs danger" onClick={() => setSelectedCats([])}>
-                  {isEn ? `Reset (${selectedCats.length})` : `清空已选 (${selectedCats.length})`}
-                </button>
-              )}
             </div>
-            <div class="row" style="gap:6px">
-              <input
-                type="text"
-                style="width:170px;padding:4px 8px;font-size:12px"
-                placeholder={isEn ? 'Filter categories…' : '筛选机器分类…'}
-                value={catFilterText}
-                onInput={(e) => setCatFilterText((e.target as HTMLInputElement).value)}
-                onCompositionEnd={(e) => setCatFilterText((e.target as HTMLInputElement).value)}
-              />
-              {availableCategories.length > 14 && (
-                <button class="btn btn-xs" onClick={() => setShowAllCats((v) => !v)}>
-                  {showAllCats
-                    ? isEn
-                      ? 'Collapse'
-                      : '收起'
-                    : isEn
-                      ? `Show All (${availableCategories.length})`
-                      : `展开全部 (${availableCategories.length})`}
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div class="row" style="gap:5px">
-            {visibleCategories.length === 0 ? (
-              <span class="muted" style="font-size:12px">
-                {isEn ? 'No categories loaded yet.' : '暂无分类数据，请同步或刷新索引。'}
-              </span>
-            ) : (
-              visibleCategories.map((cat) => {
-                const active = selectedCats.includes(cat.id);
+            <div style="display:flex;flex-wrap:wrap;gap:5px">
+              <button
+                class={`btn btn-xs ${!activeFocus.category ? 'active' : ''}`}
+                onClick={() => selectFocusCategory('')}
+              >
+                {isEn ? 'All Machines' : '全部机器'} ({formatExactCount(focusCatTabs.reduce((acc, c) => acc + c.count, 0) || totalMatches)})
+              </button>
+              {focusCatTabs.map((ct) => {
+                const active = activeFocus.category === ct.id;
                 return (
                   <button
-                    key={cat.id}
+                    key={ct.id}
                     class={`btn btn-xs ${active ? 'active' : ''}`}
                     style="display:inline-flex;align-items:center;gap:5px"
-                    onClick={() => toggleCategory(cat.id)}
+                    onClick={() => selectFocusCategory(active ? '' : ct.id)}
                   >
-                    <span>{isEn && cat.enName ? cat.enName : cat.name}</span>
-                    {cat.count > 0 && (
-                      <span class="muted mono-sm" style="font-size:10.5px">
-                        {formatCompactCount(cat.count)}
-                      </span>
-                    )}
+                    {ct.iconKey && <GameIcon iconKey={ct.iconKey} label={ct.label} size={15} />}
+                    <span>{ct.label}</span>
+                    <span class="muted mono-sm" style="font-size:10.5px">
+                      ({ct.count})
+                    </span>
                   </button>
                 );
-              })
-            )}
+              })}
+            </div>
           </div>
-        </div>
+        ) : (
+          <div style="border-top:1px solid var(--border);padding-top:9px">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px">
+                <div class="gd-seg">
+                  <button
+                    class={`gd-seg-btn ${coreOnlyCats ? 'active' : ''}`}
+                    onClick={() => setCoreOnlyCats(true)}
+                  >
+                    {isEn ? 'Core GT5U' : '核心 GT5U 机器'}
+                  </button>
+                  <button
+                    class={`gd-seg-btn ${!coreOnlyCats ? 'active' : ''}`}
+                    onClick={() => setCoreOnlyCats(false)}
+                  >
+                    {isEn ? `All (${allCategories.length})` : `全部机器 (${allCategories.length})`}
+                  </button>
+                </div>
+                {selectedCats.length > 0 && (
+                  <button class="btn btn-xs danger" onClick={() => setSelectedCats([])}>
+                    {isEn ? `Reset (${selectedCats.length})` : `清空已选 (${selectedCats.length})`}
+                  </button>
+                )}
+              </div>
+
+              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px">
+                <input
+                  type="text"
+                  style="width:165px;max-width:100%;padding:4px 8px;font-size:12px"
+                  placeholder={isEn ? 'Filter machines…' : '筛选机器名称/拼音…'}
+                  value={catFilterText}
+                  onInput={(e) => setCatFilterText((e.target as HTMLInputElement).value)}
+                  onCompositionEnd={(e) => setCatFilterText((e.target as HTMLInputElement).value)}
+                />
+                {filteredCategories.length > 16 && (
+                  <button class="btn btn-xs" onClick={() => setShowAllCats((v) => !v)}>
+                    {showAllCats
+                      ? isEn
+                        ? 'Collapse'
+                        : '收起'
+                      : isEn
+                        ? `Show All (${filteredCategories.length})`
+                        : `展开全部 (${filteredCategories.length})`}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div style="display:flex;flex-wrap:wrap;gap:5px">
+              {visibleCategories.length === 0 ? (
+                <span class="muted" style="font-size:12px">
+                  {isEn ? 'No machine categories loaded yet.' : '暂无机器分类，请刷新或等待服务端索引就绪。'}
+                </span>
+              ) : (
+                visibleCategories.map((cat) => {
+                  const active = selectedCats.includes(cat.id);
+                  return (
+                    <button
+                      key={cat.id}
+                      class={`btn btn-xs ${active ? 'active' : ''}`}
+                      style="display:inline-flex;align-items:center;gap:5px"
+                      onClick={() => toggleCategory(cat.id)}
+                    >
+                      {cat.iconKey && <GameIcon iconKey={cat.iconKey} label={cat.name} size={15} />}
+                      <span>{cat.name}</span>
+                      {cat.count > 0 && (
+                        <span class="muted mono-sm" style="font-size:10.5px">
+                          {formatCompactCount(cat.count)}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Results Area */}
       {searching ? (
         <div class="card muted" style="text-align:center;padding:34px">
-          {isEn ? 'Searching recipes…' : '正在检索配方…'}
+          {isEn ? 'Searching NEI recipes…' : '正在检索配方…'}
         </div>
       ) : results.length === 0 ? (
         <div class="card muted" style="text-align:center;padding:36px">
           <div style="margin-bottom:8px">
-            {isEn ? 'No recipes match the current search and category filters.' : '没有找到符合当前关键词与分类条件的配方。'}
+            {activeFocus
+              ? isEn
+                ? `No ${activeFocus.mode === 'output' ? 'crafting recipes' : 'uses'} found for "${activeFocus.label}".`
+                : `未找到「${activeFocus.label}」对应的${activeFocus.mode === 'output' ? '合成配方' : '用途配方'}。`
+              : isEn
+                ? 'No recipes match the current search and machine filters.'
+                : '没有找到符合当前关键词与机器条件的配方。'}
           </div>
           {!hasLocalIndex && (serverMeta?.totalRecipes || 0) > 0 && (
             <button class="btn primary" onClick={handleSyncToBrowser}>
@@ -930,19 +2034,20 @@ export default function RecipesPanel({ hello, lang, browsingMode, onNavigate }: 
           )}
         </div>
       ) : layout === 'compact' ? (
-        /* COMPACT (缩略) LAYOUT */
-        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px;margin-bottom:14px">
+        /* COMPACT (缩略 NEI 卡片) LAYOUT */
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));gap:10px;margin-bottom:14px;width:100%">
           {results.map((rec) => {
             const tier = getVoltageTier(rec.eut);
+            const catTitle = resolveCatDisplayLabel(rec.cat, rec.catLabel, rec.catEnLabel, isEn);
             return (
-              <div key={rec.id} class="card" style="margin-bottom:0;padding:11px 12px;display:flex;flex-direction:column;gap:8px">
+              <div key={rec.id} class="card" style="margin-bottom:0;padding:11px 12px;display:flex;flex-direction:column;gap:8px;min-width:0">
                 <div class="row" style="justify-content:space-between;gap:6px">
-                  <span class="badge b-info" style="max-width:165px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
-                    {rec.categoryName || rec.category}
+                  <span class="badge b-info" style="max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                    {catTitle}
                   </span>
                   <div class="row" style="gap:4px">
                     {tier && (
-                      <span class="badge" style={`color:${tier.color};border-color:${tier.color}55;font-family:var(--mono)`}>
+                      <span class="badge" style={`color:${tier.color};border-color:${tier.color}66;font-family:var(--mono);font-size:10.5px`}>
                         {tier.name} · {formatCompactCount(rec.eut)} EU/t
                       </span>
                     )}
@@ -954,31 +2059,50 @@ export default function RecipesPanel({ hello, lang, browsingMode, onNavigate }: 
                   </div>
                 </div>
 
-                <div class="row" style="gap:4px">
-                  {(rec.inputs || []).slice(0, 4).map((s, idx) => (
-                    <StackChip key={`in-${idx}`} stack={s} compact isEn={isEn} onClick={(st) => quickSearchStack(st, 'output')} />
-                  ))}
-                  {(rec.inputs || []).length > 4 && (
-                    <span class="muted mono-sm" style="font-size:11px">+{rec.inputs.length - 4}</span>
-                  )}
-                </div>
-
-                <div class="row" style="justify-content:space-between;align-items:center;border-top:1px dashed var(--border);padding-top:7px">
-                  <div class="row" style="gap:4px;flex:1;min-width:0">
-                    <span style="color:var(--cyan);font-weight:700">➜</span>
-                    {(rec.outputs || []).slice(0, 2).map((s, idx) => (
-                      <StackChip key={`out-${idx}`} stack={s} compact isEn={isEn} onClick={(st) => quickSearchStack(st, 'input')} />
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                  <div class="nei-slot-group" style="flex:1;min-width:0">
+                    {rec.inputs.slice(0, 6).map((s, idx) => (
+                      <NeiSlot
+                        key={`ci-${idx}`}
+                        stack={s}
+                        focusedKey={activeFocus?.itemKey}
+                        onLookupR={lookupStackR}
+                        onLookupU={lookupStackU}
+                        onHover={(st, x, y) => setHoveredSlot({ stack: st, x, y })}
+                        onLeave={() => setHoveredSlot(null)}
+                      />
                     ))}
-                    {(rec.outputs || []).length > 2 && (
-                      <span class="muted mono-sm" style="font-size:11px">+{rec.outputs.length - 2}</span>
+                    {rec.inputs.length > 6 && (
+                      <span class="muted mono-sm" style="font-size:11px">+{rec.inputs.length - 6}</span>
                     )}
                   </div>
+                  <span style="color:var(--cyan);font-weight:800;font-size:16px">➜</span>
+                  <div class="nei-slot-group">
+                    {rec.outputs.slice(0, 3).map((s, idx) => (
+                      <NeiSlot
+                        key={`co-${idx}`}
+                        stack={s}
+                        isOutput
+                        focusedKey={activeFocus?.itemKey}
+                        onLookupR={lookupStackR}
+                        onLookupU={lookupStackU}
+                        onHover={(st, x, y) => setHoveredSlot({ stack: st, x, y })}
+                        onLeave={() => setHoveredSlot(null)}
+                      />
+                    ))}
+                  </div>
+                </div>
+
+                <div class="row" style="justify-content:space-between;border-top:1px dashed var(--border);padding-top:7px;gap:6px">
+                  <span class="muted" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0">
+                    {rec.outputs[0]?.name || rec.id}
+                  </span>
                   <button
                     class="btn btn-xs primary"
                     disabled={browsingMode}
                     onClick={() => handleImportToPatternEditor(rec)}
                   >
-                    {isEn ? 'To Pattern' : '导入样板'}
+                    {isEn ? 'Pattern' : '导入样板'}
                   </button>
                 </div>
               </div>
@@ -986,79 +2110,84 @@ export default function RecipesPanel({ hello, lang, browsingMode, onNavigate }: 
           })}
         </div>
       ) : layout === 'detailed' ? (
-        /* DETAILED (详细) LAYOUT */
-        <div style="display:flex;flex-direction:column;gap:10px;margin-bottom:14px">
+        /* AUTHENTIC NEI DETAILED MACHINE/CRAFTING VIEW */
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(min(440px,100%),1fr));gap:10px;margin-bottom:14px;width:100%">
           {results.map((rec) => {
-            const tier = getVoltageTier(rec.eut);
-            const totalEu = rec.eut > 0 && rec.durationTicks > 0 ? rec.eut * rec.durationTicks : 0;
+            const catTitle = resolveCatDisplayLabel(rec.cat, rec.catLabel, rec.catEnLabel, isEn);
+            const primaryOut = rec.outputs[0];
             return (
-              <div key={rec.id} class="card" style="margin-bottom:0;padding:13px 15px">
-                <div class="row" style="justify-content:space-between;margin-bottom:10px">
-                  <div class="row" style="gap:8px">
-                    <span class="badge b-info">{rec.categoryName || rec.category}</span>
-                    {rec.machineName && rec.machineName !== rec.categoryName && (
-                      <span class="muted" style="font-size:12px">{rec.machineName}</span>
-                    )}
-                    {tier ? (
-                      <span class="badge" style={`color:${tier.color};border-color:${tier.color}66;font-family:var(--mono)`}>
-                        {tier.name} · {formatExactCount(rec.eut)} EU/t
-                      </span>
-                    ) : (
-                      <span class="badge" style="font-family:var(--mono)">0 EU/t</span>
-                    )}
-                    <span class="badge" style="font-family:var(--mono)">
-                      ⏱ {formatDuration(rec.durationTicks, isEn)}
+              <div key={rec.id} class="card" style="margin-bottom:0;padding:12px 14px;display:flex;flex-direction:column;gap:10px;min-width:0">
+                {/* Recipe Header */}
+                <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;border-bottom:1px solid var(--border);padding-bottom:7px">
+                  <div style="display:flex;align-items:center;gap:7px;min-width:0;flex:1">
+                    <span class="badge b-info" style="font-size:11.5px">
+                      {catTitle}
                     </span>
-                    {totalEu > 0 && (
-                      <span class="muted mono-sm" style="font-size:11.5px">
-                        ∑ {formatCompactCount(totalEu)} EU
-                      </span>
-                    )}
-                    {rec.specialText && <span class="badge b-warn">{rec.specialText}</span>}
-                    {!rec.specialText && rec.specialValue !== undefined && rec.specialValue > 0 && (
-                      <span class="badge b-warn">Special: {rec.specialValue}</span>
+                    {primaryOut && (
+                      <strong style="font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                        {primaryOut.name}
+                        {primaryOut.amount > 1 ? ` ×${formatCompactCount(primaryOut.amount, primaryOut.unit)}` : ''}
+                      </strong>
                     )}
                   </div>
-                  <button
-                    class="btn btn-xs primary"
-                    disabled={browsingMode}
-                    onClick={() => handleImportToPatternEditor(rec)}
-                  >
-                    {isEn ? 'Import to Pattern Editor' : '导入样板编辑器'}
-                  </button>
+                  {primaryOut?.enName && primaryOut.enName !== primaryOut.name && (
+                    <span class="muted" style="font-size:11px;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                      {primaryOut.enName}
+                    </span>
+                  )}
                 </div>
 
-                <div style="display:grid;grid-template-columns:1fr auto 1fr;gap:12px;align-items:center">
-                  <div>
-                    <div class="muted" style="font-size:11.5px;margin-bottom:5px">
-                      {isEn ? `Inputs (${rec.inputs.length})` : `原料 (${rec.inputs.length})`}
-                    </div>
-                    <div class="row" style="gap:6px">
-                      {rec.inputs.length === 0 ? (
-                        <span class="muted" style="font-size:12px">—</span>
-                      ) : (
-                        rec.inputs.map((s, idx) => (
-                          <StackChip key={`in-${idx}`} stack={s} isEn={isEn} onClick={(st) => quickSearchStack(st, 'output')} />
-                        ))
-                      )}
-                    </div>
+                {/* Visual Recipe Body: 3x3 Crafting / Furnace / GT5U Machine */}
+                {renderRecipeVisualBody(rec)}
+
+                {/* Card Footer Actions */}
+                <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;border-top:1px dashed var(--border);padding-top:8px">
+                  <div style="display:flex;flex-wrap:wrap;gap:5px">
+                    <button
+                      class="btn btn-xs primary"
+                      disabled={browsingMode}
+                      onClick={() => handleImportToPatternEditor(rec)}
+                    >
+                      {isEn ? 'To Pattern Editor' : '导入样板编辑器'}
+                    </button>
+                    <button
+                      class="btn btn-xs"
+                      disabled={browsingMode}
+                      onClick={() => handleAddToPlanner(rec)}
+                    >
+                      {isEn ? '+ Planner' : '加入计划器'}
+                    </button>
+                    {primaryOut && (
+                      <button
+                        class="btn btn-xs"
+                        onClick={() => handleJumpToAeOrder(primaryOut.name, primaryOut.fluid)}
+                      >
+                        {isEn ? 'AE Order' : 'AE 下单'}
+                      </button>
+                    )}
                   </div>
-
-                  <div style="font-size:20px;color:var(--cyan);padding:0 4px">➜</div>
-
-                  <div>
-                    <div class="muted" style="font-size:11.5px;margin-bottom:5px">
-                      {isEn ? `Outputs (${rec.outputs.length})` : `产物 (${rec.outputs.length})`}
-                    </div>
-                    <div class="row" style="gap:6px">
-                      {rec.outputs.length === 0 ? (
-                        <span class="muted" style="font-size:12px">—</span>
-                      ) : (
-                        rec.outputs.map((s, idx) => (
-                          <StackChip key={`out-${idx}`} stack={s} isEn={isEn} onClick={(st) => quickSearchStack(st, 'input')} />
-                        ))
-                      )}
-                    </div>
+                  <div style="display:flex;flex-wrap:wrap;gap:5px">
+                    {primaryOut && (
+                      <button
+                        class="btn btn-xs"
+                        title={isEn ? 'Find all recipes using this output (U)' : '查看该产物作为原料的所有用途 (U)'}
+                        onClick={() => lookupStackU(primaryOut)}
+                      >
+                        {isEn ? 'Uses (U)' : '查产物用途 U'}
+                      </button>
+                    )}
+                    {primaryOut?.key && (
+                      <button
+                        class="btn btn-xs"
+                        title={primaryOut.key}
+                        onClick={() => {
+                          navigator.clipboard?.writeText(primaryOut.key);
+                          setNotice(isEn ? `Copied key: ${primaryOut.key}` : `已复制标识：${primaryOut.key}`);
+                        }}
+                      >
+                        {isEn ? 'Copy Key' : '复制 Key'}
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1067,56 +2196,82 @@ export default function RecipesPanel({ hello, lang, browsingMode, onNavigate }: 
         </div>
       ) : (
         /* GROUPED BY OUTPUT (按产物合并) LAYOUT */
-        <div style="display:flex;flex-direction:column;gap:10px;margin-bottom:14px">
+        <div style="display:flex;flex-direction:column;gap:10px;margin-bottom:14px;width:100%">
           {groupedResults.map((grp) => {
             const expanded = expandedGroups[grp.groupKey] !== false;
             return (
-              <div key={grp.groupKey} class="card" style="margin-bottom:0;padding:12px 14px">
+              <div key={grp.groupKey} class="card" style="margin-bottom:0;padding:12px 14px;min-width:0">
                 <div
                   class="row"
-                  style="justify-content:space-between;cursor:pointer"
+                  style="justify-content:space-between;cursor:pointer;gap:8px"
                   onClick={() => setExpandedGroups((prev) => ({ ...prev, [grp.groupKey]: !expanded }))}
                 >
-                  <div class="row" style="gap:10px">
+                  <div class="row" style="gap:9px;min-width:0">
                     <span class="muted mono-sm">{expanded ? '▾' : '▸'}</span>
                     {grp.primary ? (
-                      <StackChip stack={grp.primary} isEn={isEn} />
+                      <>
+                        <GameIcon
+                          iconKey={grp.primary.iconKey}
+                          label={grp.primary.name}
+                          size={28}
+                          isFluid={grp.primary.fluid}
+                        />
+                        <strong style="font-size:13.5px">{grp.primary.name}</strong>
+                      </>
                     ) : (
                       <strong>{isEn ? 'Unnamed Output' : '未命名产物'}</strong>
                     )}
                     <span class="gd-pill pill-ok">
-                      {grp.recipes.length} {isEn ? 'recipes' : '种配方路线'}
+                      {grp.recipes.length} {isEn ? 'routes' : '种配方路线'}
                     </span>
                   </div>
                   <span class="muted" style="font-size:12px">
-                    {expanded ? (isEn ? 'Click to collapse' : '点击折叠') : (isEn ? 'Click to expand' : '点击展开')}
+                    {expanded ? (isEn ? 'Collapse' : '点击折叠') : isEn ? 'Expand' : '点击展开'}
                   </span>
                 </div>
 
                 {expanded && (
-                  <div style="display:flex;flex-direction:column;gap:7px;margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
+                  <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
                     {grp.recipes.map((rec) => {
                       const tier = getVoltageTier(rec.eut);
+                      const catTitle = resolveCatDisplayLabel(rec.cat, rec.catLabel, rec.catEnLabel, isEn);
                       return (
-                        <div key={rec.id} class="gd-list-row" style="flex-wrap:wrap;gap:8px">
-                          <div class="row" style="gap:6px;flex:1;min-width:240px">
-                            <span class="badge b-info">{rec.categoryName || rec.category}</span>
+                        <div key={rec.id} class="gd-list-row" style="flex-wrap:wrap;gap:10px;align-items:center">
+                          <div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0">
+                            <span class="badge b-info">{catTitle}</span>
                             {tier && (
-                              <span class="badge" style={`color:${tier.color};border-color:${tier.color}55;font-family:var(--mono)`}>
+                              <span class="badge" style={`color:${tier.color};border-color:${tier.color}66;font-family:var(--mono);font-size:11px`}>
                                 {tier.name} {formatCompactCount(rec.eut)} EU/t
                               </span>
                             )}
-                            <span class="muted mono-sm" style="font-size:11.5px">
+                            <span class="muted mono-sm" style="font-size:11px">
                               {formatDuration(rec.durationTicks, isEn)}
                             </span>
                           </div>
-                          <div class="row" style="gap:5px;flex:2;min-width:240px">
+                          <div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;flex:1;min-width:0">
                             {rec.inputs.map((s, idx) => (
-                              <StackChip key={`gin-${idx}`} stack={s} compact isEn={isEn} onClick={(st) => quickSearchStack(st, 'output')} />
+                              <NeiSlot
+                                key={`gin-${idx}`}
+                                stack={s}
+                                focusedKey={activeFocus?.itemKey}
+                                onLookupR={lookupStackR}
+                                onLookupU={lookupStackU}
+                                onHover={(st, x, y) => setHoveredSlot({ stack: st, x, y })}
+                                onLeave={() => setHoveredSlot(null)}
+                              />
                             ))}
-                            <span style="color:var(--cyan)">➜</span>
+                            <span style="color:var(--cyan);font-weight:800">➜</span>
                             {rec.outputs.map((s, idx) => (
-                              <StackChip key={`gout-${idx}`} stack={s} compact isEn={isEn} onClick={(st) => quickSearchStack(st, 'input')} />
+                              <NeiSlot
+                                key={`gout-${idx}`}
+                                stack={s}
+                                isOutput
+                                focusedKey={activeFocus?.itemKey}
+                                onLookupR={lookupStackR}
+                                onLookupU={lookupStackU}
+                                onHover={(st, x, y) => setHoveredSlot({ stack: st, x, y })}
+                                onLeave={() => setHoveredSlot(null)}
+                              />
                             ))}
                           </div>
                           <button
@@ -1124,7 +2279,7 @@ export default function RecipesPanel({ hello, lang, browsingMode, onNavigate }: 
                             disabled={browsingMode}
                             onClick={() => handleImportToPatternEditor(rec)}
                           >
-                            {isEn ? 'Import to Pattern Editor' : '导入样板编辑器'}
+                            {isEn ? 'To Pattern' : '导入样板'}
                           </button>
                         </div>
                       );
@@ -1149,12 +2304,12 @@ export default function RecipesPanel({ hello, lang, browsingMode, onNavigate }: 
             <select
               style="padding:4px 8px;font-size:12px"
               value={pageSize}
-              onChange={(e) => setPageSize(Number((e.target as HTMLSelectElement).value) || 36)}
+              onChange={(e) => setPageSize(Number((e.target as HTMLSelectElement).value) || 24)}
             >
               <option value={24}>24 / {isEn ? 'page' : '页'}</option>
               <option value={36}>36 / {isEn ? 'page' : '页'}</option>
-              <option value={72}>72 / {isEn ? 'page' : '页'}</option>
-              <option value={120}>120 / {isEn ? 'page' : '页'}</option>
+              <option value={60}>60 / {isEn ? 'page' : '页'}</option>
+              <option value={100}>100 / {isEn ? 'page' : '页'}</option>
             </select>
             <button class="btn btn-xs" disabled={page <= 0} onClick={() => setPage((p) => Math.max(0, p - 1))}>
               {isEn ? 'Prev' : '上一页'}
@@ -1162,9 +2317,61 @@ export default function RecipesPanel({ hello, lang, browsingMode, onNavigate }: 
             <span class="mono-sm" style="font-size:12.5px">
               {page + 1} / {totalPages}
             </span>
-            <button class="btn btn-xs" disabled={page + 1 >= totalPages} onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}>
+            <button
+              class="btn btn-xs"
+              disabled={page + 1 >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+            >
               {isEn ? 'Next' : '下一页'}
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Floating Crisp NEI Slot Tooltip */}
+      {hoveredSlot && (
+        <div
+          class="ae-tooltip"
+          style={`left:${Math.max(8, Math.min(window.innerWidth - 300, hoveredSlot.x + 14))}px;top:${Math.max(8, Math.min(window.innerHeight - 160, hoveredSlot.y + 14))}px;max-width:290px`}
+        >
+          <div class="row" style="gap:8px;flex-wrap:nowrap;margin-bottom:4px">
+            <GameIcon
+              iconKey={hoveredSlot.stack.iconKey}
+              label={hoveredSlot.stack.name}
+              size={24}
+              isFluid={hoveredSlot.stack.fluid}
+            />
+            <div style="min-width:0">
+              <div style="font-weight:700;color:#fff;font-size:13px;word-break:break-word">
+                {hoveredSlot.stack.name}
+              </div>
+              {hoveredSlot.stack.enName && hoveredSlot.stack.enName !== hoveredSlot.stack.name && (
+                <div class="muted" style="font-size:11px">{hoveredSlot.stack.enName}</div>
+              )}
+            </div>
+          </div>
+
+          <div style="font-size:12px;color:var(--cyan);font-family:var(--mono)">
+            {hoveredSlot.stack.catalyst || (!hoveredSlot.stack.fluid && hoveredSlot.stack.amount === 0)
+              ? isEn
+                ? 'Not Consumed (Circuit / Mold / Catalyst)'
+                : '不消耗（编程电路 / 模具 / 催化剂）'
+              : formatExactCount(hoveredSlot.stack.amount, hoveredSlot.stack.unit)}
+          </div>
+
+          {formatChancePct(hoveredSlot.stack.chance) && (
+            <div style="font-size:11.5px;color:var(--amber);margin-top:2px">
+              {isEn ? 'Output Chance: ' : '产出概率：'}
+              {formatChancePct(hoveredSlot.stack.chance)}
+            </div>
+          )}
+
+          <div class="muted mono-sm" style="font-size:10.5px;margin-top:3px;word-break:break-all">
+            {hoveredSlot.stack.key}
+          </div>
+
+          <div style="font-size:11px;color:#93c5fd;margin-top:5px;padding-top:4px;border-top:1px solid var(--border)">
+            {isEn ? 'Left-click / R: Recipes · Right-click / U: Uses' : '左键 / R 查合成 · 右键 / U 查用途'}
           </div>
         </div>
       )}

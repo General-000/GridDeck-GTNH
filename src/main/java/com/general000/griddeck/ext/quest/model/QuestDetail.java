@@ -11,8 +11,12 @@ public final class QuestDetail {
 
     public String questId;
     public String name;
+    public String enName = "";
     public String colorCode;
     public String description;
+    public String richDescription = "";
+    public String lineId = "";
+    public String lineName = "";
     public boolean isMain;
     public String iconKey;
     public String state;
@@ -22,8 +26,11 @@ public final class QuestDetail {
     public boolean canSubmit;
     public boolean canClaimToAe;
     public String claimBlockReason;
+    public String partyName = "";
+    public List<String> partyMembers = new ArrayList<String>();
     public List<String> prereqs = new ArrayList<String>();
     public List<QuestExternalPrereq> prereqDetails = new ArrayList<QuestExternalPrereq>();
+    public List<QuestExternalPrereq> dependents = new ArrayList<QuestExternalPrereq>();
     public List<QuestTaskDto> tasks = new ArrayList<QuestTaskDto>();
     public List<QuestRewardDto> rewards = new ArrayList<QuestRewardDto>();
 

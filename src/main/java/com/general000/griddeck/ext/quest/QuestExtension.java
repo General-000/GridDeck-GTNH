@@ -47,7 +47,7 @@ public final class QuestExtension implements GridDeckExtension {
 
     @Override
     public String version() {
-        return "2.0.0-alpha.3";
+        return "2.1.0";
     }
 
     @Override
@@ -154,6 +154,25 @@ public final class QuestExtension implements GridDeckExtension {
             boolean isGuest = isGuestSession(ctx, sid, user, op);
             String actorPlayer = resolveWritePlayer(str(obj, "player"), user, op);
             return coordinator.claimQuestRewardToAe(questId, bridgeId, choices, actorPlayer, isGuest);
+        });
+
+        ctx.registerHandler("search", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            String query = str(obj, "query");
+            String state = str(obj, "state");
+            boolean mainOnly = boolVal(obj, "mainOnly", false);
+            int limit = intVal(obj, "limit", QuestCoordinatorService.DEFAULT_SEARCH_LIMIT);
+            String targetPlayer = resolveReadPlayer(str(obj, "player"), user);
+            return coordinator.searchQuests(query, state, mainOnly, limit, targetPlayer);
+        });
+
+        ctx.registerHandler("claim.all", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            String bridgeId = str(obj, "bridgeId");
+            String lineId = str(obj, "lineId");
+            boolean isGuest = isGuestSession(ctx, sid, user, op);
+            String actorPlayer = resolveWritePlayer(str(obj, "player"), user, op);
+            return coordinator.claimAllUnclaimedToAe(bridgeId, lineId, actorPlayer, isGuest);
         });
     }
 

@@ -1,35 +1,54 @@
 import { matchesSearch } from '../ae/pinyin';
 
 export const RECIPE_DB_NAME = 'griddeck_recipes_v1';
-const RECIPE_DB_VERSION = 1;
+const RECIPE_DB_VERSION = 2;
 const STORE_META = 'meta';
 const STORE_RECIPES = 'recipes';
 
 export interface RecipeStack {
   key: string;
-  displayName: string;
-  enName?: string;
   iconKey: string;
+  name: string;
+  displayName: string; // alias kept in sync with `name`
+  enName?: string;
+  unlocName?: string;
+  regName: string;
+  meta: number;
+  amount: number;
+  count: number; // alias kept in sync with `amount`
+  fluid: boolean;
   stackType: 'item' | 'fluid' | string;
-  count: number;
   unit: string;
-  chance?: number; // normalized 0..100 when < 100
   slot?: number;
+  /** GT5U basis points 0..10000 (10000 = 100%, 5000 = 50%, 250 = 2.5%) */
+  chance?: number;
+  catalyst?: boolean;
 }
 
-export interface RecipeEntry {
+export interface RecipeItem {
   id: string;
+  cat: string;
+  catLabel: string;
+  catEnLabel?: string;
+  // Backward-compatible aliases
   category: string;
   categoryName: string;
   machineName?: string;
   eut: number;
   durationTicks: number;
+  special: number;
   specialValue?: number;
   specialText?: string;
+  gridWidth?: number;
+  gridHeight?: number;
   shapeless?: boolean;
+  amps?: number;
   inputs: RecipeStack[];
   outputs: RecipeStack[];
+  searchText: string;
 }
+
+export type RecipeEntry = RecipeItem;
 
 export interface RecipeCategoryMeta {
   id: string;
@@ -37,6 +56,7 @@ export interface RecipeCategoryMeta {
   enName?: string;
   count: number;
   iconKey?: string;
+  core?: boolean;
 }
 
 export interface RecipeDbMeta {
@@ -51,6 +71,7 @@ export interface RecipeDbMeta {
 
 export interface RecipeSearchQuery {
   query?: string;
+  itemKey?: string;
   categories?: string[];
   matchMode?: 'all' | 'output' | 'input';
   limit?: number;
@@ -59,7 +80,8 @@ export interface RecipeSearchQuery {
 
 export interface RecipeSearchResult {
   total: number;
-  items: RecipeEntry[];
+  items: RecipeItem[];
+  categoryCounts: Record<string, number>;
   elapsedMs: number;
 }
 
@@ -84,75 +106,177 @@ function asNum(v: unknown, def = 0): number {
   return def;
 }
 
-function normalizeChance(raw: unknown): number | undefined {
+function asBool(v: unknown, def = false): boolean {
+  return typeof v === 'boolean' ? v : def;
+}
+
+function normalizeChanceBasisPoints(raw: unknown): number | undefined {
   if (raw === null || raw === undefined || raw === '') return undefined;
   const n = asNum(raw, -1);
-  if (n < 0) return undefined;
-  // GT5U uses 0..10000 (10000 = 100%); some serializers send 0..1 or 0..100
-  if (n > 100) {
-    const pct = n / 100;
-    return pct >= 100 ? undefined : Math.round(pct * 100) / 100;
-  }
+  if (n <= 0) return undefined;
+  // Fractions 0 < n < 1 -> convert to basis points (0..10000)
   if (n > 0 && n < 1) {
-    return Math.round(n * 10000) / 100;
+    return Math.round(n * 10000);
   }
-  if (n >= 100) return undefined;
-  return Math.round(n * 100) / 100;
+  // GT5U native basis points 1..10000
+  if (n >= 10000) return undefined;
+  return Math.round(n);
+}
+
+export function formatChancePct(chance?: number): string | null {
+  if (chance === undefined || chance <= 0 || chance >= 10000) return null;
+  const pct = chance / 100;
+  const clean = Number(pct.toFixed(2));
+  return `${clean}%`;
+}
+
+function parseRegAndMetaFromKey(key: string): { regName: string; meta: number } {
+  if (!key) return { regName: '', meta: 0 };
+  let rest = key;
+  if (rest.startsWith('item:') || rest.startsWith('fluid:')) {
+    rest = rest.slice(rest.indexOf(':') + 1);
+  }
+  // Support regName@meta or regName:meta (only when trailing segment is integer after mod:name)
+  const atIdx = rest.lastIndexOf('@');
+  if (atIdx > 0) {
+    const m = Number(rest.slice(atIdx + 1).split('#')[0]);
+    return { regName: rest.slice(0, atIdx), meta: Number.isFinite(m) ? m : 0 };
+  }
+  const parts = rest.split(':');
+  if (parts.length >= 3 && /^\d+$/.test(parts[parts.length - 1])) {
+    const meta = Number(parts.pop());
+    return { regName: parts.join(':'), meta };
+  }
+  return { regName: rest, meta: 0 };
 }
 
 export function normalizeRecipeStack(raw: unknown, defaultType: 'item' | 'fluid' = 'item'): RecipeStack {
   if (typeof raw === 'string') {
+    const isFl = defaultType === 'fluid' || raw.startsWith('fluid:');
+    const parsed = parseRegAndMetaFromKey(raw);
+    const amt = isFl ? 1000 : 1;
     return {
       key: raw,
+      iconKey: raw,
+      name: raw,
       displayName: raw,
-      iconKey: '',
-      stackType: defaultType,
-      count: defaultType === 'fluid' ? 1000 : 1,
-      unit: defaultType === 'fluid' ? 'mB' : ''
+      regName: parsed.regName,
+      meta: parsed.meta,
+      amount: amt,
+      count: amt,
+      fluid: isFl,
+      stackType: isFl ? 'fluid' : 'item',
+      unit: isFl ? 'mB' : ''
     };
   }
   const r = asRec(raw);
   const rawType = asStr(r.stackType ?? r.type ?? r.kind, defaultType).toLowerCase();
-  const isFluid =
+  const fluid =
     r.fluid === true ||
     rawType === 'fluid' ||
     Boolean(r.fluidName) ||
-    asStr(r.unit).toLowerCase() === 'mb';
-  const stackType: 'item' | 'fluid' = isFluid ? 'fluid' : 'item';
+    asStr(r.unit).toLowerCase() === 'mb' ||
+    asStr(r.key).startsWith('fluid:');
+  const stackType: 'item' | 'fluid' = fluid ? 'fluid' : 'item';
   const key = asStr(r.key ?? r.itemKey ?? r.fluidKey ?? r.id ?? r.fluidName ?? r.regName ?? r.name, '');
-  const displayName = asStr(r.displayName ?? r.name ?? r.localizedName ?? r.fluidName ?? key, '?');
-  const enName = asStr(r.enName ?? r.englishName ?? r.unlocalizedName ?? r.regName, '') || undefined;
-  const iconKey = asStr(r.iconKey ?? r.icon, '');
-  const rawAmt = r.amount !== undefined ? r.amount : r.count !== undefined ? r.count : r.stackSize !== undefined ? r.stackSize : r.qty;
-  const count = rawAmt !== undefined && rawAmt !== null ? Math.max(0, asNum(rawAmt, 0)) : stackType === 'fluid' ? 1000 : 1;
-  const unit = asStr(r.unit, stackType === 'fluid' ? 'mB' : '');
-  const chance = normalizeChance(r.chance ?? r.outputChance ?? r.probability);
-  const slot = r.slot !== undefined && r.slot !== null ? asNum(r.slot, -1) : undefined;
+  const name = asStr(r.name ?? r.displayName ?? r.localizedName ?? r.fluidName ?? key, '?');
+  const enName = asStr(r.enName ?? r.englishName, '') || undefined;
+  const unlocName = asStr(r.unlocName ?? r.unlocalizedName, '') || undefined;
+  const parsedKey = parseRegAndMetaFromKey(key);
+  const regName = asStr(r.regName ?? r.registryName, parsedKey.regName);
+  const meta = Math.max(0, asNum(r.meta ?? r.damage, parsedKey.meta));
+  const iconKey = asStr(r.iconKey ?? r.icon, key);
+  const rawAmt =
+    r.amount !== undefined
+      ? r.amount
+      : r.count !== undefined
+        ? r.count
+        : r.stackSize !== undefined
+          ? r.stackSize
+          : r.qty;
+  const amount =
+    rawAmt !== undefined && rawAmt !== null
+      ? Math.max(0, asNum(rawAmt, 0))
+      : fluid
+        ? 1000
+        : 1;
+  const unit = asStr(r.unit, fluid ? 'mB' : '');
+  const chance = normalizeChanceBasisPoints(r.chance ?? r.outputChance ?? r.probability);
+  const slotRaw = r.slot !== undefined && r.slot !== null ? asNum(r.slot, -1) : -1;
+  const catalyst =
+    typeof r.catalyst === 'boolean'
+      ? r.catalyst
+      : typeof r.notConsumed === 'boolean'
+        ? r.notConsumed
+        : amount === 0 && !fluid
+          ? true
+          : undefined;
 
   return {
-    key: key || `${stackType}:${displayName}`,
-    displayName,
-    enName,
+    key: key || `${stackType}:${name}`,
     iconKey,
+    name,
+    displayName: name,
+    enName,
+    unlocName,
+    regName,
+    meta,
+    amount,
+    count: amount,
+    fluid,
     stackType,
-    count,
     unit,
+    slot: slotRaw >= 0 ? slotRaw : undefined,
     chance,
-    slot: slot !== undefined && slot >= 0 ? slot : undefined
+    catalyst
   };
 }
 
-export function normalizeRecipeEntry(raw: unknown, fallbackId = ''): RecipeEntry {
+export function buildRecipeSearchText(rec: {
+  cat: string;
+  catLabel: string;
+  catEnLabel?: string;
+  machineName?: string;
+  specialText?: string;
+  inputs: RecipeStack[];
+  outputs: RecipeStack[];
+}): string {
+  const parts: string[] = [rec.cat, rec.catLabel];
+  if (rec.catEnLabel) parts.push(rec.catEnLabel);
+  if (rec.machineName) parts.push(rec.machineName);
+  if (rec.specialText) parts.push(rec.specialText);
+  for (const s of rec.outputs) {
+    parts.push(s.name);
+    if (s.enName) parts.push(s.enName);
+    if (s.unlocName) parts.push(s.unlocName);
+    if (s.regName) parts.push(s.regName);
+    parts.push(s.key);
+  }
+  for (const s of rec.inputs) {
+    parts.push(s.name);
+    if (s.enName) parts.push(s.enName);
+    if (s.unlocName) parts.push(s.unlocName);
+    if (s.regName) parts.push(s.regName);
+    parts.push(s.key);
+  }
+  return parts.filter(Boolean).join(' ').toLowerCase();
+}
+
+export function normalizeRecipeEntry(raw: unknown, fallbackId = ''): RecipeItem {
   const r = asRec(raw);
-  const category = asStr(r.cat ?? r.category ?? r.categoryId ?? r.recipeMap ?? r.mapId ?? r.type, 'unknown');
-  const categoryName = asStr(r.catLabel ?? r.categoryName ?? r.mapName ?? r.machineName ?? r.categoryLabel, category);
+  const cat = asStr(r.cat ?? r.category ?? r.categoryId ?? r.recipeMap ?? r.mapId ?? r.type, 'unknown');
+  const catLabel = asStr(r.catLabel ?? r.categoryName ?? r.mapName ?? r.machineName ?? r.categoryLabel, cat);
+  const catEnLabel = asStr(r.catEnLabel ?? r.categoryEnName ?? r.enCatLabel, '') || undefined;
   const machineName = asStr(r.machineName ?? r.machine, '') || undefined;
 
   // Support both unified inputs/outputs AND split itemInputs/fluidInputs/itemOutputs/fluidOutputs
   const unifiedIn = asArr(r.inputs).map((x) => normalizeRecipeStack(x, 'item'));
   const itemIn = asArr(r.itemInputs ?? r.inputItems ?? r.grid).map((x) => normalizeRecipeStack(x, 'item'));
   const fluidIn = asArr(r.fluidInputs ?? r.inputFluids).map((x) => normalizeRecipeStack(x, 'fluid'));
-  const inputs: RecipeStack[] = unifiedIn.length > 0 ? [...unifiedIn, ...fluidIn.filter((f) => !unifiedIn.some((u) => u.stackType === 'fluid' && u.key === f.key))] : [...itemIn, ...fluidIn];
+  const inputs: RecipeStack[] =
+    unifiedIn.length > 0
+      ? [...unifiedIn, ...fluidIn.filter((f) => !unifiedIn.some((u) => u.fluid && u.key === f.key))]
+      : [...itemIn, ...fluidIn];
 
   const unifiedOut = asArr(r.outputs).map((x) => normalizeRecipeStack(x, 'item'));
   const itemOut = asArr(r.itemOutputs ?? r.outputItems).map((x) => normalizeRecipeStack(x, 'item'));
@@ -160,29 +284,47 @@ export function normalizeRecipeEntry(raw: unknown, fallbackId = ''): RecipeEntry
   const singleOut = r.output ? [normalizeRecipeStack(r.output, 'item')] : [];
   const outputs: RecipeStack[] =
     unifiedOut.length > 0
-      ? [...unifiedOut, ...fluidOut.filter((f) => !unifiedOut.some((u) => u.stackType === 'fluid' && u.key === f.key))]
+      ? [...unifiedOut, ...fluidOut.filter((f) => !unifiedOut.some((u) => u.fluid && u.key === f.key))]
       : [...itemOut, ...fluidOut, ...(itemOut.length === 0 && fluidOut.length === 0 ? singleOut : [])];
 
-  const id = asStr(r.id ?? r.recipeId ?? r.uid, '') || fallbackId || `${category}:${outputs[0]?.key || 'out'}:${Math.random().toString(36).slice(2, 9)}`;
+  const id =
+    asStr(r.id ?? r.recipeId ?? r.uid, '') ||
+    fallbackId ||
+    `${cat}:${outputs[0]?.key || 'out'}:${Math.random().toString(36).slice(2, 9)}`;
   const eut = Math.max(0, asNum(r.eut ?? r.euPerTick ?? r.eu_t ?? r.voltage, 0));
   const durationTicks = Math.max(0, asNum(r.durationTicks ?? r.duration ?? r.ticks ?? r.timeTicks, 0));
   const rawSpecial = r.special !== undefined && r.special !== null ? r.special : r.specialValue;
-  const specialValue = rawSpecial !== undefined && rawSpecial !== null ? asNum(rawSpecial, 0) : undefined;
+  const special = rawSpecial !== undefined && rawSpecial !== null ? asNum(rawSpecial, 0) : 0;
   const specialText = asStr(r.specialText ?? r.specialInfo, '') || undefined;
+  const gridWidth = r.gridWidth !== undefined ? asNum(r.gridWidth, 0) || undefined : undefined;
+  const gridHeight = r.gridHeight !== undefined ? asNum(r.gridHeight, 0) || undefined : undefined;
   const shapeless = typeof r.shapeless === 'boolean' ? r.shapeless : undefined;
+  const amps = r.amps !== undefined ? asNum(r.amps, 0) || undefined : undefined;
+
+  const searchText =
+    asStr(r.searchText, '').toLowerCase() ||
+    buildRecipeSearchText({ cat, catLabel, catEnLabel, machineName, specialText, inputs, outputs });
 
   return {
     id,
-    category,
-    categoryName,
+    cat,
+    catLabel,
+    catEnLabel,
+    category: cat,
+    categoryName: catLabel,
     machineName,
     eut,
     durationTicks,
-    specialValue: specialValue && specialValue !== 0 ? specialValue : undefined,
+    special,
+    specialValue: special !== 0 ? special : undefined,
     specialText,
+    gridWidth,
+    gridHeight,
     shapeless,
+    amps,
     inputs,
-    outputs
+    outputs,
+    searchText
   };
 }
 
@@ -194,14 +336,15 @@ export function normalizeCategories(raw: unknown): RecipeCategoryMeta[] {
           return { id: item, name: item, count: 0 };
         }
         const r = asRec(item);
-        const id = asStr(r.id ?? r.category ?? r.key ?? r.name, '');
+        const id = asStr(r.id ?? r.cat ?? r.category ?? r.key ?? r.name, '');
         if (!id) return null;
         return {
           id,
-          name: asStr(r.name ?? r.displayName ?? r.label, id),
-          enName: asStr(r.enName ?? r.englishName, '') || undefined,
+          name: asStr(r.label ?? r.catLabel ?? r.name ?? r.displayName, id),
+          enName: asStr(r.enLabel ?? r.catEnLabel ?? r.enName ?? r.englishName, '') || undefined,
           count: Math.max(0, asNum(r.count ?? r.total ?? r.recipeCount, 0)),
-          iconKey: asStr(r.iconKey ?? r.icon, '') || undefined
+          iconKey: asStr(r.iconKey ?? r.icon, '') || undefined,
+          core: typeof r.core === 'boolean' ? r.core : asBool(r.isCore, false) ? true : undefined
         } as RecipeCategoryMeta;
       })
       .filter((x): x is RecipeCategoryMeta => x !== null)
@@ -220,7 +363,7 @@ export function normalizeCategories(raw: unknown): RecipeCategoryMeta[] {
 }
 
 let dbPromise: Promise<IDBDatabase> | null = null;
-let memoryCache: RecipeEntry[] | null = null;
+let memoryCache: RecipeItem[] | null = null;
 
 export function isIndexedDbSupported(): boolean {
   return typeof indexedDB !== 'undefined';
@@ -238,8 +381,18 @@ export function openRecipeDb(): Promise<IDBDatabase> {
 
   dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
     const req = indexedDB.open(RECIPE_DB_NAME, RECIPE_DB_VERSION);
-    req.onupgradeneeded = () => {
+    req.onupgradeneeded = (ev) => {
       const db = req.result;
+      const oldVersion = ev.oldVersion || 0;
+      // Cleanly migrate v1 -> v2 schema so enriched searchText/slot/enName fields are guaranteed
+      if (oldVersion > 0 && oldVersion < 2) {
+        if (db.objectStoreNames.contains(STORE_META)) {
+          db.deleteObjectStore(STORE_META);
+        }
+        if (db.objectStoreNames.contains(STORE_RECIPES)) {
+          db.deleteObjectStore(STORE_RECIPES);
+        }
+      }
       if (!db.objectStoreNames.contains(STORE_META)) {
         db.createObjectStore(STORE_META, { keyPath: 'id' });
       }
@@ -315,7 +468,7 @@ export async function clearAll(): Promise<void> {
   });
 }
 
-export async function putBatch(recipes: RecipeEntry[]): Promise<number> {
+export async function putBatch(recipes: RecipeItem[]): Promise<number> {
   invalidateMemoryCache();
   if (!recipes || recipes.length === 0) return 0;
   const db = await openRecipeDb();
@@ -347,33 +500,55 @@ export async function countLocalRecipes(): Promise<number> {
   });
 }
 
-async function loadAllIntoMemory(): Promise<RecipeEntry[]> {
+async function loadAllIntoMemory(): Promise<RecipeItem[]> {
   if (memoryCache) return memoryCache;
   const db = await openRecipeDb();
-  const list = await new Promise<RecipeEntry[]>((resolve, reject) => {
+  const list = await new Promise<RecipeItem[]>((resolve, reject) => {
     const tx = db.transaction(STORE_RECIPES, 'readonly');
     const req = tx.objectStore(STORE_RECIPES).getAll();
-    req.onsuccess = () => resolve(Array.isArray(req.result) ? (req.result as RecipeEntry[]) : []);
+    req.onsuccess = () => resolve(Array.isArray(req.result) ? (req.result as RecipeItem[]) : []);
     req.onerror = () => reject(req.error || new Error('读取本地配方缓存失败'));
   });
   memoryCache = list;
   return list;
 }
 
-function recipeMatchesQuery(rec: RecipeEntry, query: string, matchMode: 'all' | 'output' | 'input'): boolean {
-  const fields: Array<string | undefined> = [];
+function stackMatchesItemKey(s: RecipeStack, targetKey: string): boolean {
+  if (!targetKey) return false;
+  if (s.key === targetKey || s.iconKey === targetKey) return true;
+  // Normalize optional item:/fluid: prefix differences
+  const strip = (k: string) => k.replace(/^(item|fluid):/, '');
+  return strip(s.key) === strip(targetKey);
+}
+
+function recipeMatchesItemKey(rec: RecipeItem, itemKey: string, matchMode: 'all' | 'output' | 'input'): boolean {
   if (matchMode === 'all' || matchMode === 'output') {
     for (const o of rec.outputs || []) {
-      fields.push(o.displayName, o.enName, o.key);
+      if (stackMatchesItemKey(o, itemKey)) return true;
     }
   }
   if (matchMode === 'all' || matchMode === 'input') {
     for (const inp of rec.inputs || []) {
-      fields.push(inp.displayName, inp.enName, inp.key);
+      if (stackMatchesItemKey(inp, itemKey)) return true;
+    }
+  }
+  return false;
+}
+
+function recipeMatchesQuery(rec: RecipeItem, query: string, matchMode: 'all' | 'output' | 'input'): boolean {
+  const fields: Array<string | undefined> = [];
+  if (matchMode === 'all' || matchMode === 'output') {
+    for (const o of rec.outputs || []) {
+      fields.push(o.name, o.enName, o.unlocName, o.regName, o.key);
+    }
+  }
+  if (matchMode === 'all' || matchMode === 'input') {
+    for (const inp of rec.inputs || []) {
+      fields.push(inp.name, inp.enName, inp.unlocName, inp.regName, inp.key);
     }
   }
   if (matchMode === 'all') {
-    fields.push(rec.categoryName, rec.category, rec.machineName, rec.specialText);
+    fields.push(rec.catLabel, rec.catEnLabel, rec.cat, rec.machineName, rec.specialText, rec.searchText);
   }
   return matchesSearch(query, ...fields);
 }
@@ -381,36 +556,51 @@ function recipeMatchesQuery(rec: RecipeEntry, query: string, matchMode: 'all' | 
 export async function searchLocal(params: RecipeSearchQuery = {}): Promise<RecipeSearchResult> {
   const t0 = performance.now();
   const query = (params.query || '').trim();
+  const itemKey = (params.itemKey || '').trim();
   const categories = params.categories && params.categories.length > 0 ? new Set(params.categories) : null;
   const matchMode = params.matchMode || 'all';
   const limit = Math.max(1, Math.min(500, params.limit ?? 48));
   const offset = Math.max(0, params.offset ?? 0);
 
   if (!isIndexedDbSupported()) {
-    return { total: 0, items: [], elapsedMs: 0 };
+    return { total: 0, items: [], categoryCounts: {}, elapsedMs: 0 };
   }
 
   const all = await loadAllIntoMemory();
-  if (!query && !categories) {
+  const categoryCounts: Record<string, number> = {};
+
+  if (!query && !itemKey && !categories) {
+    for (let i = 0; i < all.length; i++) {
+      const c = all[i].cat || all[i].category;
+      categoryCounts[c] = (categoryCounts[c] || 0) + 1;
+    }
     const items = all.slice(offset, offset + limit);
     return {
       total: all.length,
       items,
+      categoryCounts,
       elapsedMs: Math.round((performance.now() - t0) * 10) / 10
     };
   }
 
-  const matched: RecipeEntry[] = [];
+  const matched: RecipeItem[] = [];
   for (let i = 0; i < all.length; i++) {
     const rec = all[i];
-    if (categories && !categories.has(rec.category)) continue;
-    if (query && !recipeMatchesQuery(rec, query, matchMode)) continue;
+    if (itemKey) {
+      if (!recipeMatchesItemKey(rec, itemKey, matchMode)) continue;
+    } else if (query) {
+      if (!recipeMatchesQuery(rec, query, matchMode)) continue;
+    }
+    const catId = rec.cat || rec.category;
+    categoryCounts[catId] = (categoryCounts[catId] || 0) + 1;
+    if (categories && !categories.has(catId)) continue;
     matched.push(rec);
   }
 
   return {
     total: matched.length,
     items: matched.slice(offset, offset + limit),
+    categoryCounts,
     elapsedMs: Math.round((performance.now() - t0) * 10) / 10
   };
 }

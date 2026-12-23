@@ -8,7 +8,6 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -31,6 +30,7 @@ import net.minecraftforge.oredict.ShapelessOreRecipe;
 import org.apache.logging.log4j.Logger;
 
 import com.general000.griddeck.core.spi.AssetRegistry;
+import com.general000.griddeck.ext.recipe.model.RecipeCategoryL10n;
 import com.general000.griddeck.ext.recipe.model.RecipeRecord;
 import com.general000.griddeck.ext.recipe.model.RecipeStackRef;
 
@@ -55,12 +55,18 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
 
     private static final class GtMapHolder {
         final String catKey;
+        final String catEnLabel;
         final String catLabel;
+        final boolean core;
+        final int amps;
         final Collection<?> recipes;
 
-        GtMapHolder(String catKey, String catLabel, Collection<?> recipes) {
+        GtMapHolder(String catKey, String catEnLabel, String catLabel, boolean core, int amps, Collection<?> recipes) {
             this.catKey = catKey;
+            this.catEnLabel = catEnLabel;
             this.catLabel = catLabel;
+            this.core = core;
+            this.amps = amps > 0 ? amps : 1;
             this.recipes = recipes;
         }
     }
@@ -76,19 +82,28 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
     private final Method mMapGetAllRecipes;
     private final Method mMapGetBackend;
     private final Field fMapRecipeList;
+    private final Field fMapAmps;
+    private final Method mMapGetAmps;
 
     private final Class<?> clsGtRecipe;
     private final Field fInputs;
     private final Field fOutputs;
     private final Field fFluidInputs;
     private final Field fFluidOutputs;
+    private final Field fChances;
+    private final Method mGetOutputChance;
     private final Field fDuration;
     private final Field fEUt;
+    private final Field fRecipeAmps;
     private final Field fSpecialValue;
     private final Field fHidden;
     private final Field fEnabled;
 
     private final Method mGtGetTranslation;
+
+    // Forge ShapedOreRecipe grid dimensions
+    private final Field fShapedOreWidth;
+    private final Field fShapedOreHeight;
 
     public static RecipeCollectorBridge create(AssetRegistry assets, Logger log) {
         try {
@@ -115,20 +130,36 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
         this.mMapGetAllRecipes = findMethod(clsRecipeMap, "getAllRecipes");
         this.mMapGetBackend = findMethod(clsRecipeMap, "getBackend");
         this.fMapRecipeList = findField(clsRecipeMap, "mRecipeList");
+        Field mapAmps = findField(clsRecipeMap, "amperage");
+        if (mapAmps == null) {
+            mapAmps = findField(clsRecipeMap, "mAmperage");
+        }
+        this.fMapAmps = mapAmps;
+        this.mMapGetAmps = findMethod(clsRecipeMap, "getAmperage");
 
         this.clsGtRecipe = loadClass("gregtech.api.util.GTRecipe");
         this.fInputs = findField(this.clsGtRecipe, "mInputs");
         this.fOutputs = findField(this.clsGtRecipe, "mOutputs");
         this.fFluidInputs = findField(this.clsGtRecipe, "mFluidInputs");
         this.fFluidOutputs = findField(this.clsGtRecipe, "mFluidOutputs");
+        this.fChances = findField(this.clsGtRecipe, "mChances");
+        this.mGetOutputChance = findMethod(this.clsGtRecipe, "getOutputChance", int.class);
         this.fDuration = findField(this.clsGtRecipe, "mDuration");
         this.fEUt = findField(this.clsGtRecipe, "mEUt");
+        Field recAmps = findField(this.clsGtRecipe, "mAmperage");
+        if (recAmps == null) {
+            recAmps = findField(this.clsGtRecipe, "amperage");
+        }
+        this.fRecipeAmps = recAmps;
         this.fSpecialValue = findField(this.clsGtRecipe, "mSpecialValue");
         this.fHidden = findField(this.clsGtRecipe, "mHidden");
         this.fEnabled = findField(this.clsGtRecipe, "mEnabled");
 
         Class<?> clsGtLang = loadClass("gregtech.api.util.GTLanguageManager");
         this.mGtGetTranslation = findMethod(clsGtLang, "getTranslation", String.class);
+
+        this.fShapedOreWidth = findField(ShapedOreRecipe.class, "width");
+        this.fShapedOreHeight = findField(ShapedOreRecipe.class, "height");
 
         this.gtAvailable = clsRecipeMap != null
             && this.fAllRecipeMaps != null
@@ -162,10 +193,10 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
         boolean truncated = false;
         int[] skipped = new int[] { 0 };
 
-        // Budget allocation: prioritize GT5U machine RecipeMaps first (fair water-filling across all maps)
+        // Budget allocation: prioritize core GT5U machine RecipeMaps first (core-first water-filling)
         // so GTNH's huge Crafting Table list (>60k auto-generated tool recipes) never starves GT5U maps.
-        int craftingReserve = Math.min(12000, Math.max(1000, cap / 5));
-        int smeltingReserve = Math.min(2000, Math.max(200, cap / 20));
+        int craftingReserve = Math.min(20000, Math.max(1000, cap / 5));
+        int smeltingReserve = Math.min(3000, Math.max(200, cap / 20));
         int gtBudget = gtAvailable ? Math.max(1, cap - craftingReserve - smeltingReserve) : 0;
 
         // 1. Vanilla GTNH 2.9.0 GT5U RecipeMap.ALL_RECIPE_MAPS (with fair water-filling)
@@ -209,7 +240,8 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
             return false;
         }
 
-        String catLabel = translateSafe("tile.workbench.name", "Crafting Table");
+        String catEnLabel = translateSafe("tile.workbench.name", "Crafting Table");
+        String catLabel = RecipeCategoryL10n.resolveLabel(CAT_CRAFTING, catEnLabel, assets);
         int catIdx = 0;
         for (int i = 0; i < list.size(); i++) {
             if (out.size() >= cap) {
@@ -218,7 +250,7 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
             IRecipe recipe = list.get(i);
             if (recipe == null) continue;
             try {
-                RecipeRecord rec = convertCraftingRecipe(recipe, catIdx, catLabel, resolver);
+                RecipeRecord rec = convertCraftingRecipe(recipe, catIdx, catEnLabel, catLabel, resolver);
                 if (rec != null) {
                     out.add(rec);
                     catIdx++;
@@ -232,44 +264,85 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
         return false;
     }
 
-    private RecipeRecord convertCraftingRecipe(IRecipe recipe, int idx, String catLabel, StackResolver resolver) {
+    private RecipeRecord convertCraftingRecipe(IRecipe recipe, int idx, String catEnLabel, String catLabel,
+        StackResolver resolver) {
         ItemStack outputStack = recipe.getRecipeOutput();
         if (outputStack == null || outputStack.getItem() == null || outputStack.stackSize <= 0) {
             return null;
         }
 
-        Map<String, RecipeStackRef> mergedInputs = new LinkedHashMap<String, RecipeStackRef>();
+        List<RecipeStackRef> inputs = new ArrayList<RecipeStackRef>(9);
+        int gridWidth = 0;
+        int gridHeight = 0;
+        boolean shapeless = false;
+
         if (recipe instanceof ShapedRecipes) {
             ShapedRecipes sr = (ShapedRecipes) recipe;
             if (sr.recipeItems == null) return null;
+            gridWidth = sr.recipeWidth > 0 ? sr.recipeWidth : inferGridWidth(sr.recipeItems.length);
+            gridHeight = sr.recipeHeight > 0 ? sr.recipeHeight : inferGridHeight(sr.recipeItems.length, gridWidth);
+            shapeless = false;
             for (int i = 0; i < sr.recipeItems.length; i++) {
-                addCraftingIngredient(mergedInputs, sr.recipeItems[i], resolver);
+                RecipeStackRef ref = resolveCraftingIngredient(sr.recipeItems[i], resolver);
+                if (ref == null) continue;
+                int x = i % gridWidth;
+                int y = i / gridWidth;
+                ref.slot = (x >= 0 && x < 3 && y >= 0 && y < 3) ? (y * 3 + x) : -1;
+                inputs.add(ref);
             }
         } else if (recipe instanceof ShapelessRecipes) {
             ShapelessRecipes sl = (ShapelessRecipes) recipe;
             if (sl.recipeItems == null) return null;
+            shapeless = true;
+            int seqSlot = 0;
             for (int i = 0; i < sl.recipeItems.size(); i++) {
-                addCraftingIngredient(mergedInputs, sl.recipeItems.get(i), resolver);
+                RecipeStackRef ref = resolveCraftingIngredient(sl.recipeItems.get(i), resolver);
+                if (ref == null) continue;
+                ref.slot = seqSlot < 9 ? seqSlot : -1;
+                seqSlot++;
+                inputs.add(ref);
             }
         } else if (recipe instanceof ShapedOreRecipe) {
             ShapedOreRecipe sor = (ShapedOreRecipe) recipe;
             Object[] items = sor.getInput();
             if (items == null) return null;
+            int w = readIntField(fShapedOreWidth, sor, 0);
+            int h = readIntField(fShapedOreHeight, sor, 0);
+            if (w <= 0) {
+                w = inferGridWidth(items.length);
+            }
+            if (h <= 0) {
+                h = inferGridHeight(items.length, w);
+            }
+            gridWidth = w;
+            gridHeight = h;
+            shapeless = false;
             for (int i = 0; i < items.length; i++) {
-                addCraftingIngredient(mergedInputs, items[i], resolver);
+                RecipeStackRef ref = resolveCraftingIngredient(items[i], resolver);
+                if (ref == null) continue;
+                int x = i % w;
+                int y = i / w;
+                ref.slot = (x >= 0 && x < 3 && y >= 0 && y < 3) ? (y * 3 + x) : -1;
+                inputs.add(ref);
             }
         } else if (recipe instanceof ShapelessOreRecipe) {
             ShapelessOreRecipe slor = (ShapelessOreRecipe) recipe;
             List<?> items = slor.getInput();
             if (items == null) return null;
+            shapeless = true;
+            int seqSlot = 0;
             for (int i = 0; i < items.size(); i++) {
-                addCraftingIngredient(mergedInputs, items.get(i), resolver);
+                RecipeStackRef ref = resolveCraftingIngredient(items.get(i), resolver);
+                if (ref == null) continue;
+                ref.slot = seqSlot < 9 ? seqSlot : -1;
+                seqSlot++;
+                inputs.add(ref);
             }
         } else {
             return null;
         }
 
-        if (mergedInputs.isEmpty()) {
+        if (inputs.isEmpty()) {
             return null;
         }
 
@@ -281,26 +354,35 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
         RecipeRecord rec = new RecipeRecord();
         rec.id = CAT_CRAFTING + ":" + idx;
         rec.cat = CAT_CRAFTING;
+        rec.catEnLabel = catEnLabel;
         rec.catLabel = catLabel;
         rec.eut = 0L;
+        rec.amps = 1;
         rec.durationTicks = 0;
         rec.special = 0;
-        rec.inputs.addAll(mergedInputs.values());
+        rec.gridWidth = gridWidth;
+        rec.gridHeight = gridHeight;
+        rec.shapeless = shapeless;
+        rec.inputs.addAll(inputs);
         rec.outputs.add(outRef);
         return rec;
     }
 
-    private void addCraftingIngredient(Map<String, RecipeStackRef> merged, Object ingredient, StackResolver resolver) {
+    private RecipeStackRef resolveCraftingIngredient(Object ingredient, StackResolver resolver) {
         ItemStack picked = pickRepresentativeItemStack(ingredient);
-        if (picked == null) return;
-        RecipeStackRef ref = resolver.fromItemStack(picked, 1);
-        if (ref == null) return;
-        RecipeStackRef existing = merged.get(ref.key);
-        if (existing != null) {
-            existing.amount += 1;
-        } else {
-            merged.put(ref.key, ref);
-        }
+        if (picked == null) return null;
+        return resolver.fromItemStack(picked, 1);
+    }
+
+    private static int inferGridWidth(int len) {
+        if (len == 4) return 2;
+        if (len > 0 && len <= 3) return len;
+        return 3;
+    }
+
+    private static int inferGridHeight(int len, int width) {
+        if (width <= 0 || len <= 0) return 0;
+        return Math.min(3, (len + width - 1) / width);
     }
 
     private static ItemStack pickRepresentativeItemStack(Object ingredient) {
@@ -339,7 +421,8 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
             return false;
         }
 
-        String catLabel = translateSafe("tile.furnace.name", "Furnace");
+        String catEnLabel = translateSafe("tile.furnace.name", "Furnace");
+        String catLabel = RecipeCategoryL10n.resolveLabel(CAT_SMELTING, catEnLabel, assets);
         int catIdx = 0;
         for (Map.Entry<?, ?> entry : smeltingMap.entrySet()) {
             if (out.size() >= cap) {
@@ -364,8 +447,10 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
                 RecipeRecord rec = new RecipeRecord();
                 rec.id = CAT_SMELTING + ":" + catIdx;
                 rec.cat = CAT_SMELTING;
+                rec.catEnLabel = catEnLabel;
                 rec.catLabel = catLabel;
                 rec.eut = 0L;
+                rec.amps = 1;
                 rec.durationTicks = SMELTING_DURATION_TICKS;
                 rec.special = 0;
                 rec.inputs.add(inRef);
@@ -416,38 +501,92 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
             return false;
         }
 
-        // Deterministic sort by category key
-        Collections.sort(holders, new Comparator<GtMapHolder>() {
+        // Partition into core GT5U machine maps (Blast Furnace, Assembler, Chemical Reactor, etc.)
+        // and non-core/misc maps so core GT5U machines get priority coverage (70%+ of GT budget).
+        List<GtMapHolder> coreHolders = new ArrayList<GtMapHolder>();
+        List<GtMapHolder> otherHolders = new ArrayList<GtMapHolder>();
+        for (int i = 0; i < holders.size(); i++) {
+            GtMapHolder h = holders.get(i);
+            if (h.core) {
+                coreHolders.add(h);
+            } else {
+                otherHolders.add(h);
+            }
+        }
+
+        Comparator<GtMapHolder> holderSort = new Comparator<GtMapHolder>() {
             @Override
             public int compare(GtMapHolder a, GtMapHolder b) {
+                int pa = RecipeCategoryL10n.priorityRank(a.catKey);
+                int pb = RecipeCategoryL10n.priorityRank(b.catKey);
+                if (pa != pb) return Integer.compare(pa, pb);
                 return a.catKey.compareToIgnoreCase(b.catKey);
             }
-        });
+        };
+        Collections.sort(coreHolders, holderSort);
+        Collections.sort(otherHolders, holderSort);
 
-        int remainingBudget = Math.max(0, cap - out.size());
-        long totalGtRaw = 0L;
-        for (int i = 0; i < holders.size(); i++) {
-            totalGtRaw += holders.get(i).recipes.size();
+        int startSize = out.size();
+        int totalBudget = Math.max(0, cap - startSize);
+        long totalCoreRaw = 0L;
+        for (int i = 0; i < coreHolders.size(); i++) {
+            totalCoreRaw += coreHolders.get(i).recipes.size();
+        }
+        long totalOtherRaw = 0L;
+        for (int i = 0; i < otherHolders.size(); i++) {
+            totalOtherRaw += otherHolders.get(i).recipes.size();
         }
 
-        // Compute fair water-filling per-map cap if total GT recipes exceed remaining budget,
-        // ensuring every GT machine category is represented rather than truncating half the categories.
-        int perMapCap = Integer.MAX_VALUE;
         boolean truncated = false;
-        if (totalGtRaw > remainingBudget) {
+        int corePerMapCap = Integer.MAX_VALUE;
+        int coreEndLimit = cap;
+
+        if (totalCoreRaw + totalOtherRaw > totalBudget) {
             truncated = true;
-            perMapCap = computeWaterFillingCap(holders, remainingBudget);
+            if (!coreHolders.isEmpty() && !otherHolders.isEmpty()) {
+                int coreTarget = (int) Math.max(1L, (totalBudget * 70L) / 100L);
+                int minOtherReserve = (int) Math.min(totalOtherRaw, Math.max(0L, (long) totalBudget - coreTarget));
+                int coreBudget = Math.max(coreTarget, totalBudget - minOtherReserve);
+                coreEndLimit = Math.min(cap, startSize + coreBudget);
+                if (totalCoreRaw > coreBudget) {
+                    corePerMapCap = computeWaterFillingCap(coreHolders, coreBudget);
+                }
+            } else if (!coreHolders.isEmpty()) {
+                corePerMapCap = computeWaterFillingCap(coreHolders, totalBudget);
+            }
         }
 
-        for (int hi = 0; hi < holders.size(); hi++) {
-            if (out.size() >= cap) {
+        // Phase 1: collect core GT5U machine maps first
+        truncated |= collectGtHolderGroup(coreHolders, out, resolver, coreEndLimit, corePerMapCap, skipped);
+
+        // Phase 2: fair water-fill remaining GT budget across non-core maps
+        if (!otherHolders.isEmpty()) {
+            int otherBudget = Math.max(0, cap - out.size());
+            if (otherBudget <= 0) {
+                truncated = true;
+            } else {
+                int otherPerMapCap = totalOtherRaw > otherBudget
+                    ? computeWaterFillingCap(otherHolders, otherBudget)
+                    : Integer.MAX_VALUE;
+                truncated |= collectGtHolderGroup(otherHolders, out, resolver, cap, otherPerMapCap, skipped);
+            }
+        }
+
+        return truncated;
+    }
+
+    private boolean collectGtHolderGroup(List<GtMapHolder> group, List<RecipeRecord> out, StackResolver resolver,
+        int groupEndLimit, int perMapCap, int[] skipped) {
+        boolean truncated = false;
+        for (int hi = 0; hi < group.size(); hi++) {
+            if (out.size() >= groupEndLimit) {
                 truncated = true;
                 break;
             }
-            GtMapHolder h = holders.get(hi);
+            GtMapHolder h = group.get(hi);
             int catIdx = 0;
             for (Object recObj : h.recipes) {
-                if (out.size() >= cap) {
+                if (out.size() >= groupEndLimit) {
                     truncated = true;
                     break;
                 }
@@ -459,7 +598,7 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
                     continue;
                 }
                 try {
-                    RecipeRecord rec = convertGtRecipe(recObj, h.catKey, h.catLabel, catIdx, resolver);
+                    RecipeRecord rec = convertGtRecipe(recObj, h, catIdx, resolver);
                     if (rec != null) {
                         out.add(rec);
                         catIdx++;
@@ -483,8 +622,27 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
         if (recipes == null || recipes.isEmpty()) {
             return;
         }
-        String label = resolveGtCategoryLabel(key);
-        holders.add(new GtMapHolder(key, label, recipes));
+        String enLabel = resolveGtCategoryEnLabel(key);
+        String zhLabel = RecipeCategoryL10n.resolveLabel(key, enLabel, assets);
+        boolean core = RecipeCategoryL10n.isCoreCategory(key);
+        int mapAmps = readMapAmperage(mapObj);
+        holders.add(new GtMapHolder(key, enLabel, zhLabel, core, mapAmps, recipes));
+    }
+
+    private int readMapAmperage(Object mapObj) {
+        if (mMapGetAmps != null) {
+            try {
+                Object v = mMapGetAmps.invoke(mapObj);
+                if (v instanceof Number && ((Number) v).intValue() > 0) {
+                    return ((Number) v).intValue();
+                }
+            } catch (Throwable ignored) {}
+        }
+        if (fMapAmps != null) {
+            int amps = readIntField(fMapAmps, mapObj, 1);
+            if (amps > 0) return amps;
+        }
+        return 1;
     }
 
     private String readMapKey(Object mapObj) {
@@ -541,7 +699,7 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
         return Collections.emptyList();
     }
 
-    private RecipeRecord convertGtRecipe(Object gtRec, String catKey, String catLabel, int idx, StackResolver resolver) {
+    private RecipeRecord convertGtRecipe(Object gtRec, GtMapHolder h, int idx, StackResolver resolver) {
         // Respect mHidden / mEnabled flags when present
         if (fHidden != null && readBoolField(fHidden, gtRec, false)) {
             return null;
@@ -551,10 +709,13 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
         }
 
         RecipeRecord rec = new RecipeRecord();
-        rec.id = catKey + ":" + idx;
-        rec.cat = catKey;
-        rec.catLabel = catLabel;
+        rec.id = h.catKey + ":" + idx;
+        rec.cat = h.catKey;
+        rec.catEnLabel = h.catEnLabel;
+        rec.catLabel = h.catLabel;
         rec.eut = Math.max(0L, readLongField(fEUt, gtRec, 0L));
+        int recAmps = fRecipeAmps != null ? readIntField(fRecipeAmps, gtRec, 0) : 0;
+        rec.amps = recAmps > 0 ? recAmps : h.amps;
         rec.durationTicks = Math.max(0, readIntField(fDuration, gtRec, 0));
         rec.special = readIntField(fSpecialValue, gtRec, 0);
 
@@ -564,9 +725,12 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
             for (int i = 0; i < arr.length; i++) {
                 ItemStack st = arr[i];
                 if (st == null || st.getItem() == null) continue;
+                int amt = Math.max(0, st.stackSize);
                 // Preserve stackSize == 0 for GT5U programmed circuits, molds, lenses, and non-consumed catalysts
-                RecipeStackRef ref = resolver.fromItemStack(st, Math.max(0, st.stackSize));
+                RecipeStackRef ref = resolver.fromItemStack(st, amt);
                 if (ref != null) {
+                    ref.catalyst = (amt == 0)
+                        || (ref.regName != null && ref.regName.contains("integrated_circuit"));
                     rec.inputs.add(ref);
                 }
             }
@@ -578,11 +742,19 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
             for (int i = 0; i < arr.length; i++) {
                 FluidStack fs = arr[i];
                 if (fs == null || fs.getFluid() == null) continue;
-                RecipeStackRef ref = resolver.fromFluidStack(fs, Math.max(0, fs.amount));
+                int amt = Math.max(0, fs.amount);
+                RecipeStackRef ref = resolver.fromFluidStack(fs, amt);
                 if (ref != null) {
+                    ref.catalyst = (amt == 0);
                     rec.inputs.add(ref);
                 }
             }
+        }
+
+        int[] chances = null;
+        Object rawChances = readObjField(fChances, gtRec);
+        if (rawChances instanceof int[]) {
+            chances = (int[]) rawChances;
         }
 
         Object rawOutItems = readObjField(fOutputs, gtRec);
@@ -593,6 +765,18 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
                 if (st == null || st.getItem() == null || st.stackSize <= 0) continue;
                 RecipeStackRef ref = resolver.fromItemStack(st, st.stackSize);
                 if (ref != null) {
+                    int ch = 10000;
+                    if (chances != null && i < chances.length && chances[i] > 0) {
+                        ch = chances[i];
+                    } else if (chances == null && mGetOutputChance != null) {
+                        try {
+                            Object v = mGetOutputChance.invoke(gtRec, Integer.valueOf(i));
+                            if (v instanceof Number && ((Number) v).intValue() > 0) {
+                                ch = ((Number) v).intValue();
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                    ref.chance = ch;
                     rec.outputs.add(ref);
                 }
             }
@@ -606,6 +790,7 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
                 if (fs == null || fs.getFluid() == null || fs.amount <= 0) continue;
                 RecipeStackRef ref = resolver.fromFluidStack(fs, fs.amount);
                 if (ref != null) {
+                    ref.chance = 10000;
                     rec.outputs.add(ref);
                 }
             }
@@ -617,7 +802,7 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
         return rec;
     }
 
-    private String resolveGtCategoryLabel(String catKey) {
+    private String resolveGtCategoryEnLabel(String catKey) {
         if (mGtGetTranslation != null) {
             try {
                 Object v = mGtGetTranslation.invoke(null, catKey);
@@ -705,10 +890,22 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
 
     // ---- Pass-local stack descriptor & name cache (GC'd after collect() finishes) ----
 
+    private static final class ResolvedStackMeta {
+        final String name;
+        final String enName;
+        final String unlocName;
+
+        ResolvedStackMeta(String name, String enName, String unlocName) {
+            this.name = name;
+            this.enName = enName;
+            this.unlocName = unlocName;
+        }
+    }
+
     private static final class StackResolver {
         private final AssetRegistry assets;
         private final IdentityHashMap<Item, String> itemRegCache = new IdentityHashMap<Item, String>(2048);
-        private final HashMap<String, String> nameCache = new HashMap<String, String>(4096);
+        private final HashMap<String, ResolvedStackMeta> metaCache = new HashMap<String, ResolvedStackMeta>(4096);
 
         StackResolver(AssetRegistry assets) {
             this.assets = assets;
@@ -724,12 +921,27 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
             if (regName == null || regName.isEmpty()) return null;
 
             String key = "item:" + regName + "@" + meta;
-            String name = nameCache.get(key);
-            if (name == null) {
-                name = resolveItemName(key, stack, item, rawMeta, meta, regName);
-                nameCache.put(key, name);
+            ResolvedStackMeta rm = metaCache.get(key);
+            if (rm == null) {
+                if (assets != null) {
+                    assets.registerIconDescriptor(key, "item", regName, meta);
+                }
+                ItemStack target = (rawMeta == OreDictionary.WILDCARD_VALUE || rawMeta < 0)
+                    ? new ItemStack(item, 1, meta)
+                    : stack;
+                String unloc = readItemUnlocName(target, item);
+                String enName = readItemEnName(target, regName);
+                String resolved = RecipeCategoryL10n.resolveStackName(key, unloc, enName, assets);
+                if (resolved == null || resolved.isEmpty()) {
+                    resolved = enName;
+                }
+                rm = new ResolvedStackMeta(resolved, enName, unloc);
+                metaCache.put(key, rm);
             }
-            return new RecipeStackRef(key, key, name, regName, meta, amount, false);
+            RecipeStackRef ref = new RecipeStackRef(key, key, rm.name, regName, meta, amount, false);
+            ref.enName = rm.enName;
+            ref.unlocName = rm.unlocName;
+            return ref;
         }
 
         RecipeStackRef fromFluidStack(FluidStack fs, int amount) {
@@ -740,12 +952,24 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
             regName = regName.trim();
 
             String key = "fluid:" + regName;
-            String name = nameCache.get(key);
-            if (name == null) {
-                name = resolveFluidName(key, fs, fluid, regName);
-                nameCache.put(key, name);
+            ResolvedStackMeta rm = metaCache.get(key);
+            if (rm == null) {
+                if (assets != null) {
+                    assets.registerIconDescriptor(key, "fluid", regName, 0);
+                }
+                String unloc = readFluidUnlocName(fs, fluid);
+                String enName = readFluidEnName(fs, fluid, regName);
+                String resolved = RecipeCategoryL10n.resolveStackName(key, unloc, enName, assets);
+                if (resolved == null || resolved.isEmpty()) {
+                    resolved = enName;
+                }
+                rm = new ResolvedStackMeta(resolved, enName, unloc);
+                metaCache.put(key, rm);
             }
-            return new RecipeStackRef(key, key, name, regName, 0, amount, true);
+            RecipeStackRef ref = new RecipeStackRef(key, key, rm.name, regName, 0, amount, true);
+            ref.enName = rm.enName;
+            ref.unlocName = rm.unlocName;
+            return ref;
         }
 
         private String resolveItemRegName(Item item) {
@@ -775,17 +999,24 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
             return reg;
         }
 
-        private String resolveItemName(String iconKey, ItemStack orig, Item item, int rawMeta, int safeMeta, String regName) {
-            if (assets != null) {
-                String localized = assets.getLocalizedName(iconKey);
-                if (localized != null && !localized.trim().isEmpty()) {
-                    return stripColor(localized).trim();
-                }
-            }
+        private static String readItemUnlocName(ItemStack target, Item item) {
             try {
-                ItemStack target = (rawMeta == OreDictionary.WILDCARD_VALUE || rawMeta < 0)
-                    ? new ItemStack(item, 1, safeMeta)
-                    : orig;
+                String u = target.getUnlocalizedName();
+                if (u != null && !u.trim().isEmpty()) {
+                    return u.trim();
+                }
+            } catch (Throwable ignored) {}
+            try {
+                String u = item.getUnlocalizedName();
+                if (u != null && !u.trim().isEmpty()) {
+                    return u.trim();
+                }
+            } catch (Throwable ignored) {}
+            return null;
+        }
+
+        private static String readItemEnName(ItemStack target, String regName) {
+            try {
                 String disp = target.getDisplayName();
                 if (disp != null && !disp.trim().isEmpty()) {
                     return stripColor(disp).trim();
@@ -794,13 +1025,23 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
             return regName;
         }
 
-        private String resolveFluidName(String iconKey, FluidStack fs, Fluid fluid, String regName) {
-            if (assets != null) {
-                String localized = assets.getLocalizedName(iconKey);
-                if (localized != null && !localized.trim().isEmpty()) {
-                    return stripColor(localized).trim();
+        private static String readFluidUnlocName(FluidStack fs, Fluid fluid) {
+            try {
+                String u = fluid.getUnlocalizedName(fs);
+                if (u != null && !u.trim().isEmpty()) {
+                    return u.trim();
                 }
-            }
+            } catch (Throwable ignored) {}
+            try {
+                String u = fluid.getUnlocalizedName();
+                if (u != null && !u.trim().isEmpty()) {
+                    return u.trim();
+                }
+            } catch (Throwable ignored) {}
+            return null;
+        }
+
+        private static String readFluidEnName(FluidStack fs, Fluid fluid, String regName) {
             try {
                 String disp = fs.getLocalizedName();
                 if (disp != null && !disp.trim().isEmpty()) {

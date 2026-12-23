@@ -71,6 +71,11 @@ public final class MessageRouter {
     private volatile QqBotSpiRegistry qqBotSpi;
     private volatile AssetCacheService assetCache;
     private volatile ContractBus contractBus;
+    private volatile java.util.function.IntSupplier clientLangSyncTrigger;
+
+    public void setClientLangSyncTrigger(java.util.function.IntSupplier trigger) {
+        this.clientLangSyncTrigger = trigger;
+    }
 
     public MessageRouter(int coreApiVersion, String protocolVersion, String modVersion, Logger log,
         CoreConfig config, AuthLayer authLayer, SessionManager sessionManager, ExtensionHost extensionHost,
@@ -155,6 +160,26 @@ public final class MessageRouter {
 
     public void broadcastScale(TierGovernor.ScaleSnapshot snap) {
         sessionManager.broadcastTextToAllAuthenticated(GSON.toJson(buildScaleMessage(snap)));
+    }
+
+    public void broadcastIconsReady(List<String> keys) {
+        if (keys == null || keys.isEmpty()) {
+            return;
+        }
+        Map<String, Object> msg = new LinkedHashMap<String, Object>();
+        msg.put("type", "icons.ready");
+        msg.put("keys", keys);
+        sessionManager.broadcastTextToAllAuthenticated(GSON.toJson(msg));
+    }
+
+    public void broadcastLangUpdated(int langCount, int nameCount, boolean fullBundle, List<String> updatedKeys) {
+        Map<String, Object> msg = new LinkedHashMap<String, Object>();
+        msg.put("type", "lang.updated");
+        msg.put("langCount", Integer.valueOf(langCount));
+        msg.put("nameCount", Integer.valueOf(nameCount));
+        msg.put("fullBundle", Boolean.valueOf(fullBundle));
+        msg.put("keys", updatedKeys == null ? Collections.emptyList() : updatedKeys);
+        sessionManager.broadcastTextToAllAuthenticated(GSON.toJson(msg));
     }
 
     public void onTextFrame(ClientSession session, String rawJson) {
@@ -604,6 +629,19 @@ public final class MessageRouter {
                 }
                 result.put("removed", Integer.valueOf(removed));
                 result.put("assets", assetCache != null ? assetCache.getStats() : Collections.emptyMap());
+            } else if ("platform.resources.sync".equals(type)) {
+                int notified = 0;
+                if (clientLangSyncTrigger != null) {
+                    notified = clientLangSyncTrigger.getAsInt();
+                } else if (assetCache != null) {
+                    assetCache.resetRequestCooldowns();
+                }
+                result.put("ok", Boolean.TRUE);
+                result.put("notifiedClients", Integer.valueOf(notified));
+                result.put("assets", assetCache != null ? assetCache.getStats() : Collections.emptyMap());
+                result.put("message", notified > 0
+                    ? ("已向 " + notified + " 名在线客户端触发中文汉化与图标同步")
+                    : "已重置同步队列，当中文客户端进服后将自动上传汉化与图标");
             } else if ("platform.ext.enable".equals(type)) {
                 String id = getString(payload, "id");
                 boolean persist = payload.has("persist") && payload.get("persist").getAsBoolean();

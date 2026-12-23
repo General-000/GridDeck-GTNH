@@ -10,8 +10,10 @@ public final class QuestGraphData {
 
     public String lineId;
     public String name;
+    public String enName = "";
     public String colorCode;
     public String description;
+    public String richDescription = "";
     public int completedCount;
     public int totalCount;
     public int unclaimedCount;

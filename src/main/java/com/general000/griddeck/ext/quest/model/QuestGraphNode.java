@@ -19,6 +19,7 @@ public final class QuestGraphNode {
     public int sizeX;
     public int sizeY;
     public String name;
+    public String enName = "";
     public String colorCode;
     public boolean isMain;
     public String iconKey;

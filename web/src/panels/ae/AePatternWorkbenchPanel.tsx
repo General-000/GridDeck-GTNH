@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
+import { GameIcon } from '../../components/GameIcon';
 import { socket } from '../../core/GridDeckSocket';
 import { PanelProps } from '../../core/panelRegistry';
 import { Icon } from '../../shell/icons';
@@ -96,26 +97,7 @@ function asNum(v: unknown, def = 0): number {
 }
 
 function TinyIcon({ iconKey, label, size = 28 }: { iconKey: string; label: string; size?: number }) {
-  const [failed, setFailed] = useState(false);
-  if (!iconKey || failed) {
-    return (
-      <div
-        class="ae-icon-fallback"
-        style={`width:${size}px;height:${size}px;font-size:${Math.max(10, Math.round(size * 0.36))}px;background:#1e293b;flex-shrink:0`}
-      >
-        {(label || '?').slice(0, 2)}
-      </div>
-    );
-  }
-  return (
-    <img
-      style={`width:${size}px;height:${size}px;image-rendering:pixelated;flex-shrink:0`}
-      src={`/api/assets/icons?key=${encodeURIComponent(iconKey)}`}
-      alt=""
-      loading="lazy"
-      onError={() => setFailed(true)}
-    />
-  );
+  return <GameIcon iconKey={iconKey} label={label} size={size} />;
 }
 
 export default function AePatternWorkbenchPanel({

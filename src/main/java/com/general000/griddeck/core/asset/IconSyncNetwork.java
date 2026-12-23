@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 import cpw.mods.fml.common.network.ByteBufUtils;
@@ -25,6 +26,7 @@ public final class IconSyncNetwork {
 
     private static volatile Consumer<List<AssetCacheService.IconDescriptor>> clientIconHandler;
     private static volatile Consumer<List<AssetCacheService.IconDescriptor>> clientNameHandler;
+    private static volatile BiConsumer<String, Boolean> clientLangCheckHandler;
     private static volatile AssetCacheService serverCache;
     private static boolean initialized = false;
 
@@ -39,6 +41,8 @@ public final class IconSyncNetwork {
             CHANNEL.registerMessage(PacketUploadIcon.Handler.class, PacketUploadIcon.class, 1, Side.SERVER);
             CHANNEL.registerMessage(PacketRequestNames.Handler.class, PacketRequestNames.class, 2, Side.CLIENT);
             CHANNEL.registerMessage(PacketUploadNames.Handler.class, PacketUploadNames.class, 3, Side.SERVER);
+            CHANNEL.registerMessage(PacketLangSyncCheck.Handler.class, PacketLangSyncCheck.class, 4, Side.CLIENT);
+            CHANNEL.registerMessage(PacketUploadLangChunk.Handler.class, PacketUploadLangChunk.class, 5, Side.SERVER);
             initialized = true;
         }
     }
@@ -49,6 +53,10 @@ public final class IconSyncNetwork {
 
     public static void setClientNameHandler(Consumer<List<AssetCacheService.IconDescriptor>> handler) {
         clientNameHandler = handler;
+    }
+
+    public static void setClientLangCheckHandler(BiConsumer<String, Boolean> handler) {
+        clientLangCheckHandler = handler;
     }
 
     public static final class PacketRequestIcons implements IMessage {
@@ -63,7 +71,7 @@ public final class IconSyncNetwork {
 
         @Override
         public void fromBytes(ByteBuf buf) {
-            int count = Math.min(16, Math.max(0, buf.readUnsignedByte()));
+            int count = Math.min(32, Math.max(0, buf.readUnsignedByte()));
             items = new ArrayList<AssetCacheService.IconDescriptor>(count);
             for (int i = 0; i < count; i++) {
                 String key = ByteBufUtils.readUTF8String(buf);
@@ -76,7 +84,7 @@ public final class IconSyncNetwork {
 
         @Override
         public void toBytes(ByteBuf buf) {
-            int count = Math.min(16, items.size());
+            int count = Math.min(32, items.size());
             buf.writeByte(count);
             for (int i = 0; i < count; i++) {
                 AssetCacheService.IconDescriptor d = items.get(i);
@@ -151,7 +159,7 @@ public final class IconSyncNetwork {
 
         @Override
         public void fromBytes(ByteBuf buf) {
-            int count = Math.min(64, Math.max(0, buf.readUnsignedByte()));
+            int count = Math.min(128, Math.max(0, buf.readUnsignedByte()));
             items = new ArrayList<AssetCacheService.IconDescriptor>(count);
             for (int i = 0; i < count; i++) {
                 String key = ByteBufUtils.readUTF8String(buf);
@@ -164,7 +172,7 @@ public final class IconSyncNetwork {
 
         @Override
         public void toBytes(ByteBuf buf) {
-            int count = Math.min(64, items.size());
+            int count = Math.min(128, items.size());
             buf.writeByte(count);
             for (int i = 0; i < count; i++) {
                 AssetCacheService.IconDescriptor d = items.get(i);
@@ -197,7 +205,7 @@ public final class IconSyncNetwork {
 
         @Override
         public void fromBytes(ByteBuf buf) {
-            int count = Math.min(64, Math.max(0, buf.readUnsignedByte()));
+            int count = Math.min(128, Math.max(0, buf.readUnsignedByte()));
             names = new LinkedHashMap<String, String>(count);
             for (int i = 0; i < count; i++) {
                 String k = ByteBufUtils.readUTF8String(buf);
@@ -208,7 +216,7 @@ public final class IconSyncNetwork {
 
         @Override
         public void toBytes(ByteBuf buf) {
-            int count = Math.min(64, names.size());
+            int count = Math.min(128, names.size());
             buf.writeByte(count);
             int sent = 0;
             for (Map.Entry<String, String> e : names.entrySet()) {
@@ -224,6 +232,110 @@ public final class IconSyncNetwork {
             public IMessage onMessage(PacketUploadNames message, MessageContext ctx) {
                 AssetCacheService cache = serverCache;
                 if (cache != null) cache.storeLocalizedNames(message.names);
+                return null;
+            }
+        }
+    }
+
+    /**
+     * Server -&gt; Client handshake requesting a {@code zh_CN} dictionary sync if the server fingerprint differs.
+     */
+    public static final class PacketLangSyncCheck implements IMessage {
+
+        public String serverFingerprint = "";
+        public boolean force = false;
+
+        public PacketLangSyncCheck() {}
+
+        public PacketLangSyncCheck(String serverFingerprint, boolean force) {
+            this.serverFingerprint = serverFingerprint != null ? serverFingerprint : "";
+            this.force = force;
+        }
+
+        @Override
+        public void fromBytes(ByteBuf buf) {
+            serverFingerprint = ByteBufUtils.readUTF8String(buf);
+            force = buf.readBoolean();
+        }
+
+        @Override
+        public void toBytes(ByteBuf buf) {
+            ByteBufUtils.writeUTF8String(buf, serverFingerprint);
+            buf.writeBoolean(force);
+        }
+
+        public static final class Handler implements IMessageHandler<PacketLangSyncCheck, IMessage> {
+            @Override
+            public IMessage onMessage(PacketLangSyncCheck message, MessageContext ctx) {
+                BiConsumer<String, Boolean> h = clientLangCheckHandler;
+                if (h != null) {
+                    h.accept(message.serverFingerprint, Boolean.valueOf(message.force));
+                }
+                return null;
+            }
+        }
+    }
+
+    /**
+     * Client -&gt; Server chunked GZIP UTF-8 {@code zh_CN} dictionary upload (22 KiB per chunk).
+     */
+    public static final class PacketUploadLangChunk implements IMessage {
+
+        public int transferId;
+        public String fingerprint = "";
+        public int chunkIndex;
+        public int totalChunks;
+        public byte[] data = new byte[0];
+
+        public PacketUploadLangChunk() {}
+
+        public PacketUploadLangChunk(int transferId, String fingerprint, int chunkIndex, int totalChunks, byte[] data) {
+            this.transferId = transferId;
+            this.fingerprint = fingerprint != null ? fingerprint : "";
+            this.chunkIndex = chunkIndex;
+            this.totalChunks = totalChunks;
+            this.data = data != null ? data : new byte[0];
+        }
+
+        @Override
+        public void fromBytes(ByteBuf buf) {
+            transferId = buf.readInt();
+            fingerprint = ByteBufUtils.readUTF8String(buf);
+            chunkIndex = buf.readUnsignedShort();
+            totalChunks = buf.readUnsignedShort();
+            int len = buf.readUnsignedShort();
+            if (len > 28672) {
+                data = new byte[0];
+                return;
+            }
+            data = new byte[len];
+            buf.readBytes(data);
+        }
+
+        @Override
+        public void toBytes(ByteBuf buf) {
+            buf.writeInt(transferId);
+            ByteBufUtils.writeUTF8String(buf, fingerprint);
+            buf.writeShort(chunkIndex);
+            buf.writeShort(totalChunks);
+            int len = Math.min(28672, data.length);
+            buf.writeShort(len);
+            buf.writeBytes(data, 0, len);
+        }
+
+        public static final class Handler implements IMessageHandler<PacketUploadLangChunk, IMessage> {
+            @Override
+            public IMessage onMessage(PacketUploadLangChunk message, MessageContext ctx) {
+                AssetCacheService cache = serverCache;
+                if (cache != null) {
+                    String sender = "client";
+                    if (ctx != null && ctx.getServerHandler() != null && ctx.getServerHandler().playerEntity != null) {
+                        sender = ctx.getServerHandler().playerEntity.getCommandSenderName();
+                    }
+                    cache.getLangService().receiveChunk(
+                        sender, message.transferId, message.fingerprint,
+                        message.chunkIndex, message.totalChunks, message.data);
+                }
                 return null;
             }
         }

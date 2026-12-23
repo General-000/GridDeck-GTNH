@@ -8,6 +8,7 @@ import java.util.UUID;
 import com.general000.griddeck.ext.quest.model.QuestDetail;
 import com.general000.griddeck.ext.quest.model.QuestGraphData;
 import com.general000.griddeck.ext.quest.model.QuestLineSummary;
+import com.general000.griddeck.ext.quest.model.QuestSearchHit;
 import com.general000.griddeck.ext.quest.model.QuestSubmitInput;
 import com.general000.griddeck.ext.quest.model.QuestTaskApplyResult;
 
@@ -95,5 +96,16 @@ public final class FallbackQuestBridge implements QuestBridge {
     @Override
     public int getTotalQuestCountOnMainThread() {
         return 0;
+    }
+
+    @Override
+    public List<QuestSearchHit> searchQuestsOnMainThread(String query, String stateFilter, boolean mainOnly,
+        int limit, String playerName) {
+        return Collections.emptyList();
+    }
+
+    @Override
+    public List<String> listUnclaimedQuestIdsOnMainThread(String lineIdFilter, String playerName) {
+        return Collections.emptyList();
     }
 }

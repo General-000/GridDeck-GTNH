@@ -14,17 +14,21 @@ import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
+import com.general000.griddeck.core.spi.AssetRegistry;
 import com.general000.griddeck.core.spi.GridDeckContext;
 import com.general000.griddeck.ext.recipe.bridge.RecipeCollectorBridge;
+import com.general000.griddeck.ext.recipe.model.RecipeCategoryL10n;
 import com.general000.griddeck.ext.recipe.model.RecipeIndexMeta;
 import com.general000.griddeck.ext.recipe.model.RecipeRecord;
 import com.general000.griddeck.ext.recipe.model.RecipeStackRef;
@@ -46,6 +50,7 @@ public final class RecipeIndexService {
     public static final int MAX_SEARCH_LIMIT = 200;
     public static final int MIN_MAX_RECIPES = 100;
     public static final int MAX_MAX_RECIPES = 250_000;
+    private static final int MAX_PAGE_ASSET_REQUESTS = 120;
 
     private static final String CHUNKS_DIR_NAME = "chunks";
     private static final String META_FILE_NAME = "meta.json";
@@ -110,7 +115,7 @@ public final class RecipeIndexService {
         this.meta = loadMetaFromDisk();
     }
 
-    /** Returns current index metadata snapshot without blocking on rebuilds. */
+    /** Returns current index metadata snapshot without blocking on rebuilds (with live zh_CN overlay). */
     public Map<String, Object> getMeta() {
         RecipeIndexMeta snap = this.meta.copy();
         snap.available = bridge != null && bridge.isAvailable();
@@ -118,6 +123,7 @@ public final class RecipeIndexService {
         if (building.get()) {
             snap.status = "building";
         }
+        overlayMeta(snap, getAssets());
         return toMetaMap(snap);
     }
 
@@ -216,7 +222,9 @@ public final class RecipeIndexService {
         ctx.recordStageTiming("snapshot", "recipe.index", elapsedNs);
         ctx.recordCacheCount("recipes", committed.totalRecipes);
 
-        Map<String, Object> out = toMetaMap(committed);
+        RecipeIndexMeta view = committed.copy();
+        overlayMeta(view, getAssets());
+        Map<String, Object> out = toMetaMap(view);
         out.put("elapsedMs", Double.valueOf(round2(elapsedNs / 1_000_000.0D)));
 
         try {
@@ -243,7 +251,7 @@ public final class RecipeIndexService {
         }
 
         // Build sorted category summary
-        List<RecipeIndexMeta.CategorySummary> categories = aggregateCategories(recipes);
+        List<RecipeIndexMeta.CategorySummary> categories = aggregateCategories(recipes, getAssets());
 
         // Stage new chunk files as *.tmp BEFORE acquiring writeLock so readers aren't blocked during serialization
         List<File> stagedFiles = new ArrayList<File>(newChunkCount);
@@ -333,7 +341,8 @@ public final class RecipeIndexService {
                     "Chunk index out of bounds: " + index + " (chunkCount=" + m.chunkCount + ")");
             }
 
-            List<RecipeRecord> recipes = loadChunkRecipesLocked(index, m.revision, true);
+            List<RecipeRecord> rawRecipes = loadChunkRecipesLocked(index, m.revision, true);
+            List<RecipeRecord> recipes = overlayRecipes(rawRecipes, getAssets());
             Map<String, Object> out = new LinkedHashMap<String, Object>();
             out.put("ok", Boolean.TRUE);
             out.put("index", Integer.valueOf(index));
@@ -420,11 +429,12 @@ public final class RecipeIndexService {
         List<String> cleanCats = normalizeCategoryFilters(categories);
         String primaryCat = cleanCats.size() == 1 ? cleanCats.get(0) : "";
         String cleanMode = normalizeSearchMode(mode);
+        AssetRegistry assets = getAssets();
 
         rwLock.readLock().lock();
         try {
             RecipeIndexMeta m = this.meta;
-            List<RecipeRecord> matches = new ArrayList<RecipeRecord>(Math.min(safeLimit, 64));
+            List<RecipeRecord> rawMatches = new ArrayList<RecipeRecord>(Math.min(safeLimit, 64));
             int scannedChunks = 0;
             int matchedTotal = 0;
             boolean truncated = false;
@@ -447,14 +457,14 @@ public final class RecipeIndexService {
                             RecipeRecord rec = chunkRecipes.get(ri);
                             if (rec == null) continue;
                             if (!matchesCategories(rec, cleanCats)) continue;
-                            if (!matchesTokens(rec, tokens, cleanMode)) continue;
+                            if (!matchesTokens(rec, tokens, cleanMode, assets)) continue;
 
                             if (matchedTotal < safeOffset) {
                                 matchedTotal++;
                                 continue;
                             }
-                            if (matches.size() < safeLimit) {
-                                matches.add(rec);
+                            if (rawMatches.size() < safeLimit) {
+                                rawMatches.add(rec);
                                 matchedTotal++;
                             } else {
                                 truncated = true;
@@ -464,6 +474,9 @@ public final class RecipeIndexService {
                     }
                 }
             }
+
+            List<RecipeRecord> matches = overlayRecipes(rawMatches, assets);
+            queuePageAssets(matches, assets);
 
             Map<String, Object> out = new LinkedHashMap<String, Object>();
             out.put("ok", Boolean.TRUE);
@@ -480,6 +493,115 @@ public final class RecipeIndexService {
             out.put("truncated", Boolean.valueOf(truncated));
             out.put("count", Integer.valueOf(matches.size()));
             out.put("total", Integer.valueOf(matchedTotal));
+            out.put("recipes", matches);
+            return out;
+        } finally {
+            rwLock.readLock().unlock();
+        }
+    }
+
+    /**
+     * Exact NEI {@code R} ({@code mode="output"}) and {@code U} ({@code mode="input"}) lookup.
+     * <p>
+     * Scans indexed chunks matching exact {@code itemKey} (or wildcard meta {@code @32767}/{@code @-1}/{@code @*})
+     * and/or fuzzy {@code query}, aggregates {@code categoryCounts} across ALL matching categories
+     * (sorted by {@link RecipeCategoryL10n#priorityRank(String)} + count), and returns a paginated,
+     * dynamically localized page filtered by optional {@code category}.
+     */
+    public Map<String, Object> lookupByItem(String itemKey, String query, String mode,
+        String category, int limit, int offset) {
+        int safeLimit = limit <= 0 ? DEFAULT_SEARCH_LIMIT : Math.min(MAX_SEARCH_LIMIT, limit);
+        int safeOffset = Math.max(0, offset);
+        String cleanItemKey = itemKey != null ? itemKey.trim() : "";
+        String cleanQuery = query != null ? query.trim() : "";
+        ItemKeyMatcher keyMatcher = ItemKeyMatcher.parse(cleanItemKey);
+        String[] tokens = tokenizeQuery(cleanQuery);
+        String cleanMode = normalizeSearchMode(mode);
+        String cleanCat = normalizeCategoryFilter(category);
+        AssetRegistry assets = getAssets();
+
+        rwLock.readLock().lock();
+        try {
+            RecipeIndexMeta m = this.meta;
+            List<RecipeRecord> rawMatches = new ArrayList<RecipeRecord>(Math.min(safeLimit, 64));
+            Map<String, CategoryAccumulator> catAcc = new LinkedHashMap<String, CategoryAccumulator>();
+            int scannedChunks = 0;
+            int totalMatchedAll = 0;
+            int matchedInCategory = 0;
+            boolean truncated = false;
+
+            if (m != null && "ready".equals(m.status) && m.chunkCount > 0) {
+                boolean cacheOnMiss = m.chunkCount <= LRU_CAPACITY;
+                for (int ci = 0; ci < m.chunkCount; ci++) {
+                    List<RecipeRecord> chunkRecipes;
+                    try {
+                        chunkRecipes = loadChunkRecipesLocked(ci, m.revision, cacheOnMiss);
+                    } catch (IOException ignored) {
+                        continue;
+                    }
+                    scannedChunks++;
+                    for (int ri = 0; ri < chunkRecipes.size(); ri++) {
+                        RecipeRecord rec = chunkRecipes.get(ri);
+                        if (rec == null) continue;
+                        if (keyMatcher != null && !matchesItemKey(rec, keyMatcher, cleanMode)) continue;
+                        if (tokens.length > 0 && !matchesTokens(rec, tokens, cleanMode, assets)) continue;
+
+                        totalMatchedAll++;
+                        String catId = (rec.cat != null && !rec.cat.trim().isEmpty()) ? rec.cat.trim() : "unknown";
+                        CategoryAccumulator acc = catAcc.get(catId);
+                        if (acc == null) {
+                            String enLbl = (rec.catEnLabel != null && !rec.catEnLabel.trim().isEmpty())
+                                ? rec.catEnLabel.trim()
+                                : ((rec.catLabel != null && !rec.catLabel.trim().isEmpty()) ? rec.catLabel.trim() : catId);
+                            acc = new CategoryAccumulator(catId, enLbl);
+                            catAcc.put(catId, acc);
+                        }
+                        acc.count++;
+
+                        if (cleanCat.isEmpty() || catId.equalsIgnoreCase(cleanCat)) {
+                            if (matchedInCategory < safeOffset) {
+                                matchedInCategory++;
+                            } else if (rawMatches.size() < safeLimit) {
+                                rawMatches.add(rec);
+                                matchedInCategory++;
+                            } else {
+                                matchedInCategory++;
+                                truncated = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            List<RecipeIndexMeta.CategorySummary> categoryCounts =
+                new ArrayList<RecipeIndexMeta.CategorySummary>(catAcc.size());
+            for (CategoryAccumulator acc : catAcc.values()) {
+                String resolvedLabel = RecipeCategoryL10n.resolveLabel(acc.id, acc.enLabel, assets);
+                boolean core = RecipeCategoryL10n.isCoreCategory(acc.id);
+                categoryCounts.add(new RecipeIndexMeta.CategorySummary(acc.id, resolvedLabel, acc.enLabel, core, acc.count));
+            }
+            sortCategorySummaries(categoryCounts);
+
+            List<RecipeRecord> matches = overlayRecipes(rawMatches, assets);
+            queuePageAssets(matches, assets);
+
+            Map<String, Object> out = new LinkedHashMap<String, Object>();
+            out.put("ok", Boolean.TRUE);
+            out.put("status", building.get() ? "building" : (m != null ? m.status : "empty"));
+            out.put("revision", Long.valueOf(m != null ? m.revision : 0L));
+            out.put("itemKey", cleanItemKey);
+            out.put("query", cleanQuery);
+            out.put("mode", cleanMode);
+            out.put("category", cleanCat);
+            out.put("limit", Integer.valueOf(safeLimit));
+            out.put("offset", Integer.valueOf(safeOffset));
+            out.put("scannedChunks", Integer.valueOf(scannedChunks));
+            out.put("totalChunks", Integer.valueOf(m != null ? m.chunkCount : 0));
+            out.put("truncated", Boolean.valueOf(truncated));
+            out.put("count", Integer.valueOf(matches.size()));
+            out.put("total", Integer.valueOf(matchedInCategory));
+            out.put("totalMatched", Integer.valueOf(totalMatchedAll));
+            out.put("categoryCounts", categoryCounts);
             out.put("recipes", matches);
             return out;
         } finally {
@@ -693,9 +815,245 @@ public final class RecipeIndexService {
         }
     }
 
+    // ---- Dynamic zh_CN localization overlay & asset queueing ----
+
+    private AssetRegistry getAssets() {
+        return ctx != null ? ctx.assets() : null;
+    }
+
+    private static void overlayMeta(RecipeIndexMeta snap, AssetRegistry assets) {
+        if (snap == null || snap.categories == null) return;
+        for (int i = 0; i < snap.categories.size(); i++) {
+            RecipeIndexMeta.CategorySummary cs = snap.categories.get(i);
+            if (cs == null) continue;
+            String enFallback = (cs.enLabel != null && !cs.enLabel.trim().isEmpty())
+                ? cs.enLabel.trim()
+                : cs.label;
+            if (cs.enLabel == null || cs.enLabel.trim().isEmpty()) {
+                cs.enLabel = enFallback;
+            }
+            cs.label = RecipeCategoryL10n.resolveLabel(cs.id, enFallback, assets);
+            cs.core = RecipeCategoryL10n.isCoreCategory(cs.id);
+        }
+        sortCategorySummaries(snap.categories);
+    }
+
+    private static List<RecipeRecord> overlayRecipes(List<RecipeRecord> source, AssetRegistry assets) {
+        if (source == null || source.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<RecipeRecord> out = new ArrayList<RecipeRecord>(source.size());
+        for (int i = 0; i < source.size(); i++) {
+            RecipeRecord raw = source.get(i);
+            if (raw != null) {
+                out.add(overlayRecipe(raw, assets));
+            }
+        }
+        return out;
+    }
+
+    private static RecipeRecord overlayRecipe(RecipeRecord raw, AssetRegistry assets) {
+        RecipeRecord r = raw.copy();
+        if (r.category == null || r.category.isEmpty()) {
+            r.category = r.cat;
+        }
+        if (r.amps <= 0) {
+            r.amps = 1;
+        }
+        if (r.special != 0 && r.specialValue == null) {
+            r.specialValue = Integer.valueOf(r.special);
+        }
+        String enCat = (r.catEnLabel != null && !r.catEnLabel.trim().isEmpty())
+            ? r.catEnLabel.trim()
+            : ((r.catLabel != null && !r.catLabel.trim().isEmpty()) ? r.catLabel.trim() : r.cat);
+        r.catEnLabel = enCat;
+        String resolvedCat = RecipeCategoryL10n.resolveLabel(r.cat, enCat, assets);
+        r.catLabel = resolvedCat;
+        r.categoryName = resolvedCat;
+
+        overlayStackList(r.inputs, true, assets);
+        overlayStackList(r.outputs, false, assets);
+        return r;
+    }
+
+    private static void overlayStackList(List<RecipeStackRef> stacks, boolean isInput, AssetRegistry assets) {
+        if (stacks == null) return;
+        for (int i = 0; i < stacks.size(); i++) {
+            RecipeStackRef s = stacks.get(i);
+            if (s == null) continue;
+            if (s.stackType == null || s.stackType.isEmpty()) {
+                s.stackType = s.fluid ? "fluid" : "item";
+            }
+            if (s.chance <= 0) {
+                s.chance = 10000;
+            }
+            if (s.enName == null || s.enName.trim().isEmpty()) {
+                s.enName = s.name;
+            }
+            if (isInput && !s.catalyst && !s.fluid
+                && (s.amount == 0 || (s.regName != null && s.regName.contains("integrated_circuit")))) {
+                s.catalyst = true;
+            }
+            String iconKey = (s.iconKey != null && !s.iconKey.isEmpty()) ? s.iconKey : s.key;
+            String unloc = effectiveUnlocName(s);
+            String baseName = (s.name != null && !s.name.trim().isEmpty()) ? s.name : s.enName;
+            String resolved = RecipeCategoryL10n.resolveStackName(iconKey, unloc, baseName, assets);
+            if (resolved != null && !resolved.isEmpty()) {
+                s.name = resolved;
+            }
+        }
+    }
+
+    private static String effectiveUnlocName(RecipeStackRef s) {
+        if (s.unlocName != null && !s.unlocName.trim().isEmpty()) {
+            return s.unlocName.trim();
+        }
+        if (s.fluid && s.regName != null && !s.regName.trim().isEmpty()) {
+            return "fluid." + s.regName.trim();
+        }
+        return null;
+    }
+
+    private static void queuePageAssets(List<RecipeRecord> page, AssetRegistry assets) {
+        if (assets == null || page == null || page.isEmpty()) {
+            return;
+        }
+        Set<String> seen = new HashSet<String>(64);
+        for (int i = 0; i < page.size() && seen.size() < MAX_PAGE_ASSET_REQUESTS; i++) {
+            RecipeRecord rec = page.get(i);
+            if (rec == null) continue;
+            queueStackAssets(rec.outputs, assets, seen);
+            if (seen.size() >= MAX_PAGE_ASSET_REQUESTS) break;
+            queueStackAssets(rec.inputs, assets, seen);
+        }
+    }
+
+    private static void queueStackAssets(List<RecipeStackRef> stacks, AssetRegistry assets, Set<String> seen) {
+        if (stacks == null) return;
+        for (int i = 0; i < stacks.size() && seen.size() < MAX_PAGE_ASSET_REQUESTS; i++) {
+            RecipeStackRef ref = stacks.get(i);
+            if (ref == null) continue;
+            String iconKey = (ref.iconKey != null && !ref.iconKey.isEmpty()) ? ref.iconKey : ref.key;
+            if (iconKey == null || iconKey.isEmpty()) continue;
+            if (!seen.add(iconKey)) continue;
+            if (ref.regName == null || ref.regName.isEmpty()) continue;
+            String kind = ref.fluid ? "fluid" : "item";
+            assets.registerIconDescriptor(iconKey, kind, ref.regName, ref.meta);
+            if (assets.getLocalizedName(iconKey) == null) {
+                assets.requestLocalizedName(iconKey, kind, ref.regName, ref.meta);
+            }
+        }
+    }
+
     // ---- Search & aggregation helpers ----
 
-    private static List<RecipeIndexMeta.CategorySummary> aggregateCategories(List<RecipeRecord> recipes) {
+    private static final class CategoryAccumulator {
+        final String id;
+        final String enLabel;
+        int count;
+
+        CategoryAccumulator(String id, String enLabel) {
+            this.id = id;
+            this.enLabel = enLabel;
+        }
+    }
+
+    private static final class ItemKeyMatcher {
+        final String rawLower;
+        final boolean isFluid;
+        final boolean wildcardMeta;
+        final String regNameLower;
+        final int meta;
+
+        private ItemKeyMatcher(String rawLower, boolean isFluid, boolean wildcardMeta, String regNameLower, int meta) {
+            this.rawLower = rawLower;
+            this.isFluid = isFluid;
+            this.wildcardMeta = wildcardMeta;
+            this.regNameLower = regNameLower;
+            this.meta = meta;
+        }
+
+        static ItemKeyMatcher parse(String raw) {
+            if (raw == null) return null;
+            String trimmed = raw.trim();
+            if (trimmed.isEmpty()) return null;
+            String lower = trimmed.toLowerCase(Locale.ROOT);
+            if (lower.startsWith("fluid:")) {
+                String rest = lower.substring("fluid:".length()).trim();
+                int at = rest.lastIndexOf('@');
+                if (at >= 0) {
+                    rest = rest.substring(0, at).trim();
+                }
+                if (rest.isEmpty()) return null;
+                return new ItemKeyMatcher("fluid:" + rest, true, true, rest, 0);
+            }
+            String rest = lower.startsWith("item:") ? lower.substring("item:".length()).trim() : lower;
+            if (rest.isEmpty()) return null;
+            int at = rest.lastIndexOf('@');
+            if (at < 0) {
+                return new ItemKeyMatcher("item:" + rest, false, true, rest, 0);
+            }
+            String reg = rest.substring(0, at).trim();
+            String metaPart = rest.substring(at + 1).trim();
+            if (reg.isEmpty()) return null;
+            if (metaPart.isEmpty() || "*".equals(metaPart)) {
+                return new ItemKeyMatcher("item:" + reg + "@*", false, true, reg, 0);
+            }
+            try {
+                int parsedMeta = Integer.parseInt(metaPart);
+                boolean wild = (parsedMeta == 32767 || parsedMeta < 0);
+                return new ItemKeyMatcher("item:" + reg + "@" + parsedMeta, false, wild, reg, parsedMeta);
+            } catch (NumberFormatException e) {
+                return new ItemKeyMatcher(lower, false, true, reg, 0);
+            }
+        }
+
+        boolean matches(RecipeStackRef s) {
+            if (s == null) return false;
+            if (!wildcardMeta) {
+                if (s.key != null && s.key.equalsIgnoreCase(rawLower)) return true;
+                if (s.iconKey != null && s.iconKey.equalsIgnoreCase(rawLower)) return true;
+            }
+            if (isFluid) {
+                if (!s.fluid) return false;
+                if (s.regName != null && s.regName.equalsIgnoreCase(regNameLower)) return true;
+                String fKey = "fluid:" + regNameLower;
+                return (s.key != null && s.key.equalsIgnoreCase(fKey))
+                    || (s.iconKey != null && s.iconKey.equalsIgnoreCase(fKey));
+            }
+            if (s.fluid) return false;
+            boolean regMatches = (s.regName != null && s.regName.equalsIgnoreCase(regNameLower));
+            if (!regMatches && s.key != null) {
+                String kLower = s.key.toLowerCase(Locale.ROOT);
+                regMatches = kLower.equals("item:" + regNameLower)
+                    || kLower.startsWith("item:" + regNameLower + "@");
+            }
+            if (!regMatches) return false;
+            return wildcardMeta || s.meta == meta || s.meta == 32767 || s.meta < 0;
+        }
+    }
+
+    private static boolean matchesItemKey(RecipeRecord rec, ItemKeyMatcher matcher, String mode) {
+        if ("output".equals(mode)) {
+            return stacksMatchItemKey(rec.outputs, matcher);
+        }
+        if ("input".equals(mode)) {
+            return stacksMatchItemKey(rec.inputs, matcher);
+        }
+        return stacksMatchItemKey(rec.outputs, matcher) || stacksMatchItemKey(rec.inputs, matcher);
+    }
+
+    private static boolean stacksMatchItemKey(List<RecipeStackRef> stacks, ItemKeyMatcher matcher) {
+        if (stacks == null) return false;
+        for (int i = 0; i < stacks.size(); i++) {
+            if (matcher.matches(stacks.get(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<RecipeIndexMeta.CategorySummary> aggregateCategories(List<RecipeRecord> recipes, AssetRegistry assets) {
         Map<String, RecipeIndexMeta.CategorySummary> byCat =
             new LinkedHashMap<String, RecipeIndexMeta.CategorySummary>();
         for (int i = 0; i < recipes.size(); i++) {
@@ -704,31 +1062,33 @@ public final class RecipeIndexService {
             String cat = (r.cat != null && !r.cat.trim().isEmpty()) ? r.cat.trim() : "unknown";
             RecipeIndexMeta.CategorySummary cs = byCat.get(cat);
             if (cs == null) {
-                String label = (r.catLabel != null && !r.catLabel.trim().isEmpty()) ? r.catLabel.trim() : cat;
-                cs = new RecipeIndexMeta.CategorySummary(cat, label, 0);
+                String enLabel = (r.catEnLabel != null && !r.catEnLabel.trim().isEmpty())
+                    ? r.catEnLabel.trim()
+                    : ((r.catLabel != null && !r.catLabel.trim().isEmpty()) ? r.catLabel.trim() : cat);
+                String label = RecipeCategoryL10n.resolveLabel(cat, enLabel, assets);
+                boolean core = RecipeCategoryL10n.isCoreCategory(cat);
+                cs = new RecipeIndexMeta.CategorySummary(cat, label, enLabel, core, 0);
                 byCat.put(cat, cs);
             }
             cs.count++;
         }
         List<RecipeIndexMeta.CategorySummary> list =
             new ArrayList<RecipeIndexMeta.CategorySummary>(byCat.values());
+        sortCategorySummaries(list);
+        return list;
+    }
+
+    private static void sortCategorySummaries(List<RecipeIndexMeta.CategorySummary> list) {
         Collections.sort(list, new Comparator<RecipeIndexMeta.CategorySummary>() {
             @Override
             public int compare(RecipeIndexMeta.CategorySummary a, RecipeIndexMeta.CategorySummary b) {
-                int pa = categoryPriority(a.id);
-                int pb = categoryPriority(b.id);
+                int pa = RecipeCategoryL10n.priorityRank(a.id);
+                int pb = RecipeCategoryL10n.priorityRank(b.id);
                 if (pa != pb) return Integer.compare(pa, pb);
                 if (a.count != b.count) return Integer.compare(b.count, a.count);
                 return a.id.compareToIgnoreCase(b.id);
             }
         });
-        return list;
-    }
-
-    private static int categoryPriority(String catId) {
-        if ("minecraft.crafting".equals(catId)) return 0;
-        if ("minecraft.smelting".equals(catId)) return 1;
-        return 2;
     }
 
     private static void normalizeRecordAliases(RecipeRecord r) {
@@ -736,22 +1096,39 @@ public final class RecipeIndexService {
         if (r.category == null || r.category.isEmpty()) {
             r.category = r.cat;
         }
+        if (r.catEnLabel == null || r.catEnLabel.trim().isEmpty()) {
+            r.catEnLabel = (r.catLabel != null && !r.catLabel.trim().isEmpty()) ? r.catLabel.trim() : r.cat;
+        }
         if (r.categoryName == null || r.categoryName.isEmpty()) {
             r.categoryName = (r.catLabel != null && !r.catLabel.isEmpty()) ? r.catLabel : r.cat;
+        }
+        if (r.amps <= 0) {
+            r.amps = 1;
         }
         if (r.special != 0 && r.specialValue == null) {
             r.specialValue = Integer.valueOf(r.special);
         }
-        normalizeStackList(r.inputs);
-        normalizeStackList(r.outputs);
+        normalizeStackList(r.inputs, true);
+        normalizeStackList(r.outputs, false);
     }
 
-    private static void normalizeStackList(List<RecipeStackRef> stacks) {
+    private static void normalizeStackList(List<RecipeStackRef> stacks, boolean isInput) {
         if (stacks == null) return;
         for (int i = 0; i < stacks.size(); i++) {
             RecipeStackRef s = stacks.get(i);
-            if (s != null && (s.stackType == null || s.stackType.isEmpty())) {
+            if (s == null) continue;
+            if (s.stackType == null || s.stackType.isEmpty()) {
                 s.stackType = s.fluid ? "fluid" : "item";
+            }
+            if (s.chance <= 0) {
+                s.chance = 10000;
+            }
+            if (s.enName == null || s.enName.trim().isEmpty()) {
+                s.enName = s.name;
+            }
+            if (isInput && !s.catalyst && !s.fluid
+                && (s.amount == 0 || (s.regName != null && s.regName.contains("integrated_circuit")))) {
+                s.catalyst = true;
             }
         }
     }
@@ -795,38 +1172,53 @@ public final class RecipeIndexService {
         return out;
     }
 
-    private static boolean matchesTokens(RecipeRecord rec, String[] tokens, String mode) {
+    private static boolean matchesTokens(RecipeRecord rec, String[] tokens, String mode, AssetRegistry assets) {
         if (tokens.length == 0) return true;
         for (int i = 0; i < tokens.length; i++) {
-            if (!matchesSingleToken(rec, tokens[i], mode)) {
+            if (!matchesSingleToken(rec, tokens[i], mode, assets)) {
                 return false;
             }
         }
         return true;
     }
 
-    private static boolean matchesSingleToken(RecipeRecord rec, String tok, String mode) {
+    private static boolean matchesSingleToken(RecipeRecord rec, String tok, String mode, AssetRegistry assets) {
         if ("output".equals(mode)) {
-            return stacksMatchToken(rec.outputs, tok);
+            return stacksMatchToken(rec.outputs, tok, assets);
         }
         if ("input".equals(mode)) {
-            return stacksMatchToken(rec.inputs, tok);
+            return stacksMatchToken(rec.inputs, tok, assets);
         }
-        // mode == "all": outputs, inputs, category id/label, recipe id
-        if (stacksMatchToken(rec.outputs, tok)) return true;
-        if (stacksMatchToken(rec.inputs, tok)) return true;
+        // mode == "all": outputs, inputs, category id/label (EN + live zh_CN), recipe id
+        if (stacksMatchToken(rec.outputs, tok, assets)) return true;
+        if (stacksMatchToken(rec.inputs, tok, assets)) return true;
         if (containsLower(rec.cat, tok)) return true;
         if (containsLower(rec.catLabel, tok)) return true;
+        if (containsLower(rec.catEnLabel, tok)) return true;
+        String resolvedCat = RecipeCategoryL10n.resolveLabel(
+            rec.cat, rec.catEnLabel != null ? rec.catEnLabel : rec.catLabel, assets);
+        if (containsLower(resolvedCat, tok)) return true;
         return containsLower(rec.id, tok);
     }
 
-    private static boolean stacksMatchToken(List<RecipeStackRef> stacks, String tok) {
+    private static boolean stacksMatchToken(List<RecipeStackRef> stacks, String tok, AssetRegistry assets) {
         if (stacks == null) return false;
         for (int i = 0; i < stacks.size(); i++) {
             RecipeStackRef s = stacks.get(i);
             if (s == null) continue;
-            if (containsLower(s.name, tok) || containsLower(s.regName, tok) || containsLower(s.key, tok)) {
+            if (containsLower(s.name, tok)
+                || containsLower(s.enName, tok)
+                || containsLower(s.regName, tok)
+                || containsLower(s.key, tok)
+                || containsLower(s.unlocName, tok)) {
                 return true;
+            }
+            if (assets != null) {
+                String iconKey = (s.iconKey != null && !s.iconKey.isEmpty()) ? s.iconKey : s.key;
+                String dynamicZh = RecipeCategoryL10n.resolveStackName(iconKey, effectiveUnlocName(s), null, assets);
+                if (containsLower(dynamicZh, tok)) {
+                    return true;
+                }
             }
         }
         return false;
@@ -862,10 +1254,12 @@ public final class RecipeIndexService {
     private static String normalizeSearchMode(String mode) {
         if (mode == null) return "all";
         String lower = mode.trim().toLowerCase(Locale.ROOT);
-        if ("output".equals(lower) || "outputs".equals(lower) || "produces".equals(lower)) {
+        if ("output".equals(lower) || "outputs".equals(lower) || "produces".equals(lower)
+            || "r".equals(lower) || "recipe".equals(lower) || "recipes".equals(lower)) {
             return "output";
         }
-        if ("input".equals(lower) || "inputs".equals(lower) || "uses".equals(lower)) {
+        if ("input".equals(lower) || "inputs".equals(lower) || "uses".equals(lower)
+            || "u".equals(lower) || "usage".equals(lower) || "usages".equals(lower)) {
             return "input";
         }
         return "all";

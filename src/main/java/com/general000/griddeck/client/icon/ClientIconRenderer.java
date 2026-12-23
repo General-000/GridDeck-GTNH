@@ -51,7 +51,7 @@ import cpw.mods.fml.relauncher.SideOnly;
 public final class ClientIconRenderer {
 
     private static final int ICON_SIZE = 32;
-    private static final int MAX_PER_FRAME = 2;
+    private static final int MAX_PER_FRAME = 6;
     private static final Pattern MC_COLOR = Pattern.compile("\u00A7[0-9A-FK-ORa-fk-or]");
 
     public static final ClientIconRenderer INSTANCE = new ClientIconRenderer();
@@ -77,7 +77,7 @@ public final class ClientIconRenderer {
         }
         Map<String, String> resolved = new LinkedHashMap<String, String>();
         int count = 0;
-        while (count < 64) {
+        while (count < 128) {
             AssetCacheService.IconDescriptor desc = NAME_QUEUE.poll();
             if (desc == null) break;
             count++;
@@ -112,8 +112,16 @@ public final class ClientIconRenderer {
     private Framebuffer blockFaceFbo;
     private ByteBuffer blockFaceBuf;
     private RenderItem renderItem;
+    private Object lastWorldRef;
 
     private ClientIconRenderer() {}
+
+    public static void clearSessionState() {
+        SEEN.clear();
+        QUEUE.clear();
+        NAME_QUEUE.clear();
+        ClientLangSyncer.INSTANCE.resetOnDisconnect();
+    }
 
     public static void enqueue(List<AssetCacheService.IconDescriptor> items) {
         if (items == null) {
@@ -124,6 +132,26 @@ public final class ClientIconRenderer {
                 QUEUE.add(d);
             }
         }
+    }
+
+    @SubscribeEvent
+    public void onClientTick(TickEvent.ClientTickEvent event) {
+        if (event.phase != TickEvent.Phase.END) {
+            return;
+        }
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc == null || mc.theWorld == null) {
+            if (lastWorldRef != null) {
+                lastWorldRef = null;
+                clearSessionState();
+            }
+            return;
+        }
+        if (lastWorldRef != mc.theWorld) {
+            lastWorldRef = mc.theWorld;
+            SEEN.clear();
+        }
+        ClientLangSyncer.INSTANCE.drainOutgoingChunks();
     }
 
     @SubscribeEvent
@@ -152,8 +180,11 @@ public final class ClientIconRenderer {
                     : renderIconPng(mc, desc);
                 if (png != null && png.length > 0 && png.length <= 16384) {
                     IconSyncNetwork.CHANNEL.sendToServer(new IconSyncNetwork.PacketUploadIcon(desc.key, png));
+                } else {
+                    SEEN.remove(desc.key);
                 }
             } catch (Throwable t) {
+                SEEN.remove(desc.key);
                 GridDeckMod.LOG.debug("Skipping icon render for " + desc.key + ": " + t.getMessage());
             }
         }

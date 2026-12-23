@@ -35,6 +35,7 @@ import com.general000.griddeck.core.spi.TierRegistry;
 import com.general000.griddeck.core.spi.TopicActivityListener;
 import com.general000.griddeck.ext.recipe.bridge.FallbackRecipeBridge;
 import com.general000.griddeck.ext.recipe.bridge.RecipeCollectorBridge;
+import com.general000.griddeck.ext.recipe.model.RecipeCategoryL10n;
 import com.general000.griddeck.ext.recipe.model.RecipeIndexMeta;
 import com.general000.griddeck.ext.recipe.model.RecipeRecord;
 import com.general000.griddeck.ext.recipe.model.RecipeStackRef;
@@ -111,14 +112,22 @@ public final class RecipeServicesUnitTest {
         Assert.assertTrue(ctx.stageTimings.containsKey("snapshot:recipe.index"));
         Assert.assertEquals(Integer.valueOf(850), ctx.cacheCounts.get("recipes"));
 
-        // Verify category summaries ordering & counts
+        // Verify category summaries ordering, zh_CN labels, core flag & counts
         List<RecipeIndexMeta.CategorySummary> cats = (List<RecipeIndexMeta.CategorySummary>) meta1.get("categories");
         Assert.assertEquals(3, cats.size());
         Assert.assertEquals("minecraft.crafting", cats.get(0).id);
+        Assert.assertEquals("工作台", cats.get(0).label);
+        Assert.assertEquals("Crafting Table", cats.get(0).enLabel);
+        Assert.assertTrue(cats.get(0).core);
         Assert.assertEquals(300, cats.get(0).count);
         Assert.assertEquals("minecraft.smelting", cats.get(1).id);
+        Assert.assertEquals("熔炉", cats.get(1).label);
+        Assert.assertTrue(cats.get(1).core);
         Assert.assertEquals(100, cats.get(1).count);
         Assert.assertEquals("gt.recipe.assembler", cats.get(2).id);
+        Assert.assertEquals("组装机", cats.get(2).label);
+        Assert.assertEquals("Assembling Machine", cats.get(2).enLabel);
+        Assert.assertTrue(cats.get(2).core);
         Assert.assertEquals(450, cats.get(2).count);
 
         // Verify files physically written on disk
@@ -142,11 +151,15 @@ public final class RecipeServicesUnitTest {
         RecipeRecord firstGt = c1List.get(0);
         Assert.assertEquals("gt.recipe.assembler", firstGt.cat);
         Assert.assertEquals("gt.recipe.assembler", firstGt.category);
-        Assert.assertEquals("Assembling Machine", firstGt.categoryName);
+        Assert.assertEquals("组装机", firstGt.catLabel);
+        Assert.assertEquals("组装机", firstGt.categoryName);
+        Assert.assertEquals("Assembling Machine", firstGt.catEnLabel);
         Assert.assertEquals(120L, firstGt.eut);
+        Assert.assertEquals(1, firstGt.amps);
         Assert.assertEquals(240, firstGt.durationTicks);
         Assert.assertEquals(3, firstGt.inputs.size());
         Assert.assertEquals(0, firstGt.inputs.get(1).amount); // non-consumed circuit preserved
+        Assert.assertTrue(firstGt.inputs.get(1).catalyst);
         Assert.assertEquals("item", firstGt.inputs.get(1).stackType);
         Assert.assertTrue(firstGt.inputs.get(2).fluid);
         Assert.assertEquals("fluid", firstGt.inputs.get(2).stackType);
@@ -329,12 +342,13 @@ public final class RecipeServicesUnitTest {
         RecipeExtension ext = new RecipeExtension(bridge);
         Assert.assertEquals("recipe", ext.id());
         Assert.assertEquals("Recipe Library", ext.displayName());
-        Assert.assertEquals("2.0.0-alpha.3", ext.version());
+        Assert.assertEquals("2.1.0", ext.version());
         Assert.assertEquals(3, ext.minCoreApi());
         Assert.assertEquals(Collections.singleton("recipe.library"), ext.providedPanels());
         Set<String> caps = ext.capabilities();
         Assert.assertTrue(caps.contains("ext.recipe.read"));
         Assert.assertTrue(caps.contains("ext.recipe.search"));
+        Assert.assertTrue(caps.contains("ext.recipe.lookup"));
         Assert.assertTrue(caps.contains("ext.recipe.rebuild"));
 
         ext.onEnable(ctx);
@@ -345,6 +359,7 @@ public final class RecipeServicesUnitTest {
         Assert.assertTrue(ctx.handlers.containsKey("clear"));
         Assert.assertTrue(ctx.handlers.containsKey("chunk"));
         Assert.assertTrue(ctx.handlers.containsKey("search"));
+        Assert.assertTrue(ctx.handlers.containsKey("lookup"));
         Assert.assertTrue(ctx.contracts.containsKey("recipe.ops.refresh.v1"));
         Assert.assertTrue(ctx.contracts.containsKey("recipe.search.v1"));
 
@@ -369,6 +384,20 @@ public final class RecipeServicesUnitTest {
         Assert.assertTrue(searchCr.isOk());
         Map<String, Object> searchData = (Map<String, Object>) searchCr.getData();
         Assert.assertEquals(Integer.valueOf(1), searchData.get("count"));
+
+        // NEI R lookup via handler ext.recipe.lookup
+        JsonObject lookupReq = new JsonObject();
+        lookupReq.addProperty("itemKey", "item:gregtech:gt.metaitem.01@23032");
+        lookupReq.addProperty("mode", "output");
+        Map<String, Object> lookupRes = (Map<String, Object>) ctx.handlers.get("lookup")
+            .handle("s1", "Steve", false, lookupReq);
+        Assert.assertEquals(Boolean.TRUE, lookupRes.get("ok"));
+        Assert.assertEquals(Integer.valueOf(1), lookupRes.get("count"));
+        List<RecipeIndexMeta.CategorySummary> lookupCats =
+            (List<RecipeIndexMeta.CategorySummary>) lookupRes.get("categoryCounts");
+        Assert.assertEquals(1, lookupCats.size());
+        Assert.assertEquals("gt.recipe.lathe", lookupCats.get(0).id);
+        Assert.assertEquals("车床", lookupCats.get(0).label);
 
         // Refresh via contract recipe.ops.refresh.v1 -> increments revision to 2
         ContractResult refreshCr = ctx.contracts.get("recipe.ops.refresh.v1")
@@ -404,6 +433,307 @@ public final class RecipeServicesUnitTest {
         Assert.assertNotNull(res);
         Assert.assertTrue(res.recipes.isEmpty());
         Assert.assertFalse(res.truncated);
+    }
+
+    @Test
+    public void testCategoryL10nChineseResolutionAndPriority() {
+        // Built-in Chinese GTNH 2.9.0 dictionary resolution (case-insensitive)
+        Assert.assertEquals("工业高炉", RecipeCategoryL10n.resolveLabel("gt.recipe.blastfurnace", "Electric Blast Furnace", null));
+        Assert.assertEquals("工作台", RecipeCategoryL10n.resolveLabel("minecraft.crafting", "Crafting Table", null));
+        Assert.assertEquals("熔炉", RecipeCategoryL10n.resolveLabel("minecraft.smelting", "Furnace", null));
+        Assert.assertEquals("装配线", RecipeCategoryL10n.resolveLabel("gt.recipe.fakeAssemblylineProcess", "Assembly Line", null));
+        Assert.assertEquals("合金炉", RecipeCategoryL10n.resolveLabel("gt.recipe.alloysmelter", "Alloy Smelter", null));
+        Assert.assertEquals("大型化学反应釜", RecipeCategoryL10n.resolveLabel("gt.recipe.multiblockchemicalreactor", "LCR", null));
+        Assert.assertEquals("电路板工厂", RecipeCategoryL10n.resolveLabel("gt.recipe.pcb_factory", "PCB Factory", null));
+
+        // Custom AssetRegistry.translate(...) override wins over built-in dictionary
+        MockAssetRegistry assets = new MockAssetRegistry();
+        assets.translations.put("gt.recipe.blastfurnace", "电力高炉");
+        assets.translations.put("custom.mod.press", "自定义压机");
+        Assert.assertEquals("电力高炉", RecipeCategoryL10n.resolveLabel("gt.recipe.blastfurnace", "Electric Blast Furnace", assets));
+        Assert.assertEquals("自定义压机", RecipeCategoryL10n.resolveLabel("custom.mod.press", "Custom Press", assets));
+
+        // Unknown category falls back to fallbackEn or catId
+        Assert.assertEquals("Unknown Machine", RecipeCategoryL10n.resolveLabel("mod.unknown.map", "Unknown Machine", assets));
+        Assert.assertEquals("mod.unknown.map", RecipeCategoryL10n.resolveLabel("mod.unknown.map", null, assets));
+
+        // Core classification & NEI priority ordering
+        Assert.assertTrue(RecipeCategoryL10n.isCoreCategory("minecraft.crafting"));
+        Assert.assertTrue(RecipeCategoryL10n.isCoreCategory("minecraft.smelting"));
+        Assert.assertTrue(RecipeCategoryL10n.isCoreCategory("gt.recipe.blastfurnace"));
+        Assert.assertTrue(RecipeCategoryL10n.isCoreCategory("gt.recipe.assembler"));
+        Assert.assertFalse(RecipeCategoryL10n.isCoreCategory("mod.unknown.map"));
+
+        Assert.assertEquals(0, RecipeCategoryL10n.priorityRank("minecraft.crafting"));
+        Assert.assertEquals(1, RecipeCategoryL10n.priorityRank("minecraft.smelting"));
+        Assert.assertTrue(RecipeCategoryL10n.priorityRank("gt.recipe.blastfurnace")
+            < RecipeCategoryL10n.priorityRank("mod.unknown.map"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testDynamicZhCnOverlayWithoutRebuildAndBilingualSearch() throws Exception {
+        File dir = tmp.newFolder("recipe-dynamic-l10n");
+        MockAssetRegistry assets = new MockAssetRegistry();
+        MockContext ctx = new MockContext(dir, assets);
+        MockRecipeBridge bridge = new MockRecipeBridge();
+
+        // Build index BEFORE any zh_CN translations arrive from client
+        RecipeRecord ebf = makeItemRecipe("gt.recipe.blastfurnace:0", "gt.recipe.blastfurnace", "Electric Blast Furnace",
+            480L, 900, 1700, "gregtech:gt.metaitem.01", 2028, "Titanium Dust", 1,
+            "gregtech:gt.metaitem.01", 11305, "Steel Ingot", 1);
+        ebf.inputs.get(0).unlocName = "gt.metaitem.01.2028";
+        ebf.outputs.get(0).unlocName = "gt.metaitem.01.11305";
+        bridge.recipes.add(ebf);
+
+        RecipeRecord chem = makeItemRecipe("gt.recipe.chemicalreactor:0", "gt.recipe.chemicalreactor", "Chemical Reactor",
+            30L, 120, 0, "gregtech:gt.metaitem.01", 2517, "Phosphorus Dust", 1,
+            "gregtech:gt.metaitem.01", 2001, "Ash Dust", 1);
+        RecipeStackRef acidOut = new RecipeStackRef("fluid:phosphoricacid", "fluid:phosphoricacid",
+            "Phosphoric Acid", "phosphoricacid", 0, 1000, true);
+        acidOut.enName = "Phosphoric Acid";
+        acidOut.unlocName = "fluid.phosphoricacid";
+        chem.outputs.add(acidOut);
+        bridge.recipes.add(chem);
+
+        RecipeIndexService svc = new RecipeIndexService(ctx, bridge);
+        svc.rebuildIndex();
+
+        // Pre-sync: built-in dictionary already gives Chinese category labels
+        List<RecipeIndexMeta.CategorySummary> preCats =
+            (List<RecipeIndexMeta.CategorySummary>) svc.getMeta().get("categories");
+        Assert.assertEquals("工业高炉", preCats.get(0).label);
+        Assert.assertEquals("化学反应釜", preCats.get(1).label);
+
+        // Warm LRU cache by reading chunk 0 before zh_CN arrives
+        List<RecipeRecord> preChunk = (List<RecipeRecord>) svc.getChunk(0).get("recipes");
+        Assert.assertEquals("Steel Ingot", preChunk.get(0).outputs.get(0).name);
+        Assert.assertEquals("Phosphoric Acid", preChunk.get(1).outputs.get(1).name);
+
+        // Now simulate zh_CN sync arriving in Core AssetRegistry (ZERO rebuild!)
+        assets.translations.put("gt.recipe.blastfurnace", "电力高炉");
+        assets.translations.put("gt.metaitem.01.11305.name", "钢锭");
+        assets.translations.put("fluid.phosphoricacid", "磷酸");
+        assets.localizedNames.put("item:gregtech:gt.metaitem.01@2028", "钛粉");
+
+        // 1. getMeta() dynamically overlays without rebuild
+        List<RecipeIndexMeta.CategorySummary> postCats =
+            (List<RecipeIndexMeta.CategorySummary>) svc.getMeta().get("categories");
+        Assert.assertEquals("电力高炉", postCats.get(0).label);
+        Assert.assertEquals("Electric Blast Furnace", postCats.get(0).enLabel);
+        Assert.assertTrue(postCats.get(0).core);
+
+        // 2. getChunk(0) dynamically overlays without rebuild (even with warm LRU!)
+        List<RecipeRecord> postChunk = (List<RecipeRecord>) svc.getChunk(0).get("recipes");
+        RecipeRecord ebfPost = postChunk.get(0);
+        Assert.assertEquals("电力高炉", ebfPost.catLabel);
+        Assert.assertEquals("电力高炉", ebfPost.categoryName);
+        Assert.assertEquals("Electric Blast Furnace", ebfPost.catEnLabel);
+        Assert.assertEquals("钛粉", ebfPost.inputs.get(0).name);
+        Assert.assertEquals("Titanium Dust", ebfPost.inputs.get(0).enName);
+        Assert.assertEquals("钢锭", ebfPost.outputs.get(0).name);
+        Assert.assertEquals("Steel Ingot", ebfPost.outputs.get(0).enName);
+        Assert.assertEquals("磷酸", postChunk.get(1).outputs.get(1).name);
+
+        // 3. Search matches dynamically overlaid Chinese names AND English names (bilingual)
+        Map<String, Object> zhAcid = svc.searchServerFallback("磷酸", null, 20);
+        Assert.assertEquals(Integer.valueOf(1), zhAcid.get("count"));
+        Assert.assertEquals("gt.recipe.chemicalreactor:0", ((List<RecipeRecord>) zhAcid.get("recipes")).get(0).id);
+
+        Map<String, Object> zhSteel = svc.searchServerFallback("钢锭", null, 20, "output");
+        Assert.assertEquals(Integer.valueOf(1), zhSteel.get("count"));
+        Assert.assertEquals("gt.recipe.blastfurnace:0", ((List<RecipeRecord>) zhSteel.get("recipes")).get(0).id);
+
+        Map<String, Object> enSteel = svc.searchServerFallback("Steel Ingot", null, 20, "output");
+        Assert.assertEquals(Integer.valueOf(1), enSteel.get("count"));
+
+        Map<String, Object> zhCat = svc.searchServerFallback("电力高炉", null, 20);
+        Assert.assertEquals(Integer.valueOf(1), zhCat.get("count"));
+
+        // 4. Verify searchServerFallback registered icon descriptors and requested missing client names
+        Assert.assertTrue(assets.registeredIcons.contains("item:gregtech:gt.metaitem.01@11305"));
+        Assert.assertTrue(assets.requestedNames.contains("item:gregtech:gt.metaitem.01@11305"));
+        // Already-cached localizedName must NOT be re-requested
+        Assert.assertFalse(assets.requestedNames.contains("item:gregtech:gt.metaitem.01@2028"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testNeiLookupRecipesAndUsagesWithCategoryCounts() throws Exception {
+        File dir = tmp.newFolder("recipe-nei-lookup");
+        MockAssetRegistry assets = new MockAssetRegistry();
+        MockContext ctx = new MockContext(dir, assets);
+        MockRecipeBridge bridge = new MockRecipeBridge();
+
+        String steelReg = "gregtech:gt.metaitem.01";
+        int steelMeta = 11305;
+        String steelKey = "item:" + steelReg + "@" + steelMeta;
+
+        // 4 recipes PRODUCING Steel Ingot across 3 categories (smelting x1, blastfurnace x2, alloysmelter x1)
+        bridge.recipes.add(makeItemRecipe("gt.recipe.alloysmelter:0", "gt.recipe.alloysmelter", "Alloy Smelter",
+            16L, 200, 0, "minecraft:iron_ingot", 0, "Iron Ingot", 1, steelReg, steelMeta, "Steel Ingot", 1));
+        bridge.recipes.add(makeItemRecipe("gt.recipe.blastfurnace:0", "gt.recipe.blastfurnace", "Electric Blast Furnace",
+            120L, 500, 1000, "minecraft:iron_ingot", 0, "Iron Ingot", 1, steelReg, steelMeta, "Steel Ingot", 1));
+        bridge.recipes.add(makeItemRecipe("gt.recipe.blastfurnace:1", "gt.recipe.blastfurnace", "Electric Blast Furnace",
+            120L, 400, 1000, "gregtech:gt.metaitem.01", 2032, "Wrought Iron", 1, steelReg, steelMeta, "Steel Ingot", 1));
+        bridge.recipes.add(makeItemRecipe("minecraft.smelting:0", "minecraft.smelting", "Furnace",
+            0L, 200, 0, "gregtech:gt.metaitem.01", 2305, "Steel Dust", 1, steelReg, steelMeta, "Steel Ingot", 1));
+
+        // 3 recipes CONSUMING Steel Ingot across 2 categories (crafting x1, metalbender x2)
+        bridge.recipes.add(makeItemRecipe("gt.recipe.metalbender:0", "gt.recipe.metalbender", "Plate Bending Machine",
+            24L, 56, 0, steelReg, steelMeta, "Steel Ingot", 1, steelReg, 17305, "Steel Plate", 1));
+        bridge.recipes.add(makeItemRecipe("gt.recipe.metalbender:1", "gt.recipe.metalbender", "Plate Bending Machine",
+            24L, 112, 0, steelReg, steelMeta, "Steel Ingot", 2, steelReg, 18305, "Double Steel Plate", 1));
+        bridge.recipes.add(makeItemRecipe("minecraft.crafting:0", "minecraft.crafting", "Crafting Table",
+            0L, 0, 0, steelReg, steelMeta, "Steel Ingot", 9, "gregtech:gt.blockmetal6", 5, "Steel Block", 1));
+
+        // Unrelated Birch Planks recipe for wildcard meta testing (@32767 and @-1)
+        bridge.recipes.add(makeItemRecipe("minecraft.crafting:1", "minecraft.crafting", "Crafting Table",
+            0L, 0, 0, "minecraft:planks", 2, "Birch Wood Planks", 4, "minecraft:crafting_table", 0, "Crafting Table", 1));
+
+        RecipeIndexService svc = new RecipeIndexService(ctx, bridge, 3, 1000);
+        svc.rebuildIndex();
+
+        // 1. NEI R (mode="output") without category filter
+        Map<String, Object> rAll = svc.lookupByItem(steelKey, null, "output", null, 60, 0);
+        Assert.assertEquals(Boolean.TRUE, rAll.get("ok"));
+        Assert.assertEquals("output", rAll.get("mode"));
+        Assert.assertEquals(Integer.valueOf(4), rAll.get("totalMatched"));
+        Assert.assertEquals(Integer.valueOf(4), rAll.get("count"));
+        List<RecipeIndexMeta.CategorySummary> rCats = (List<RecipeIndexMeta.CategorySummary>) rAll.get("categoryCounts");
+        Assert.assertEquals(3, rCats.size());
+        // Sorted by RecipeCategoryL10n.priorityRank: smelting (1) < blastfurnace (2) < alloysmelter (8)
+        Assert.assertEquals("minecraft.smelting", rCats.get(0).id);
+        Assert.assertEquals("熔炉", rCats.get(0).label);
+        Assert.assertEquals(1, rCats.get(0).count);
+        Assert.assertEquals("gt.recipe.blastfurnace", rCats.get(1).id);
+        Assert.assertEquals("工业高炉", rCats.get(1).label);
+        Assert.assertEquals(2, rCats.get(1).count);
+        Assert.assertEquals("gt.recipe.alloysmelter", rCats.get(2).id);
+        Assert.assertEquals("合金炉", rCats.get(2).label);
+        Assert.assertEquals(1, rCats.get(2).count);
+
+        // 2. NEI R filtered to single machine tab: recipes filtered, categoryCounts keeps all 3 tabs!
+        Map<String, Object> rEbf = svc.lookupByItem(steelKey, null, "output", "gt.recipe.blastfurnace", 60, 0);
+        Assert.assertEquals(Integer.valueOf(2), rEbf.get("count"));
+        Assert.assertEquals(Integer.valueOf(2), rEbf.get("total"));
+        Assert.assertEquals(Integer.valueOf(4), rEbf.get("totalMatched"));
+        Assert.assertEquals(3, ((List<?>) rEbf.get("categoryCounts")).size());
+
+        // 3. NEI U (mode="input")
+        Map<String, Object> uAll = svc.lookupByItem(steelKey, null, "input", null, 60, 0);
+        Assert.assertEquals(Integer.valueOf(3), uAll.get("totalMatched"));
+        Assert.assertEquals(Integer.valueOf(3), uAll.get("count"));
+        List<RecipeIndexMeta.CategorySummary> uCats = (List<RecipeIndexMeta.CategorySummary>) uAll.get("categoryCounts");
+        Assert.assertEquals(2, uCats.size());
+        Assert.assertEquals("minecraft.crafting", uCats.get(0).id);
+        Assert.assertEquals("工作台", uCats.get(0).label);
+        Assert.assertEquals(1, uCats.get(0).count);
+        Assert.assertEquals("gt.recipe.metalbender", uCats.get(1).id);
+        Assert.assertEquals("卷板机", uCats.get(1).label);
+        Assert.assertEquals(2, uCats.get(1).count);
+
+        // 4. Wildcard meta matching (@32767 and @-1)
+        Map<String, Object> wild1 = svc.lookupByItem("item:minecraft:planks@32767", null, "input", null, 60, 0);
+        Assert.assertEquals(Integer.valueOf(1), wild1.get("count"));
+        Map<String, Object> wild2 = svc.lookupByItem("item:minecraft:planks@-1", null, "input", null, 60, 0);
+        Assert.assertEquals(Integer.valueOf(1), wild2.get("count"));
+        Map<String, Object> exactMiss = svc.lookupByItem("item:minecraft:planks@0", null, "input", null, 60, 0);
+        Assert.assertEquals(Integer.valueOf(0), exactMiss.get("count"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testCraftingGridSlotsAndGtChancesPersistAcrossDiskReload() throws Exception {
+        File dir = tmp.newFolder("recipe-grid-chances");
+        MockContext ctx = new MockContext(dir);
+        MockRecipeBridge bridge = new MockRecipeBridge();
+
+        // 3x3 Furnace crafting recipe with 8 un-merged Cobblestone slots (ring around center slot 4)
+        RecipeRecord furnace = new RecipeRecord();
+        furnace.id = "minecraft.crafting:0";
+        furnace.cat = "minecraft.crafting";
+        furnace.catEnLabel = "Crafting Table";
+        furnace.catLabel = "工作台";
+        furnace.gridWidth = 3;
+        furnace.gridHeight = 3;
+        furnace.shapeless = false;
+        int[] ringSlots = new int[] { 0, 1, 2, 3, 5, 6, 7, 8 };
+        for (int i = 0; i < ringSlots.length; i++) {
+            RecipeStackRef cobble = new RecipeStackRef("item:minecraft:cobblestone@0", "item:minecraft:cobblestone@0",
+                "Cobblestone", "minecraft:cobblestone", 0, 1, false);
+            cobble.enName = "Cobblestone";
+            cobble.unlocName = "tile.stonebrick";
+            cobble.slot = ringSlots[i];
+            furnace.inputs.add(cobble);
+        }
+        RecipeStackRef furnaceOut = new RecipeStackRef("item:minecraft:furnace@0", "item:minecraft:furnace@0",
+            "Furnace", "minecraft:furnace", 0, 1, false);
+        furnaceOut.enName = "Furnace";
+        furnaceOut.unlocName = "tile.furnace";
+        furnace.outputs.add(furnaceOut);
+        bridge.recipes.add(furnace);
+
+        // GT5U Sifter recipe with 3 probabilistic outputs (100%, 50%, 2.5%), catalyst circuit, and amps = 2
+        RecipeRecord sifter = new RecipeRecord();
+        sifter.id = "gt.recipe.sifter:0";
+        sifter.cat = "gt.recipe.sifter";
+        sifter.catEnLabel = "Sifting Machine";
+        sifter.catLabel = "筛选机";
+        sifter.eut = 16L;
+        sifter.amps = 2;
+        sifter.durationTicks = 600;
+        RecipeStackRef purifiedOre = new RecipeStackRef("item:gregtech:gt.metaitem.01@5500", "item:gregtech:gt.metaitem.01@5500",
+            "Purified Diamond Ore", "gregtech:gt.metaitem.01", 5500, 1, false);
+        RecipeStackRef circuit = new RecipeStackRef("item:gregtech:gt.integrated_circuit@1", "item:gregtech:gt.integrated_circuit@1",
+            "Programmed Circuit", "gregtech:gt.integrated_circuit", 1, 0, false);
+        circuit.catalyst = true;
+        sifter.inputs.add(purifiedOre);
+        sifter.inputs.add(circuit);
+
+        RecipeStackRef out1 = new RecipeStackRef("item:minecraft:diamond@0", "item:minecraft:diamond@0",
+            "Diamond", "minecraft:diamond", 0, 1, false);
+        out1.chance = 10000;
+        RecipeStackRef out2 = new RecipeStackRef("item:gregtech:gt.metaitem.01@8500", "item:gregtech:gt.metaitem.01@8500",
+            "Flawed Diamond", "gregtech:gt.metaitem.01", 8500, 1, false);
+        out2.chance = 5000;
+        RecipeStackRef out3 = new RecipeStackRef("item:gregtech:gt.metaitem.01@2500", "item:gregtech:gt.metaitem.01@2500",
+            "Exquisite Diamond", "gregtech:gt.metaitem.01", 2500, 1, false);
+        out3.chance = 250;
+        sifter.outputs.add(out1);
+        sifter.outputs.add(out2);
+        sifter.outputs.add(out3);
+        bridge.recipes.add(sifter);
+
+        RecipeIndexService svc1 = new RecipeIndexService(ctx, bridge);
+        svc1.rebuildIndex();
+        svc1.shutdown();
+
+        // Cold restart from persisted chunk_0.json
+        RecipeIndexService svc2 = new RecipeIndexService(new MockContext(dir), bridge);
+        List<RecipeRecord> loaded = (List<RecipeRecord>) svc2.getChunk(0).get("recipes");
+        Assert.assertEquals(2, loaded.size());
+
+        RecipeRecord loadedFurnace = loaded.get(0);
+        Assert.assertEquals(3, loadedFurnace.gridWidth);
+        Assert.assertEquals(3, loadedFurnace.gridHeight);
+        Assert.assertFalse(loadedFurnace.shapeless);
+        Assert.assertEquals(8, loadedFurnace.inputs.size());
+        for (int i = 0; i < ringSlots.length; i++) {
+            Assert.assertEquals(ringSlots[i], loadedFurnace.inputs.get(i).slot);
+            Assert.assertEquals("tile.stonebrick", loadedFurnace.inputs.get(i).unlocName);
+            Assert.assertEquals("Cobblestone", loadedFurnace.inputs.get(i).enName);
+        }
+
+        RecipeRecord loadedSifter = loaded.get(1);
+        Assert.assertEquals("筛选机", loadedSifter.catLabel);
+        Assert.assertEquals(2, loadedSifter.amps);
+        Assert.assertEquals(-1, loadedSifter.inputs.get(0).slot);
+        Assert.assertTrue(loadedSifter.inputs.get(1).catalyst);
+        Assert.assertEquals(3, loadedSifter.outputs.size());
+        Assert.assertEquals(10000, loadedSifter.outputs.get(0).chance);
+        Assert.assertEquals(5000, loadedSifter.outputs.get(1).chance);
+        Assert.assertEquals(250, loadedSifter.outputs.get(2).chance);
     }
 
     private static RecipeRecord makeItemRecipe(String id, String cat, String catLabel,
@@ -451,8 +781,50 @@ public final class RecipeServicesUnitTest {
         }
     }
 
+    private static final class MockAssetRegistry implements AssetRegistry {
+        final Map<String, String> localizedNames = new LinkedHashMap<String, String>();
+        final Map<String, String> translations = new LinkedHashMap<String, String>();
+        final List<String> registeredIcons = new ArrayList<String>();
+        final List<String> requestedNames = new ArrayList<String>();
+
+        @Override
+        public void registerIconDescriptor(String key, String kind, String regName, int meta) {
+            if (!registeredIcons.contains(key)) {
+                registeredIcons.add(key);
+            }
+        }
+
+        @Override
+        public boolean hasCachedIcon(String key) {
+            return false;
+        }
+
+        @Override
+        public String getLocalizedName(String key) {
+            return localizedNames.get(key);
+        }
+
+        @Override
+        public void requestLocalizedName(String key, String kind, String regName, int meta) {
+            if (!requestedNames.contains(key)) {
+                requestedNames.add(key);
+            }
+        }
+
+        @Override
+        public String translate(String langKey) {
+            return translations.get(langKey);
+        }
+
+        @Override
+        public int translationCount() {
+            return translations.size();
+        }
+    }
+
     private static final class MockContext implements GridDeckContext {
         final File dir;
+        final AssetRegistry assets;
         final Logger log = LogManager.getLogger("RecipeTest");
         final Map<String, ExtensionMessageHandler> handlers = new LinkedHashMap<String, ExtensionMessageHandler>();
         final Map<String, ContractHandler> contracts = new LinkedHashMap<String, ContractHandler>();
@@ -460,7 +832,12 @@ public final class RecipeServicesUnitTest {
         final Map<String, Integer> cacheCounts = new LinkedHashMap<String, Integer>();
 
         MockContext(File dir) {
+            this(dir, null);
+        }
+
+        MockContext(File dir, AssetRegistry assets) {
             this.dir = dir;
+            this.assets = assets;
         }
 
         @Override public int coreApiVersion() { return 3; }
@@ -538,7 +915,7 @@ public final class RecipeServicesUnitTest {
         @Override public void scheduleAsync(String taskId, Runnable task, long periodMs) {}
         @Override public void cancelTask(String taskId) {}
         @Override public SessionQuery sessions() { return null; }
-        @Override public AssetRegistry assets() { return null; }
+        @Override public AssetRegistry assets() { return assets; }
 
         @Override
         public void recordStageTiming(String category, String stage, long elapsedNs) {

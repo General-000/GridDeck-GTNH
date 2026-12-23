@@ -2,6 +2,9 @@ package com.general000.griddeck.core;
 
 import java.io.File;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.server.MinecraftServer;
@@ -33,6 +36,7 @@ import com.general000.griddeck.core.tier.TierGovernor;
 import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.event.FMLServerStartingEvent;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
+import cpw.mods.fml.common.gameevent.PlayerEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 
 /**
@@ -66,6 +70,10 @@ public final class GridDeckCore {
 
     private boolean tickRegistered = false;
     private int iconDispatchTickCounter = 0;
+    private int livePushTickCounter = 0;
+    private int playerRoundRobin = 0;
+    private final AtomicBoolean langBundleUpdatedFlag = new AtomicBoolean(false);
+    private final Map<String, Integer> pendingLangCheckTicks = new ConcurrentHashMap<String, Integer>();
 
     public GridDeckCore(Logger log, String modVersion) {
         this.log = log;
@@ -94,6 +102,7 @@ public final class GridDeckCore {
             sessionManager, extensionHost, tierGovernor, scheduler);
         this.messageRouter.attachOpsServices(
             perfProbe, networkRegistry, secretVault, jvmProfiler, consoleService, qqBotSpi, assetCache, contractBus);
+        this.messageRouter.setClientLangSyncTrigger(() -> triggerClientLangSync(true));
         this.httpHandler = new HttpStaticHandler(
             PROTOCOL_VERSION, API_VERSION, modVersion, config, authLayer,
             sessionManager, extensionHost, assetCache, scheduler);
@@ -114,6 +123,7 @@ public final class GridDeckCore {
 
         this.tierGovernor.setScaleBroadcastSink(snap -> messageRouter.broadcastScale(snap));
         this.sessionManager.setOnSessionRemovedListener(sid -> tierGovernor.removeSession(sid));
+        this.assetCache.getLangService().setOnUpdatedListener(() -> langBundleUpdatedFlag.set(true));
     }
 
     public void onPreInit(File configDir, ClassLoader classLoader) {
@@ -176,6 +186,8 @@ public final class GridDeckCore {
         scheduler.onServerTick();
         long iconStart = System.nanoTime();
         dispatchPendingIcons();
+        flushLiveAssetBroadcasts();
+        processPendingLangChecks();
         perfProbe.recordTickStage("iconDispatch", System.nanoTime() - iconStart);
 
         long metricsStart = System.nanoTime();
@@ -185,10 +197,93 @@ public final class GridDeckCore {
         perfProbe.recordTickStage("metrics", System.nanoTime() - metricsStart);
     }
 
+    @SubscribeEvent
+    public void onPlayerLoggedIn(PlayerEvent.PlayerLoggedInEvent event) {
+        if (event == null || event.player == null) {
+            return;
+        }
+        String name = event.player.getCommandSenderName();
+        if (name != null && !name.isEmpty()) {
+            assetCache.resetRequestCooldowns();
+            // Wait 40 ticks (~2s) for client world & Forge channel handshake to settle
+            pendingLangCheckTicks.put(name, Integer.valueOf(40));
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    public int triggerClientLangSync(boolean force) {
+        assetCache.resetRequestCooldowns();
+        MinecraftServer server = MinecraftServer.getServer();
+        if (server == null || server.getConfigurationManager() == null) {
+            return 0;
+        }
+        List<EntityPlayerMP> players = server.getConfigurationManager().playerEntityList;
+        if (players == null || players.isEmpty()) {
+            return 0;
+        }
+        String fp = assetCache.translationFingerprint();
+        int sent = 0;
+        for (EntityPlayerMP p : players) {
+            if (p != null) {
+                IconSyncNetwork.CHANNEL.sendTo(new IconSyncNetwork.PacketLangSyncCheck(fp, force), p);
+                sent++;
+            }
+        }
+        return sent;
+    }
+
+    @SuppressWarnings("unchecked")
+    private void processPendingLangChecks() {
+        if (pendingLangCheckTicks.isEmpty()) {
+            return;
+        }
+        MinecraftServer server = MinecraftServer.getServer();
+        if (server == null || server.getConfigurationManager() == null) {
+            pendingLangCheckTicks.clear();
+            return;
+        }
+        for (Map.Entry<String, Integer> entry : pendingLangCheckTicks.entrySet()) {
+            int rem = entry.getValue().intValue() - 1;
+            if (rem > 0) {
+                entry.setValue(Integer.valueOf(rem));
+                continue;
+            }
+            pendingLangCheckTicks.remove(entry.getKey());
+            EntityPlayerMP player = server.getConfigurationManager().func_152612_a(entry.getKey());
+            if (player != null) {
+                IconSyncNetwork.CHANNEL.sendTo(
+                    new IconSyncNetwork.PacketLangSyncCheck(assetCache.translationFingerprint(), false), player);
+            }
+        }
+    }
+
+    private void flushLiveAssetBroadcasts() {
+        livePushTickCounter++;
+        if (livePushTickCounter < 4) {
+            return;
+        }
+        livePushTickCounter = 0;
+
+        List<String> readyIcons = assetCache.drainNewlyReadyIcons(64);
+        if (!readyIcons.isEmpty()) {
+            messageRouter.broadcastIconsReady(readyIcons);
+        }
+
+        List<String> readyNames = assetCache.drainNewlyReadyNames(128);
+        boolean bundleUpdated = langBundleUpdatedFlag.getAndSet(false);
+        if (bundleUpdated || !readyNames.isEmpty()) {
+            messageRouter.broadcastLangUpdated(
+                assetCache.translationCount(),
+                ((Number) assetCache.getStats().get("localizedNames")).intValue(),
+                bundleUpdated,
+                readyNames);
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private void dispatchPendingIcons() {
         iconDispatchTickCounter++;
-        if (iconDispatchTickCounter < 10) {
+        if (iconDispatchTickCounter < 2) {
             return;
         }
         iconDispatchTickCounter = 0;
@@ -200,13 +295,14 @@ public final class GridDeckCore {
         if (players == null || players.isEmpty()) {
             return;
         }
-        List<AssetCacheService.IconDescriptor> batch = assetCache.pollPending(8);
+        EntityPlayerMP target = players.get(Math.abs(playerRoundRobin++) % players.size());
+        List<AssetCacheService.IconDescriptor> batch = assetCache.pollPending(24);
         if (!batch.isEmpty()) {
-            IconSyncNetwork.CHANNEL.sendTo(new IconSyncNetwork.PacketRequestIcons(batch), players.get(0));
+            IconSyncNetwork.CHANNEL.sendTo(new IconSyncNetwork.PacketRequestIcons(batch), target);
         }
-        List<AssetCacheService.IconDescriptor> nameBatch = assetCache.pollPendingNames(64);
+        List<AssetCacheService.IconDescriptor> nameBatch = assetCache.pollPendingNames(128);
         if (!nameBatch.isEmpty()) {
-            IconSyncNetwork.CHANNEL.sendTo(new IconSyncNetwork.PacketRequestNames(nameBatch), players.get(0));
+            IconSyncNetwork.CHANNEL.sendTo(new IconSyncNetwork.PacketRequestNames(nameBatch), target);
         }
     }
 

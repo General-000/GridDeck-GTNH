@@ -2,6 +2,23 @@
 
 All notable changes to **GridDeck（网格中枢）** are documented in this file.
 
+## [2.1.0] - 2026-12-23 (全量中文汉化同步 · 实时像素物品图标 · 游戏内级 BetterQuesting 任务书与 NEI 配方体验)
+
+### Added & Changed
+- **独立服 `zh_CN` 全量中文汉化引擎 (`LangTranslationService` + `ClientLangSyncer` + `/gd sync`)**：
+  - 服务端启动自动分层加载：① `mods/*.jar` 内嵌 `assets/*/lang/zh_CN.lang` 基线、② `config/txloader/**/zh_CN.lang`、③ `config/griddeck/lang/*.lang` 管理员汉化目录、④ 客户端自动同步落盘的 `config/griddeck-lang-zh_cn.gz`；实机 174ms 加载 104,844 条 GTNH 2.9.0 中文词条。
+  - 新增 Forge 通道数据包 `PacketLangSyncCheck`（ID 4）与 `PacketUploadLangChunk`（ID 5，22 KiB GZIP 分块 + SHA-256 指纹去重）：中文客户端进服后后台线程自动打包 `Locale` + `GregTech.lang` + `txloader` 汉化表上传服务端并持久化，新增 `/gd sync` 与运维接口 `platform.resources.sync`。
+- **实时 32×32 像素物品/流体图标管道 (`<GameIcon>` / `<SvgGameIcon>` + `icons.ready` 推送)**：
+  - 服务端图标下发提速至每 2 tick 24 图标 + 128 物品名（多玩家轮询），客户端提速至每帧 6 图标 + 128 物品名并修复断线重连 `SEEN` 未清理问题，`/api/assets/icons` 204 响应补充 `Cache-Control: no-store`。
+  - 服务端实时经 WebSocket 广播 `icons.ready` 与 `lang.updated` 事件；前端统一 `<GameIcon>` / `<SvgGameIcon>` 自动监听并热刷新，彻底解决 204 占位后图标不再刷出的问题（覆盖配方库、任务书、AE 存储/流体/下单/样板工作台与计划器）。
+- **游戏内级 BetterQuesting 任务书升级 (`ext.quest` v2.1.0 + `QuestbookPanel`)**：
+  - 完整实现 GTNH 2.9.0 BetterQuesting UUID Base64-URL-No-Pad 官方汉化键映射（`betterquesting.questline.<b64>.name/.desc` 与 `betterquesting.quest.<b64>.name/.desc`），全 49 章 4,085 项任务原汁原味中文展示，同时保留英文原名对照与双语检索。
+  - 新增全 49 章跨章全局搜索 (`ext.quest.search`)、**一键领取全部奖励** (`ext.quest.claim.all`，自动跳过多选一并沿用 AE `simulate_inject` + 原子回滚保护)、复选框任务一键勾选（无需 AE 网络）、双向可点击 **前置任务 / 后续解锁** 跨章跳转、队伍信息、本地任务追踪书签 (`★`) 与状态筛选。
+  - 全新无 `dangerouslySetInnerHTML` 富文本渲染器支持 `[note]`、`[warn]`、`[url]`、`%n` 换行与 `§` 颜色格式；智能缩放标签策略彻底消除 SVG 任务节点文字重叠；每个任务材料行内置 **`R 查配方`** 与 **`AE 下单`** 直达按钮。
+- **游戏内级 NEI 配方与用途查询 (`ext.recipe` v2.1.0 + `RecipesPanel` + IndexedDB v2)**：
+  - 配方采集上限提升至 **120,000** 条（300 分块）并引入核心 GT5U 机器优先配额，内置 110+ 原版与 GT5U 机器中文映射表与无重建动态汉化叠加。
+  - 新增精确 NEI 检索接口 `ext.recipe.lookup`（支持精确 `itemKey`、通配 meta、机器分类计数 `categoryCounts` 与实时中文/图标排队）；前端全面修复右侧窄屏溢出，实现左键 **`R` 查合成** / 右键 **`U` 查用途** / `Backspace` 历史面包屑栈、**真 3×3 工作台合成格**、熔炉卡片、GT5U 电压等级/耗时/总 EU/高炉炉温 `K`/催化剂 `C#N`/概率 `%` 徽章，以及任务书/AE/计划器一键双向跳转。
+
 ## [2.0.0] - 2026-12-22 (Wave 5 · GridDeck 2.0 正式稳定版：纯 GTNH 2.9.0 原版全栈完工 · `ext.ai` 多模型 AI 工业指挥官 + 确认制全栈工具流 + 离线 PWA)
 
 ### Added & Changed

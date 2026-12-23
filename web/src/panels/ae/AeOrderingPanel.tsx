@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
+import { GameIcon } from '../../components/GameIcon';
 import { socket } from '../../core/GridDeckSocket';
 import { PanelProps } from '../../core/panelRegistry';
 import { Icon } from '../../shell/icons';
@@ -79,27 +80,8 @@ function formatTime(ts: number): string {
   }
 }
 
-function ItemIcon({ iconKey, name, size = 24 }: { iconKey: string; name: string; size?: number }) {
-  const [failed, setFailed] = useState(false);
-  if (!iconKey || failed) {
-    return (
-      <div
-        class="ae-icon-fallback"
-        style={`width:${size}px;height:${size}px;font-size:${Math.max(10, Math.round(size * 0.42))}px;background:#1e293b;flex-shrink:0`}
-      >
-        {(name || '?').slice(0, 2)}
-      </div>
-    );
-  }
-  return (
-    <img
-      style={`width:${size}px;height:${size}px;image-rendering:pixelated;flex-shrink:0`}
-      src={`/api/assets/icons?key=${encodeURIComponent(iconKey)}`}
-      alt=""
-      loading="lazy"
-      onError={() => setFailed(true)}
-    />
-  );
+function ItemIcon({ iconKey, name, size = 24, isFluid = false }: { iconKey: string; name: string; size?: number; isFluid?: boolean }) {
+  return <GameIcon iconKey={iconKey} label={name} size={size} isFluid={isFluid} />;
 }
 
 function RecursiveTreeNode({
@@ -251,6 +233,25 @@ export default function AeOrderingPanel({
 
   useEffect(() => {
     loadNetworks();
+    try {
+      const searchPrefill = sessionStorage.getItem('griddeck_ae_order_search');
+      if (searchPrefill) {
+        sessionStorage.removeItem('griddeck_ae_order_search');
+        setQuery(searchPrefill);
+        setTab('patterns');
+      } else {
+        const rawPrefill = sessionStorage.getItem('griddeck_order_prefill');
+        if (rawPrefill) {
+          sessionStorage.removeItem('griddeck_order_prefill');
+          const pf = asRec(JSON.parse(rawPrefill));
+          const q = asStr(pf.displayName ?? pf.key);
+          if (q) setQuery(q);
+          if (asStr(pf.stackType) === 'fluid') setStackFilter('fluid');
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
   }, []);
 
   useEffect(() => {

@@ -1,10 +1,12 @@
 package com.general000.griddeck.ext.quest.bridge;
 
+import java.util.Collections;
 import java.util.List;
 
 import com.general000.griddeck.ext.quest.model.QuestDetail;
 import com.general000.griddeck.ext.quest.model.QuestGraphData;
 import com.general000.griddeck.ext.quest.model.QuestLineSummary;
+import com.general000.griddeck.ext.quest.model.QuestSearchHit;
 import com.general000.griddeck.ext.quest.model.QuestSubmitInput;
 import com.general000.griddeck.ext.quest.model.QuestTaskApplyResult;
 
@@ -39,4 +41,13 @@ public interface QuestBridge {
     boolean markQuestClaimedAndSyncPartyOnMainThread(String questId, String playerName);
 
     int getTotalQuestCountOnMainThread();
+
+    default List<QuestSearchHit> searchQuestsOnMainThread(String query, String stateFilter, boolean mainOnly,
+        int limit, String playerName) {
+        return Collections.emptyList();
+    }
+
+    default List<String> listUnclaimedQuestIdsOnMainThread(String lineIdFilter, String playerName) {
+        return Collections.emptyList();
+    }
 }

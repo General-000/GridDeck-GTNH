@@ -41,7 +41,7 @@ public final class CommandGridDeck extends CommandBase {
 
     @Override
     public String getCommandUsage(ICommandSender sender) {
-        return "/gd <code | passwd <密码> | token [guest <访客名>] [小时] | token list | token revoke <id> | ext <list|enable|disable|reset|reload>>";
+        return "/gd <code | passwd <密码> | sync | token [guest <访客名>] [小时] | token list | token revoke <id> | ext <list|enable|disable|reset|reload>>";
     }
 
     @Override
@@ -96,6 +96,15 @@ public final class CommandGridDeck extends CommandBase {
 
         if ("token".equals(sub)) {
             handleTokenSubcommand(sender, args);
+            return;
+        }
+
+        if ("sync".equals(sub)) {
+            int sent = core.triggerClientLangSync(true);
+            java.util.Map<String, Object> stats = core.getAssetCache().getStats();
+            reply(sender, "[GridDeck] 已向 " + sent + " 名在线客户端触发中文汉化与图标同步。当前缓存: 汉化词条="
+                + stats.get("langTranslations") + ", 物品中文名=" + stats.get("localizedNames")
+                + ", 图标=" + stats.get("diskIcons"));
             return;
         }
 
