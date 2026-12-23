@@ -80,8 +80,52 @@ function formatTime(ts: number): string {
   }
 }
 
-function ItemIcon({ iconKey, name, size = 24, isFluid = false }: { iconKey: string; name: string; size?: number; isFluid?: boolean }) {
-  return <GameIcon iconKey={iconKey} label={name} size={size} isFluid={isFluid} />;
+const RECESSED_WELL =
+  'background:var(--slot-bg);border-top:2px solid var(--slot-lo);border-left:2px solid var(--slot-lo);border-right:1px solid var(--slot-hi);border-bottom:1px solid var(--slot-hi);border-radius:3px';
+
+function ItemIcon({
+  iconKey,
+  name,
+  size = 24,
+  isFluid = false,
+  isEssentia = false
+}: {
+  iconKey: string;
+  name: string;
+  size?: number;
+  isFluid?: boolean;
+  isEssentia?: boolean;
+}) {
+  return <GameIcon iconKey={iconKey} label={name} size={size} isFluid={isFluid} isEssentia={isEssentia} />;
+}
+
+function SlotIconBox({
+  iconKey,
+  name,
+  stackType,
+  boxSize = 32,
+  iconSize = 24
+}: {
+  iconKey: string;
+  name: string;
+  stackType?: string;
+  boxSize?: number;
+  iconSize?: number;
+}) {
+  const isFluid = stackType === 'fluid';
+  const isEssentia = stackType === 'essentia';
+  const tint = isFluid
+    ? 'background:linear-gradient(180deg, rgba(56,189,248,0.14), var(--slot-bg))'
+    : isEssentia
+      ? 'background:linear-gradient(180deg, rgba(129,140,248,0.14), var(--slot-bg))'
+      : 'background:var(--slot-bg)';
+  return (
+    <div
+      style={`width:${boxSize}px;height:${boxSize}px;min-width:${boxSize}px;display:inline-flex;align-items:center;justify-content:center;${tint};border-top:2px solid var(--slot-lo);border-left:2px solid var(--slot-lo);border-right:1px solid var(--slot-hi);border-bottom:1px solid var(--slot-hi);border-radius:2px;flex-shrink:0`}
+    >
+      <ItemIcon iconKey={iconKey} name={name} size={iconSize} isFluid={isFluid} isEssentia={isEssentia} />
+    </div>
+  );
 }
 
 function RecursiveTreeNode({
@@ -102,11 +146,15 @@ function RecursiveTreeNode({
 
   return (
     <div
-      style={`margin-left:${depth === 0 ? 0 : 18}px;border-left:${depth === 0 ? 'none' : '1px solid var(--border)'};padding-left:${depth === 0 ? 0 : 10}px`}
+      style={`margin-left:${depth === 0 ? 0 : 18}px;border-left:${depth === 0 ? 'none' : '1px solid var(--border)'};padding-left:${depth === 0 ? 0 : 10}px;min-width:0`}
     >
       <div
         class="ae-tree-row"
-        style={isShort ? 'background:rgba(248,113,113,0.1);border-radius:6px;padding:4px 6px;margin:2px 0' : ''}
+        style={
+          isShort
+            ? 'background:rgba(239,100,97,0.12);border-left:2px solid var(--red);border-radius:3px;padding:4px 7px;margin:2px 0'
+            : ''
+        }
       >
         <button
           class="btn btn-xs"
@@ -116,8 +164,8 @@ function RecursiveTreeNode({
         >
           {hasChildren ? (open ? '▾' : '▸') : '·'}
         </button>
-        <ItemIcon iconKey={node.iconKey} name={node.displayName} size={20} />
-        <strong style={isShort ? 'color:#fca5a5' : ''}>{node.displayName}</strong>
+        <SlotIconBox iconKey={node.iconKey} name={node.displayName} stackType={node.stackType} boxSize={24} iconSize={18} />
+        <strong class={isShort ? 'c-err' : ''}>{node.displayName}</strong>
         <span class="badge b-info">{isEn ? 'Need' : '需'} {formatExactCount(node.required, node.unit)}</span>
         <span class="badge">{isEn ? 'Have' : '存'} {formatExactCount(node.stored, node.unit)}</span>
         {isShort && <span class="gd-pill pill-err">{isEn ? 'Missing' : '缺口'} {formatExactCount(node.missing, node.unit)}</span>}
@@ -126,7 +174,7 @@ function RecursiveTreeNode({
         {node.depthTruncated && <span class="badge b-warn">{isEn ? 'Depth Cap' : '深度截断'}</span>}
         {node.craftable && isShort && (
           <button
-            class="btn btn-xs primary"
+            class="btn btn-xs accent"
             onClick={() =>
               onOrder({
                 key: node.key,
@@ -389,22 +437,25 @@ export default function AeOrderingPanel({
   }, [allItems, query]);
 
   return (
-    <div>
+    <div style="min-width:0">
       {/* Banner */}
       <div class="gd-page-banner">
-        <div>
+        <div style="min-width:0">
           <div class="gd-page-title">
             <span class="gd-live-dot" />
             <Icon name="ordering" size={18} />
             <span>{isEn ? 'AE2 Ordering & Shortage Tree Center' : 'AE2 远程下单与缺料分析中心'}</span>
+            <span class={`badge ${busyCpus.length > 0 ? 'b-warn' : 'b-ok'}`}>
+              CPU {busyCpus.length}/{cpus.length}
+            </span>
           </div>
-          <div class="muted" style="font-size:12.5px">
+          <div class="muted" style="font-size:12px">
             {isEn
               ? 'Order by pattern or storage item, inspect recursive shortage trees, monitor active CPUs, and one-click reorder from history.'
               : '集成按样板/按物品下单、递归材料缺口树展开、实时进行中 CPU 进度与历史订单一键「再次下单」。'}
           </div>
         </div>
-        <div class="row" style="gap:8px">
+        <div class="row" style="gap:6px;min-width:0">
           <select
             class="gd-net-select"
             value={bridgeId}
@@ -421,6 +472,7 @@ export default function AeOrderingPanel({
           </select>
 
           <select
+            style="max-width:240px;min-width:140px;padding:4px 8px;font-size:12px"
             value={preferredCpu}
             onChange={(e) => setPreferredCpu(Number((e.target as HTMLSelectElement).value))}
             title={isEn ? 'Preferred Target Crafting CPU' : '首选目标合成处理器'}
@@ -433,19 +485,27 @@ export default function AeOrderingPanel({
             ))}
           </select>
 
-          <button class="btn primary" onClick={() => { refreshStatusAndOrders(bridgeId); loadCatalogItems(bridgeId); }}>
-            {isEn ? 'Refresh' : '刷新'}
+          <button class="btn btn-xs primary" onClick={() => { refreshStatusAndOrders(bridgeId); loadCatalogItems(bridgeId); }}>
+            <Icon name="refresh" size={12} />
+            <span>{isEn ? 'Refresh' : '刷新'}</span>
           </button>
         </div>
       </div>
 
       {notice && (
-        <div class="card" style="border-color:var(--cyan);padding:9px 14px;display:flex;justify-content:space-between;align-items:center">
+        <div
+          class="card"
+          style="border-color:var(--accent);border-left:3px solid var(--accent);padding:9px 13px;display:flex;justify-content:space-between;align-items:center;gap:10px"
+        >
           <span>{notice}</span>
           <button class="btn btn-xs" onClick={() => setNotice('')}>✕</button>
         </div>
       )}
-      {err && <div class="card" style="border-color:var(--red);color:var(--red);padding:9px 14px">{err}</div>}
+      {err && (
+        <div class="card" style="border-color:var(--red);border-left:3px solid var(--red);color:var(--red);padding:9px 13px">
+          {err}
+        </div>
+      )}
 
       {/* 3 Main Tabs */}
       <div class="gd-tabbar">
@@ -462,22 +522,45 @@ export default function AeOrderingPanel({
 
       {/* TAB 1 & TAB 2: By Pattern / By Storage Item */}
       {(tab === 'patterns' || tab === 'items') && (
-        <div class="card">
-          <div class="row" style="justify-content:space-between;margin-bottom:10px;gap:8px">
-            <div class="row" style="gap:6px">
-              <input
-                type="text"
-                style="width:260px"
-                placeholder={tab === 'patterns' ? (isEn ? 'Search craftable patterns…' : '搜索可合成样板（支持拼音）…') : (isEn ? 'Search all ME storage items…' : '搜索全网物品/流体（中键可直接下单）…')}
-                value={query}
-                onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
-                onCompositionEnd={(e) => setQuery((e.target as HTMLInputElement).value)}
-              />
-              <button class={`btn btn-xs ${stackFilter === 'all' ? 'active' : ''}`} onClick={() => setStackFilter('all')}>{isEn ? 'All' : '全部'}</button>
-              <button class={`btn btn-xs ${stackFilter === 'item' ? 'active' : ''}`} onClick={() => setStackFilter('item')}>{isEn ? 'Items' : '物品'}</button>
-              <button class={`btn btn-xs ${stackFilter === 'fluid' ? 'active' : ''}`} onClick={() => setStackFilter('fluid')}>{isEn ? 'Fluids' : '流体'}</button>
+        <div class="card" style="min-width:0">
+          {/* Recessed Search & Filter Toolbar */}
+          <div
+            style="background:var(--panel-alt);border:1px solid var(--border);border-radius:3px;padding:8px 10px;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;min-width:0"
+          >
+            <div class="row" style="gap:6px;flex:1 1 280px;min-width:0">
+              <div style="position:relative;flex:1 1 200px;min-width:150px;max-width:340px">
+                <input
+                  type="text"
+                  style="width:100%;padding-right:26px"
+                  placeholder={tab === 'patterns' ? (isEn ? 'Search craftable patterns…' : '搜索可合成样板（支持拼音）…') : (isEn ? 'Search all ME storage items…' : '搜索全网物品/流体（中键可直接下单）…')}
+                  value={query}
+                  onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
+                  onCompositionEnd={(e) => setQuery((e.target as HTMLInputElement).value)}
+                />
+                {query && (
+                  <button
+                    type="button"
+                    title={isEn ? 'Clear search' : '清空搜索'}
+                    onClick={() => setQuery('')}
+                    style="position:absolute;right:5px;top:50%;transform:translateY(-50%);border:none;background:transparent;color:var(--muted);cursor:pointer;font-size:12px;padding:2px 4px"
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+              <div class="gd-seg">
+                <button type="button" class={`gd-seg-btn ${stackFilter === 'all' ? 'active' : ''}`} onClick={() => setStackFilter('all')}>
+                  {isEn ? 'All' : '全部'}
+                </button>
+                <button type="button" class={`gd-seg-btn ${stackFilter === 'item' ? 'active' : ''}`} onClick={() => setStackFilter('item')}>
+                  {isEn ? 'Items' : '物品'}
+                </button>
+                <button type="button" class={`gd-seg-btn ${stackFilter === 'fluid' ? 'active' : ''}`} onClick={() => setStackFilter('fluid')}>
+                  {isEn ? 'Fluids' : '流体'}
+                </button>
+              </div>
             </div>
-            <span class="muted" style="font-size:12px">
+            <span class="muted" style="font-size:11.5px">
               {preferredCpu >= 0
                 ? `${isEn ? 'Preferred CPU:' : '偏好 CPU：'} ${cpus.find((c) => c.index === preferredCpu)?.name || `#${preferredCpu}`}`
                 : (isEn ? 'Middle-click any craftable row to order immediately' : '提示：支持单键下单或中键快速弹出合成计划')}
@@ -485,23 +568,28 @@ export default function AeOrderingPanel({
           </div>
 
           {loadingList ? (
-            <div class="muted" style="text-align:center;padding:28px">{isEn ? 'Loading AE catalog…' : '加载中…'}</div>
+            <div class="muted" style={`${RECESSED_WELL};text-align:center;padding:28px`}>
+              {isEn ? 'Loading AE catalog…' : '加载中…'}
+            </div>
           ) : (tab === 'patterns' ? displayedCraftables : displayedAllItems).length === 0 ? (
-            <div class="muted" style="text-align:center;padding:28px">{isEn ? 'No matching items found.' : '未找到匹配项'}</div>
+            <div class="muted" style={`${RECESSED_WELL};text-align:center;padding:28px`}>
+              {isEn ? 'No matching items found.' : '未找到匹配项'}
+            </div>
           ) : (
-            <div style="max-height:400px;overflow-y:auto">
+            <div style={`${RECESSED_WELL};max-height:410px;overflow:auto;min-width:0`}>
               <table>
                 <thead>
                   <tr>
                     <th>{isEn ? 'Item / Fluid' : '物品 / 流体'}</th>
                     <th style="width:130px">{isEn ? 'In Stock' : '当前库存'}</th>
                     <th style="width:110px">{isEn ? 'Flow' : '流速'}</th>
-                    <th style="width:170px">{isEn ? 'Action' : '操作'}</th>
+                    <th style="width:176px">{isEn ? 'Action' : '操作'}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {(tab === 'patterns' ? displayedCraftables : displayedAllItems).map((it) => {
                     const flowTxt = formatFlow(it.flowPerSec || 0, it.unit || '');
+                    const isCraftOnly = it.count <= 0 && it.craftable;
                     return (
                       <tr
                         key={it.key}
@@ -512,35 +600,50 @@ export default function AeOrderingPanel({
                           }
                         }}
                       >
-                        <td>
-                          <div class="row" style="gap:8px;flex-wrap:nowrap">
-                            <ItemIcon iconKey={it.iconKey} name={it.displayName} size={24} />
-                            <div style="min-width:0">
+                        <td style="min-width:200px">
+                          <div class="row" style="gap:8px;flex-wrap:nowrap;min-width:0">
+                            <SlotIconBox iconKey={it.iconKey} name={it.displayName} stackType={it.stackType} boxSize={32} iconSize={24} />
+                            <div style="min-width:0;flex:1">
                               <div class="row" style="gap:6px">
-                                <strong>{it.displayName}</strong>
-                                {it.craftable && <span class="badge b-ok" style="font-size:10px">{isEn ? 'Craftable' : '可合成'}</span>}
+                                <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:280px">
+                                  {it.displayName}
+                                </strong>
+                                {it.stackType === 'fluid' && (
+                                  <span class="badge b-info" style="font-size:10px">{isEn ? 'Fluid' : '流体'}</span>
+                                )}
+                                {it.craftable && (
+                                  <span class={`badge ${isCraftOnly ? 'b-info' : 'b-ok'}`} style="font-size:10px">
+                                    {isCraftOnly ? (isEn ? 'Craft' : '按需合成') : (isEn ? 'Craftable' : '可合成')}
+                                  </span>
+                                )}
                               </div>
-                              <div class="muted mono-sm" style="font-size:11px">{it.key}</div>
+                              <div class="muted mono-sm" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                                {it.key}
+                              </div>
                             </div>
                           </div>
                         </td>
-                        <td class="mono-sm c-cyan">{formatCompactCount(it.count, it.unit)}</td>
-                        <td class={`mono-sm ${(it.flowPerSec || 0) > 0 ? 'c-ok' : (it.flowPerSec || 0) < 0 ? 'c-err' : 'muted'}`}>
+                        <td class="mono-sm c-cyan" style="white-space:nowrap">
+                          {it.count > 0 ? formatCompactCount(it.count, it.unit) : (it.craftable ? 'Craft' : '0')}
+                        </td>
+                        <td class={`mono-sm ${(it.flowPerSec || 0) > 0 ? 'c-ok' : (it.flowPerSec || 0) < 0 ? 'c-err' : 'muted'}`} style="white-space:nowrap">
                           {flowTxt || '—'}
                         </td>
                         <td>
-                          <div class="row" style="gap:5px;flex-wrap:nowrap">
-                            {it.craftable && (
-                              <button class="btn btn-xs primary" disabled={!canCraft} onClick={() => openOrderModal(it, 1)}>
+                          {it.craftable ? (
+                            <div class="row" style="gap:5px;flex-wrap:nowrap">
+                              <button class="btn btn-xs accent" disabled={!canCraft} onClick={() => openOrderModal(it, 1)}>
                                 {isEn ? 'Order' : '下单'}
                               </button>
-                            )}
-                            {it.craftable && (
-                              <button class="btn btn-xs" onClick={() => jumpToTree(it)}>
+                              <button class="btn btn-xs primary" onClick={() => jumpToTree(it)}>
                                 {isEn ? 'Tree' : '缺口树'}
                               </button>
-                            )}
-                          </div>
+                            </div>
+                          ) : (
+                            <span class="badge" style="font-size:10.5px;opacity:0.75">
+                              {isEn ? 'Stock Only' : '仅库存'}
+                            </span>
+                          )}
                         </td>
                       </tr>
                     );
@@ -554,64 +657,68 @@ export default function AeOrderingPanel({
 
       {/* TAB 3: Recursive Material Shortage Tree */}
       {tab === 'tree' && (
-        <div class="card">
-          <div class="row" style="gap:8px;margin-bottom:10px">
-            <input
-              type="text"
-              style="flex:1;min-width:240px"
-              placeholder={isEn ? 'Enter item key or select below (e.g. minecraft:iron_ingot@0)…' : '输入物品 Key 或从下方下拉选择可合成目标…'}
-              value={treeKey}
-              onInput={(e) => setTreeKey((e.target as HTMLInputElement).value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') buildTree(); }}
-            />
-            <select
-              style="max-width:240px"
-              value=""
-              onChange={(e) => {
-                const k = (e.target as HTMLSelectElement).value;
-                if (!k) return;
-                const found = craftables.find((c) => c.key === k);
-                setTreeKey(k);
-                setTreeDisplayName(found?.displayName || k);
-                buildTree(k, treeAmount);
-              }}
-            >
-              <option value="">{isEn ? 'Quick pick pattern…' : '快捷选择网络样板…'}</option>
-              {craftables.slice(0, 80).map((c) => (
-                <option key={c.key} value={c.key}>{c.displayName}</option>
-              ))}
-            </select>
-            <input
-              type="number"
-              min={1}
-              max={1000000}
-              style="width:100px"
-              value={treeAmount}
-              onInput={(e) => setTreeAmount(Math.max(1, Number((e.target as HTMLInputElement).value) || 1))}
-            />
-            <button class="btn primary" disabled={loadingTree || !treeKey.trim()} onClick={() => buildTree()}>
-              {loadingTree ? (isEn ? 'Building…' : '展开中…') : (isEn ? 'Analyze Tree' : '展开缺口树')}
-            </button>
-            {treeRoot && canCraft && (
-              <button
-                class="btn"
-                onClick={() =>
-                  openOrderModal(
-                    {
-                      key: treeRoot.key,
-                      displayName: treeRoot.displayName || treeDisplayName || treeKey,
-                      enName: treeRoot.enName,
-                      iconKey: treeRoot.iconKey,
-                      stackType: treeRoot.stackType,
-                      unit: treeRoot.unit
-                    },
-                    treeAmount
-                  )
-                }
+        <div class="card" style="min-width:0">
+          <div
+            style="background:var(--panel-alt);border:1px solid var(--border);border-radius:3px;padding:8px 10px;margin-bottom:10px"
+          >
+            <div class="row" style="gap:8px;min-width:0">
+              <input
+                type="text"
+                style="flex:1 1 220px;min-width:160px"
+                placeholder={isEn ? 'Enter item key or select below (e.g. minecraft:iron_ingot@0)…' : '输入物品 Key 或从下方下拉选择可合成目标…'}
+                value={treeKey}
+                onInput={(e) => setTreeKey((e.target as HTMLInputElement).value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') buildTree(); }}
+              />
+              <select
+                style="flex:0 1 230px;max-width:240px;min-width:150px"
+                value=""
+                onChange={(e) => {
+                  const k = (e.target as HTMLSelectElement).value;
+                  if (!k) return;
+                  const found = craftables.find((c) => c.key === k);
+                  setTreeKey(k);
+                  setTreeDisplayName(found?.displayName || k);
+                  buildTree(k, treeAmount);
+                }}
               >
-                {isEn ? 'Simulate & Order' : '直接下单'}
+                <option value="">{isEn ? 'Quick pick pattern…' : '快捷选择网络样板…'}</option>
+                {craftables.slice(0, 80).map((c) => (
+                  <option key={c.key} value={c.key}>{c.displayName}</option>
+                ))}
+              </select>
+              <input
+                type="number"
+                min={1}
+                max={1000000}
+                style="width:92px"
+                value={treeAmount}
+                onInput={(e) => setTreeAmount(Math.max(1, Number((e.target as HTMLInputElement).value) || 1))}
+              />
+              <button class="btn primary" disabled={loadingTree || !treeKey.trim()} onClick={() => buildTree()}>
+                {loadingTree ? (isEn ? 'Building…' : '展开中…') : (isEn ? 'Analyze Tree' : '展开缺口树')}
               </button>
-            )}
+              {treeRoot && canCraft && (
+                <button
+                  class="btn accent"
+                  onClick={() =>
+                    openOrderModal(
+                      {
+                        key: treeRoot.key,
+                        displayName: treeRoot.displayName || treeDisplayName || treeKey,
+                        enName: treeRoot.enName,
+                        iconKey: treeRoot.iconKey,
+                        stackType: treeRoot.stackType,
+                        unit: treeRoot.unit
+                      },
+                      treeAmount
+                    )
+                  }
+                >
+                  {isEn ? 'Simulate & Order' : '直接下单'}
+                </button>
+              )}
+            </div>
           </div>
 
           {treeTruncated && (
@@ -621,14 +728,15 @@ export default function AeOrderingPanel({
           )}
 
           {shortages.length > 0 && (
-            <div class="gd-kpi-mini" style="border-color:rgba(248,113,113,0.45);margin-bottom:10px">
+            <div class="gd-kpi-mini" style="border-color:rgba(239,100,97,0.5);border-left:3px solid var(--red);margin-bottom:10px">
               <div style="font-size:12.5px;font-weight:700;color:var(--red);margin-bottom:6px">
                 {isEn ? `Base Material Shortages (${shortages.length})` : `底层原材料缺口汇总（共 ${shortages.length} 种）`}
               </div>
               <div class="row" style="gap:6px">
                 {shortages.map((sh) => (
-                  <span key={sh.key} class="gd-pill pill-err">
-                    {sh.displayName}: −{formatExactCount(sh.missing, sh.unit)}
+                  <span key={sh.key} class="gd-pill pill-err" style="display:inline-flex;align-items:center;gap:5px">
+                    <ItemIcon iconKey={sh.iconKey} name={sh.displayName} size={14} isFluid={sh.stackType === 'fluid'} isEssentia={sh.stackType === 'essentia'} />
+                    <span>{sh.displayName}: −{formatExactCount(sh.missing, sh.unit)}</span>
                   </span>
                 ))}
               </div>
@@ -636,7 +744,7 @@ export default function AeOrderingPanel({
           )}
 
           {treeRoot ? (
-            <div class="ae-plan-scroll" style="padding:10px;max-height:420px">
+            <div class="ae-plan-scroll" style={`${RECESSED_WELL};padding:10px;max-height:420px;overflow:auto`}>
               <RecursiveTreeNode
                 node={treeRoot}
                 depth={0}
@@ -645,7 +753,7 @@ export default function AeOrderingPanel({
               />
             </div>
           ) : (
-            <div class="muted" style="text-align:center;padding:30px">
+            <div class="muted" style={`${RECESSED_WELL};text-align:center;padding:30px`}>
               {isEn ? 'Select a craftable item and click Analyze Tree to inspect recursive shortages.' : '选择任意可合成目标并点击「展开缺口树」，即可递归定位每层缺料。'}
             </div>
           )}
@@ -653,9 +761,9 @@ export default function AeOrderingPanel({
       )}
 
       {/* BOTTOM LIVE SECTION: Active In-Progress CPUs + Persistent Order History */}
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:12px;align-items:start">
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr));gap:12px;align-items:start;min-width:0">
         {/* Live Active Orders */}
-        <div class="card" style="margin-bottom:0">
+        <div class="card" style="margin-bottom:0;min-width:0">
           <div class="row" style="justify-content:space-between;margin-bottom:10px">
             <div class="row">
               <h3 style="margin:0">{isEn ? 'In-Progress Crafting Orders' : '进行中合成订单'}</h3>
@@ -664,7 +772,7 @@ export default function AeOrderingPanel({
           </div>
 
           {busyCpus.length === 0 ? (
-            <div class="muted" style="text-align:center;padding:24px">
+            <div class="muted" style={`${RECESSED_WELL};text-align:center;padding:24px`}>
               {isEn ? 'All Crafting CPUs are currently idle.' : '当前所有合成 CPU 均为空闲状态'}
             </div>
           ) : (
@@ -674,17 +782,19 @@ export default function AeOrderingPanel({
                   ? Math.max(0, Math.min(100, Math.round(((cpu.startCount - cpu.remaining) / cpu.startCount) * 100)))
                   : 0;
                 return (
-                  <div key={cpu.index} class="gd-kpi-mini">
-                    <div class="row" style="justify-content:space-between;margin-bottom:5px">
-                      <div class="row" style="gap:7px">
-                        <ItemIcon iconKey={cpu.outputIconKey || ''} name={cpu.outputName || '?'} size={22} />
-                        <strong>{cpu.outputName || 'Crafting'}</strong>
+                  <div key={cpu.index} class={`ae-cpu-card ${cpu.suspended ? 'suspended' : 'busy'}`} style="padding:10px 12px">
+                    <div class="row" style="justify-content:space-between;margin-bottom:6px;gap:8px">
+                      <div class="row" style="gap:8px;min-width:0;flex:1;flex-wrap:nowrap">
+                        <SlotIconBox iconKey={cpu.outputIconKey || ''} name={cpu.outputName || '?'} boxSize={28} iconSize={20} />
+                        <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                          {cpu.outputName || 'Crafting'}
+                        </strong>
                       </div>
                       <span class={`badge ${cpu.suspended ? 'b-warn' : 'b-info'}`}>
                         {cpu.name} · {cpu.suspended ? (isEn ? 'Paused' : '已暂停') : `${pct}%`}
                       </span>
                     </div>
-                    <div class="muted mono-sm" style="font-size:11.5px;margin-bottom:5px">
+                    <div class="muted mono-sm" style="font-size:11.5px;margin-bottom:6px">
                       {isEn ? 'Target' : '目标'}: {formatExactCount(cpu.outputAmount || 0, cpu.outputUnit || '')} · {isEn ? 'Rem' : '剩'} {cpu.remaining} · {cpu.elapsedSec}s
                     </div>
                     <div class="ae-progress-track">
@@ -698,7 +808,7 @@ export default function AeOrderingPanel({
         </div>
 
         {/* Historical Orders with One-Click Reorder */}
-        <div class="card" style="margin-bottom:0">
+        <div class="card" style="margin-bottom:0;min-width:0">
           <div class="row" style="justify-content:space-between;margin-bottom:10px">
             <div class="row">
               <h3 style="margin:0">{isEn ? 'Order History' : '历史下单记录'}</h3>
@@ -707,19 +817,19 @@ export default function AeOrderingPanel({
           </div>
 
           {orders.length === 0 ? (
-            <div class="muted" style="text-align:center;padding:24px">
+            <div class="muted" style={`${RECESSED_WELL};text-align:center;padding:24px`}>
               {isEn ? 'No order history yet.' : '暂无历史下单记录'}
             </div>
           ) : (
-            <div style="max-height:320px;overflow-y:auto">
+            <div style={`${RECESSED_WELL};max-height:320px;overflow:auto;min-width:0`}>
               <table>
                 <thead>
                   <tr>
                     <th>{isEn ? 'Time' : '时间'}</th>
                     <th>{isEn ? 'Output' : '产物'}</th>
-                    <th style="width:86px">{isEn ? 'Amt' : '数量'}</th>
-                    <th style="width:74px">{isEn ? 'Status' : '状态'}</th>
-                    <th style="width:94px">{isEn ? 'Action' : '操作'}</th>
+                    <th style="width:82px">{isEn ? 'Amt' : '数量'}</th>
+                    <th style="width:68px">{isEn ? 'Status' : '状态'}</th>
+                    <th style="width:92px">{isEn ? 'Action' : '操作'}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -727,14 +837,14 @@ export default function AeOrderingPanel({
                     <tr key={o.id}>
                       <td class="muted mono-sm" style="font-size:11px;white-space:nowrap">{formatTime(o.ts)}</td>
                       <td>
-                        <div class="row" style="gap:6px;flex-wrap:nowrap">
-                          <ItemIcon iconKey={o.iconKey} name={o.displayName || o.key} size={18} />
+                        <div class="row" style="gap:6px;flex-wrap:nowrap;min-width:0">
+                          <SlotIconBox iconKey={o.iconKey} name={o.displayName || o.key} stackType={o.stackType} boxSize={24} iconSize={18} />
                           <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:150px">
                             {o.displayName || o.key}
                           </span>
                         </div>
                       </td>
-                      <td class="mono-sm">{formatCompactCount(o.amount, o.unit || '')}</td>
+                      <td class="mono-sm" style="white-space:nowrap">{formatCompactCount(o.amount, o.unit || '')}</td>
                       <td>
                         <span class={`badge ${o.status === 'submitted' ? 'b-ok' : 'b-err'}`}>
                           {o.status === 'submitted' ? (isEn ? 'OK' : '成功') : (isEn ? 'Fail' : '失败')}
@@ -743,7 +853,7 @@ export default function AeOrderingPanel({
                       <td>
                         {canCraft && (
                           <button
-                            class="btn btn-xs primary"
+                            class="btn btn-xs accent"
                             onClick={() =>
                               setCraftTarget({
                                 key: o.key,

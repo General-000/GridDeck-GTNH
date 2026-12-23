@@ -831,13 +831,13 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
       </div>
 
       {notice && (
-        <div class="card" style="border-color:var(--cyan);padding:9px 14px;display:flex;justify-content:space-between;align-items:center">
+        <div class="card" style="border-color:var(--accent);border-left:3px solid var(--accent);background:var(--panel-alt);padding:9px 14px;display:flex;justify-content:space-between;align-items:center;gap:8px">
           <span>{notice}</span>
           <button class="btn btn-xs" onClick={() => setNotice('')}>✕</button>
         </div>
       )}
       {err && (
-        <div class="card" style="border-color:var(--red);color:var(--red);padding:9px 14px;display:flex;justify-content:space-between;align-items:center">
+        <div class="card" style="border-color:var(--red);border-left:3px solid var(--red);background:var(--panel-alt);color:var(--red);padding:9px 14px;display:flex;justify-content:space-between;align-items:center;gap:8px">
           <span>{err}</span>
           <button class="btn btn-xs" onClick={() => setErr('')}>✕</button>
         </div>
@@ -913,7 +913,7 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
                 return (
                   <div
                     key={msg.id}
-                    style={`background:${isSystem ? 'rgba(245,185,66,0.06)' : isSelf ? 'rgba(24,224,232,0.06)' : '#0a1220'};border:1px solid ${isSystem ? 'rgba(245,185,66,0.28)' : isSelf ? 'rgba(24,224,232,0.28)' : 'var(--border)'};border-left:3px solid ${meta.accent};border-radius:8px;padding:8px 11px`}
+                    style={`background:${isSystem ? 'var(--accent-dim)' : isSelf ? 'var(--panel-alt)' : 'var(--slot-bg)'};border:1px solid ${isSystem ? 'rgba(240,173,56,0.42)' : isSelf ? 'var(--border-strong)' : 'var(--border)'};border-left:3px solid ${meta.accent};border-radius:3px;padding:8px 11px`}
                   >
                     <div class="row" style="gap:6px;margin-bottom:4px;justify-content:space-between">
                       <div class="row" style="gap:6px">
@@ -977,7 +977,7 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
                                         feedRef.current.scrollTop = feedRef.current.scrollHeight;
                                       }
                                     }}
-                                    style="display:block;max-width:min(380px,100%);max-height:280px;width:auto;height:auto;border-radius:8px;border:1px solid rgba(96,165,250,0.45);background:#050a14;cursor:zoom-in;object-fit:contain"
+                                    style="display:block;max-width:min(380px,100%);max-height:280px;width:auto;height:auto;padding:3px;border-radius:3px;border:1px solid var(--border-strong);background:var(--slot-bg);box-shadow:inset 1px 1px 0 var(--bevel-hi),inset -1px -1px 0 var(--bevel-lo);cursor:zoom-in;object-fit:contain"
                                   />
                                 </div>
                               );
@@ -986,7 +986,7 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
                               return (
                                 <div
                                   class="muted"
-                                  style="display:inline-flex;align-items:center;gap:6px;padding:10px 14px;border-radius:8px;border:1px dashed var(--border);background:#060c17;font-size:12px"
+                                  style="display:inline-flex;align-items:center;gap:6px;padding:10px 14px;border-radius:3px;border:1px dashed var(--border-strong);background:var(--panel-alt);font-size:12px"
                                 >
                                   <ImageIcon size={14} />
                                   <span>{isEn ? 'Loading image…' : '正在加载图片…'}</span>
@@ -996,7 +996,7 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
                             return (
                               <button
                                 class="btn btn-xs"
-                                style="display:inline-flex;align-items:center;gap:6px;border-color:rgba(96,165,250,0.55);color:var(--cyan)"
+                                style="display:inline-flex;align-items:center;gap:6px;border-color:var(--border-strong);color:var(--cyan)"
                                 onClick={() => void fetchInlineScreenshot(msg, true)}
                               >
                                 <ImageIcon size={13} />
@@ -1018,7 +1018,7 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
             {!canSend && (
               <div
                 class="muted"
-                style="font-size:12px;margin-bottom:8px;padding:6px 10px;border-radius:7px;background:rgba(245,185,66,0.08);border:1px solid rgba(245,185,66,0.3);color:var(--amber)"
+                style="font-size:12px;margin-bottom:8px;padding:6px 10px;border-radius:3px;background:var(--accent-dim);border:1px solid rgba(240,173,56,0.42);border-left:3px solid var(--amber);color:var(--amber)"
               >
                 {disabledReason}
               </div>
@@ -1028,13 +1028,13 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
             {stagedImage && (
               <div
                 class="gd-list-row"
-                style="margin-bottom:8px;border-color:rgba(24,224,232,0.45);background:rgba(24,224,232,0.06)"
+                style="margin-bottom:8px;border-color:var(--accent);border-left:3px solid var(--accent);background:var(--panel-alt);border-radius:3px"
               >
                 <div class="row" style="gap:10px;min-width:0;flex:1">
                   <img
                     src={stagedImage.previewUrl}
                     alt={stagedImage.filename}
-                    style="width:44px;height:44px;object-fit:cover;border-radius:6px;border:1px solid var(--border);flex-shrink:0"
+                    style="width:44px;height:44px;object-fit:cover;border-radius:3px;border:1px solid var(--border-strong);background:var(--slot-bg);flex-shrink:0"
                   />
                   <div style="min-width:0">
                     <div style="font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
@@ -1192,7 +1192,7 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
                   <div
                     key={player.uuid || player.name}
                     class="gd-list-row"
-                    style="flex-direction:column;align-items:stretch;gap:6px;padding:9px 10px"
+                    style={`flex-direction:column;align-items:stretch;gap:6px;padding:9px 10px;border-radius:3px;border-left:3px solid ${player.op ? 'var(--accent)' : 'var(--green)'}`}
                   >
                     <div class="row" style="justify-content:space-between;gap:6px">
                       <div class="row" style="gap:5px;min-width:0">
@@ -1237,7 +1237,7 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
                           <button
                             type="button"
                             class="btn btn-xs"
-                            style="border-color:rgba(24,224,232,0.45);color:var(--cyan)"
+                            style="border-color:rgba(56,189,248,0.5);color:var(--cyan)"
                             onClick={() =>
                               onFocusInRts({
                                 dim: player.dim,
@@ -1278,7 +1278,7 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
           <div class="ae-modal" style="max-width:920px">
             <div class="row" style="justify-content:space-between;margin-bottom:12px">
               <div style="min-width:0">
-                <div style="font-weight:700;font-size:15px;color:var(--cyan);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                <div style="font-weight:700;font-size:15px;color:var(--accent);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
                   {lightbox.filename}
                 </div>
                 <div class="muted" style="font-size:12px">
@@ -1329,11 +1329,11 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
                 </div>
               </div>
             ) : (
-              <div style="display:flex;justify-content:center;background:#070d16;border:1px solid var(--border);border-radius:10px;padding:10px">
+              <div style="display:flex;justify-content:center;background:var(--slot-bg);border-top:2px solid var(--slot-lo);border-left:2px solid var(--slot-lo);border-right:1px solid var(--slot-hi);border-bottom:1px solid var(--slot-hi);border-radius:3px;padding:10px">
                 <img
                   src={`data:${lightbox.mimeType};base64,${lightbox.dataBase64}`}
                   alt={lightbox.filename}
-                  style="max-width:100%;max-height:68vh;object-fit:contain;border-radius:6px"
+                  style="max-width:100%;max-height:68vh;object-fit:contain;border-radius:2px"
                 />
               </div>
             )}

@@ -395,39 +395,55 @@ function normalizeStatus(raw: unknown): QuestStatus {
 function statusMeta(
   status: QuestStatus,
   isEn: boolean
-): { label: string; stroke: string; fill: string; badgeClass: string; textColor: string } {
+): {
+  label: string;
+  stroke: string;
+  fill: string;
+  border: string;
+  badgeClass: string;
+  textColor: string;
+  svgTextColor: string;
+} {
   switch (status) {
     case 'COMPLETED':
       return {
         label: isEn ? 'Completed' : '已完成',
-        stroke: '#22d39b',
-        fill: 'rgba(34, 211, 155, 0.22)',
+        stroke: '#3dd68c',
+        fill: 'rgba(61, 214, 140, 0.22)',
+        border: 'rgba(61, 214, 140, 0.55)',
         badgeClass: 'b-ok',
-        textColor: '#4ade80'
+        textColor: 'var(--green)',
+        svgTextColor: '#3dd68c'
       };
     case 'UNCLAIMED':
       return {
         label: isEn ? 'Unclaimed' : '待领奖',
-        stroke: '#f5b942',
-        fill: 'rgba(245, 185, 66, 0.26)',
+        stroke: '#facc15',
+        fill: 'rgba(250, 204, 21, 0.25)',
+        border: 'rgba(250, 204, 21, 0.65)',
         badgeClass: 'b-warn',
-        textColor: '#fbbf24'
+        textColor: '#facc15',
+        svgTextColor: '#facc15'
       };
     case 'UNLOCKED':
       return {
         label: isEn ? 'Unlocked' : '可提交',
-        stroke: '#18e0e8',
-        fill: 'rgba(24, 224, 232, 0.16)',
+        stroke: '#38bdf8',
+        fill: 'rgba(56, 189, 248, 0.18)',
+        border: 'rgba(56, 189, 248, 0.55)',
         badgeClass: 'b-info',
-        textColor: '#18e0e8'
+        textColor: 'var(--cyan)',
+        svgTextColor: '#38bdf8'
       };
     default:
       return {
         label: isEn ? 'Locked' : '未解锁',
-        stroke: '#475569',
-        fill: 'rgba(30, 41, 59, 0.72)',
+        stroke: '#495264',
+        fill: '#2a303c',
+        border: 'var(--border-strong)',
         badgeClass: '',
-        textColor: '#94a3b8'
+        textColor: 'var(--muted)',
+        svgTextColor: '#939eae'
       };
   }
 }
@@ -1484,8 +1500,7 @@ export default function QuestbookPanel({
         <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;max-width:100%">
           {!isGuest && (
             <button
-              class={`btn ${totals.unclaimed > 0 ? 'primary' : ''}`}
-              style={totals.unclaimed > 0 ? 'background:#d97706;border-color:#fbbf24;color:#fff;font-weight:700' : ''}
+              class={`btn ${totals.unclaimed > 0 ? 'accent' : ''}`}
               disabled={!canMutate || claimingAll || totals.unclaimed === 0}
               onClick={() => handleClaimAll()}
             >
@@ -1652,13 +1667,13 @@ export default function QuestbookPanel({
       </div>
 
       {notice && (
-        <div class="card" style="border-color:var(--cyan);padding:9px 14px;display:flex;justify-content:space-between;align-items:center;gap:8px">
+        <div class="card" style="border-color:var(--accent);border-left:3px solid var(--accent);background:var(--panel-alt);padding:9px 14px;display:flex;justify-content:space-between;align-items:center;gap:8px">
           <span>{notice}</span>
           <button class="btn btn-xs" onClick={() => setNotice('')}>✕</button>
         </div>
       )}
       {err && (
-        <div class="card" style="border-color:var(--red);color:var(--red);padding:9px 14px;display:flex;justify-content:space-between;align-items:center;gap:8px">
+        <div class="card" style="border-color:var(--red);border-left:3px solid var(--red);background:var(--panel-alt);color:var(--red);padding:9px 14px;display:flex;justify-content:space-between;align-items:center;gap:8px">
           <span>{err}</span>
           <button class="btn btn-xs" onClick={() => setErr('')}>✕</button>
         </div>
@@ -1669,7 +1684,7 @@ export default function QuestbookPanel({
         {/* LEFT RAIL: QuestLines */}
         <div class="card" style="margin-bottom:0;padding:11px;display:flex;flex-direction:column;max-height:76vh;min-width:0">
           <div class="row" style="justify-content:space-between;margin-bottom:8px">
-            <strong style="color:var(--cyan);font-size:13.5px">{isEn ? 'Quest Chapters' : '任务章节'}</strong>
+            <strong style="color:var(--accent);font-size:13.5px">{isEn ? 'Quest Chapters' : '任务章节'}</strong>
             <span class="muted mono-sm" style="font-size:11.5px">{lines.length}</span>
           </div>
           <input
@@ -1694,7 +1709,7 @@ export default function QuestbookPanel({
                     key={line.lineId}
                     type="button"
                     class={`gd-list-row ${active ? 'selected' : ''}`}
-                    style="width:100%;cursor:pointer;text-align:left;color:var(--text)"
+                    style={`width:100%;cursor:pointer;text-align:left;color:var(--text);border-radius:3px;border-left:3px solid ${active ? 'var(--accent)' : allDone ? 'var(--green)' : line.unclaimedCount > 0 ? '#facc15' : 'var(--border)'}`}
                     onClick={() => setActiveLineId(line.lineId)}
                   >
                     <div class="row" style="gap:7px;min-width:0;flex:1;flex-wrap:nowrap">
@@ -1740,8 +1755,7 @@ export default function QuestbookPanel({
               </span>
               {activeLine && activeLine.unclaimedCount > 0 && canMutate && (
                 <button
-                  class="btn btn-xs"
-                  style="border-color:#fbbf24;color:#fbbf24"
+                  class="btn btn-xs accent"
                   disabled={claimingAll}
                   onClick={() => handleClaimAll(activeLine.lineId)}
                 >
@@ -1782,7 +1796,7 @@ export default function QuestbookPanel({
           {/* Collapsible Translated Chapter Description Subtitle */}
           {activeLine && activeDescPlain && (
             <div
-              style="background:#08101c;border:1px solid var(--border);border-radius:7px;padding:6px 10px;margin-bottom:7px;font-size:12px;line-height:1.45"
+              style="background:var(--slot-bg);border-top:2px solid var(--slot-lo);border-left:2px solid var(--slot-lo);border-right:1px solid var(--slot-hi);border-bottom:1px solid var(--slot-hi);border-radius:3px;padding:6px 10px;margin-bottom:7px;font-size:12px;line-height:1.45"
             >
               <div class="row" style="justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:nowrap">
                 <div style="flex:1;min-width:0;color:var(--muted)">
@@ -1802,7 +1816,7 @@ export default function QuestbookPanel({
           )}
 
           {/* Interactive SVG Canvas */}
-          <div style="flex:1;position:relative;background:#070d16;border:1px solid var(--border);border-radius:9px;overflow:hidden;min-height:480px">
+          <div style="flex:1;position:relative;background:var(--slot-bg);border-top:2px solid var(--slot-lo);border-left:2px solid var(--slot-lo);border-right:1px solid var(--slot-hi);border-bottom:1px solid var(--slot-hi);border-radius:3px;overflow:hidden;min-height:480px">
             <svg
               ref={svgRef}
               style="width:100%;height:100%;display:block;cursor:grab;user-select:none"
@@ -1816,8 +1830,8 @@ export default function QuestbookPanel({
               }}
             >
               <defs>
-                <pattern id="bqGridPattern" width="32" height="32" patternUnits="userSpaceOnUse">
-                  <path d="M 32 0 L 0 0 0 32" fill="none" stroke="rgba(25,48,71,0.38)" stroke-width="1" />
+                <pattern id="bqGridPattern" width="24" height="24" patternUnits="userSpaceOnUse">
+                  <path d="M 24 0 L 0 0 0 24" fill="none" stroke="rgba(148,163,184,0.09)" stroke-width="1" />
                 </pattern>
                 <filter id="bqGoldGlow" x="-45%" y="-45%" width="190%" height="190%">
                   <feGaussianBlur stdDeviation="3.2" result="blur" />
@@ -1827,13 +1841,13 @@ export default function QuestbookPanel({
                   </feMerge>
                 </filter>
                 <marker id="bqArrowBase" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
-                  <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#475569" />
+                  <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#525c70" />
                 </marker>
                 <marker id="bqArrowPrereq" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#f5b942" />
+                  <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#facc15" />
                 </marker>
                 <marker id="bqArrowDep" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#18e0e8" />
+                  <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#38bdf8" />
                 </marker>
               </defs>
 
@@ -1862,12 +1876,12 @@ export default function QuestbookPanel({
                   const y2 = dst.y - (dy / dist) * Math.min(rDst, dist * 0.45);
 
                   const stroke = isPrereqHi
-                    ? '#f5b942'
+                    ? '#facc15'
                     : isDepHi
-                      ? '#18e0e8'
+                      ? '#38bdf8'
                       : src.status === 'COMPLETED' && dst.status !== 'LOCKED'
-                        ? 'rgba(34,211,155,0.52)'
-                        : 'rgba(100,116,139,0.52)';
+                        ? 'rgba(61,214,140,0.55)'
+                        : 'rgba(115,126,148,0.48)';
                   const strokeWidth = isPrereqHi || isDepHi ? 2.4 : 1.35;
                   const markerEnd = isPrereqHi ? 'url(#bqArrowPrereq)' : isDepHi ? 'url(#bqArrowDep)' : 'url(#bqArrowBase)';
 
@@ -1928,9 +1942,9 @@ export default function QuestbookPanel({
                           <polygon
                             points={`0,${-(diamondR + 3)} ${diamondR + 3},0 0,${diamondR + 3} ${-(diamondR + 3)},0`}
                             fill="none"
-                            stroke="#f5b942"
+                            stroke="#facc15"
                             stroke-width="2"
-                            opacity="0.85"
+                            opacity="0.9"
                             filter="url(#bqGoldGlow)"
                           />
                         ) : (
@@ -1939,11 +1953,11 @@ export default function QuestbookPanel({
                             y={-(hh + 3)}
                             width={node.sizeX + 6}
                             height={node.sizeY + 6}
-                            rx="7"
+                            rx="4"
                             fill="none"
-                            stroke="#f5b942"
+                            stroke="#facc15"
                             stroke-width="2"
-                            opacity="0.85"
+                            opacity="0.9"
                             filter="url(#bqGoldGlow)"
                           />
                         )
@@ -1955,7 +1969,7 @@ export default function QuestbookPanel({
                           <polygon
                             points={`0,${-(diamondR + 4.5)} ${diamondR + 4.5},0 0,${diamondR + 4.5} ${-(diamondR + 4.5)},0`}
                             fill="none"
-                            stroke="#ffffff"
+                            stroke="#e6ebf2"
                             stroke-width="1.6"
                             stroke-dasharray="3 2"
                           />
@@ -1965,20 +1979,20 @@ export default function QuestbookPanel({
                             y={-(hh + 4)}
                             width={node.sizeX + 8}
                             height={node.sizeY + 8}
-                            rx="8"
+                            rx="4.5"
                             fill="none"
-                            stroke="#ffffff"
+                            stroke="#e6ebf2"
                             stroke-width="1.6"
                             stroke-dasharray="3 2"
                           />
                         )
                       )}
 
-                      {/* Main Quest = Diamond | Normal Quest = Rounded Rect | External = Dashed Ghost */}
+                      {/* Main Quest = Diamond | Normal Quest = Crisp Stone Tile | External = Dashed Ghost */}
                       {node.isMain ? (
                         <polygon
                           points={`0,${-diamondR} ${diamondR},0 0,${diamondR} ${-diamondR},0`}
-                          fill={node.isExternal ? 'rgba(15,23,42,0.72)' : meta.fill}
+                          fill={node.isExternal ? 'var(--panel-alt)' : meta.fill}
                           stroke={isHovered ? '#ffffff' : meta.stroke}
                           stroke-width={isHovered || isSelected ? 2.4 : 1.8}
                           stroke-dasharray={node.isExternal ? '4 2.5' : undefined}
@@ -1989,8 +2003,8 @@ export default function QuestbookPanel({
                           y={-hh}
                           width={node.sizeX}
                           height={node.sizeY}
-                          rx="5.5"
-                          fill={node.isExternal ? 'rgba(15,23,42,0.72)' : meta.fill}
+                          rx="3"
+                          fill={node.isExternal ? 'var(--panel-alt)' : meta.fill}
                           stroke={isHovered ? '#ffffff' : meta.stroke}
                           stroke-width={isHovered || isSelected ? 2.4 : 1.7}
                           stroke-dasharray={node.isExternal ? '4 2.5' : undefined}
@@ -2004,38 +2018,38 @@ export default function QuestbookPanel({
                         x={-iconSz / 2}
                         y={-iconSz / 2}
                         size={iconSz}
-                        textColor={meta.textColor}
+                        textColor={meta.svgTextColor}
                       />
 
                       {/* Status corner micro-badge */}
                       {node.status === 'COMPLETED' && !node.isExternal && (
                         <g transform={`translate(${hw - 2}, ${-hh + 2})`}>
-                          <circle r="4.8" fill="#064e3b" stroke="#22d39b" stroke-width="1.1" />
-                          <text y="2.6" text-anchor="middle" fill="#4ade80" font-size="6.8" font-weight="800">
+                          <circle r="4.8" fill="#0f2e22" stroke="#3dd68c" stroke-width="1.1" />
+                          <text y="2.6" text-anchor="middle" fill="#3dd68c" font-size="6.8" font-weight="800">
                             ✓
                           </text>
                         </g>
                       )}
                       {node.status === 'UNCLAIMED' && !node.isExternal && (
                         <g transform={`translate(${hw - 2}, ${-hh + 2})`}>
-                          <circle r="5" fill="#78350f" stroke="#f5b942" stroke-width="1.1" />
-                          <text y="2.8" text-anchor="middle" fill="#fde047" font-size="7.5" font-weight="900">
+                          <circle r="5" fill="#422a08" stroke="#facc15" stroke-width="1.1" />
+                          <text y="2.8" text-anchor="middle" fill="#fef08a" font-size="7.5" font-weight="900">
                             !
                           </text>
                         </g>
                       )}
                       {node.isExternal && (
                         <g transform={`translate(${hw - 2}, ${-hh + 2})`}>
-                          <circle r="4.8" fill="#1e293b" stroke="#94a3b8" stroke-width="1" />
-                          <text y="2.5" text-anchor="middle" fill="#cbd5e1" font-size="6.5" font-weight="700">
+                          <circle r="4.8" fill="#242933" stroke="#939eae" stroke-width="1" />
+                          <text y="2.5" text-anchor="middle" fill="#e6ebf2" font-size="6.5" font-weight="700">
                             ↗
                           </text>
                         </g>
                       )}
                       {isBookmarked && (
                         <g transform={`translate(${-hw + 2}, ${-hh + 2})`}>
-                          <circle r="4.6" fill="#78350f" stroke="#fbbf24" stroke-width="1" />
-                          <text y="2.5" text-anchor="middle" fill="#fde047" font-size="6.8" font-weight="800">
+                          <circle r="4.6" fill="#422a08" stroke="#facc15" stroke-width="1" />
+                          <text y="2.5" text-anchor="middle" fill="#fef08a" font-size="6.8" font-weight="800">
                             ★
                           </text>
                         </g>
@@ -2049,16 +2063,17 @@ export default function QuestbookPanel({
                             y={pillY}
                             width={pillW}
                             height="10.8"
-                            rx="3"
-                            fill={isSelected || isHovered ? 'rgba(14, 30, 52, 0.96)' : 'rgba(7, 13, 22, 0.88)'}
-                            stroke={isSelected ? '#18e0e8' : isBookmarked ? '#fbbf24' : 'rgba(35, 58, 86, 0.85)'}
+                            rx="2"
+                            fill={isSelected || isHovered ? 'var(--panel-elev)' : 'var(--slot-bg)'}
+                            fill-opacity={isSelected || isHovered ? '0.96' : '0.9'}
+                            stroke={isSelected ? 'var(--accent)' : isBookmarked ? '#facc15' : 'var(--border-strong)'}
                             stroke-width={isSelected || isHovered ? '0.8' : '0.55'}
                           />
                           <text
                             x="0"
                             y={pillY + 7.6}
                             text-anchor="middle"
-                            fill={node.isExternal ? '#94a3b8' : isSelected || isHovered ? '#ffffff' : '#e2e8f0'}
+                            fill={node.isExternal ? 'var(--muted)' : isSelected || isHovered ? '#ffffff' : 'var(--text)'}
                             font-size="6.6"
                             font-weight={node.isMain || isSelected ? '700' : '500'}
                           >
@@ -2075,7 +2090,7 @@ export default function QuestbookPanel({
             {/* Empty / Loading Overlay */}
             {(loadingGraph || visibleNodes.length === 0) && (
               <div
-                style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(7,13,22,0.65);pointer-events:none"
+                style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(15,18,23,0.72);pointer-events:none"
               >
                 <span class="muted">
                   {loadingGraph
@@ -2091,17 +2106,17 @@ export default function QuestbookPanel({
 
             {/* Legend Bar */}
             <div
-              style="position:absolute;left:8px;bottom:8px;display:flex;align-items:center;gap:10px;padding:5px 9px;background:rgba(9,17,28,0.88);border:1px solid var(--border);border-radius:7px;font-size:11px;pointer-events:none;flex-wrap:wrap"
+              style="position:absolute;left:8px;bottom:8px;display:flex;align-items:center;gap:10px;padding:5px 9px;background:var(--panel-alt);border:1px solid var(--border-strong);border-radius:3px;box-shadow:0 2px 8px rgba(0,0,0,0.45);font-size:11px;pointer-events:none;flex-wrap:wrap"
             >
-              <span style="color:#4ade80">● {isEn ? 'Done' : '已完成'}</span>
-              <span style="color:#fbbf24">● {isEn ? 'Unclaimed' : '待领奖'}</span>
-              <span style="color:#18e0e8">● {isEn ? 'Open' : '可提交'}</span>
-              <span style="color:#94a3b8">● {isEn ? 'Locked' : '未解锁'}</span>
+              <span style="color:#3dd68c">● {isEn ? 'Done' : '已完成'}</span>
+              <span style="color:#facc15">● {isEn ? 'Unclaimed' : '待领奖'}</span>
+              <span style="color:var(--cyan)">● {isEn ? 'Open' : '可提交'}</span>
+              <span style="color:var(--muted)">● {isEn ? 'Locked' : '未解锁'}</span>
               <span class="muted">◆ {isEn ? 'Main' : '主线'}</span>
               <span class="muted">▢ {isEn ? 'Side' : '支线'}</span>
               <span class="muted">┄ {isEn ? 'External' : '跨章'}</span>
               {!forceAllLabels && cam.scale < 0.92 && (
-                <span style="color:var(--cyan)">
+                <span style="color:var(--accent)">
                   {isEn ? 'Zoom ≥92% or hover for names' : '放大≥92%或悬停查看名称'}
                 </span>
               )}
@@ -2110,10 +2125,10 @@ export default function QuestbookPanel({
             {/* Quest List Drawer Overlay (任务列表抽屉) */}
             {drawerOpen && (
               <div
-                style="position:absolute;top:0;right:0;bottom:0;width:280px;max-width:85%;background:rgba(13,22,36,0.97);border-left:1px solid var(--cyan);padding:10px;display:flex;flex-direction:column;gap:7px;z-index:20;box-shadow:-6px 0 24px rgba(0,0,0,0.6)"
+                style="position:absolute;top:0;right:0;bottom:0;width:280px;max-width:85%;background:var(--panel);border-left:2px solid var(--accent);padding:10px;display:flex;flex-direction:column;gap:7px;z-index:20;box-shadow:-8px 0 24px rgba(0,0,0,0.65)"
               >
                 <div class="row" style="justify-content:space-between">
-                  <strong style="font-size:13px;color:var(--cyan)">{isEn ? 'Chapter Quest List' : '章节任务列表'}</strong>
+                  <strong style="font-size:13px;color:var(--accent)">{isEn ? 'Chapter Quest List' : '章节任务列表'}</strong>
                   <button class="btn btn-xs" onClick={() => setDrawerOpen(false)}>✕</button>
                 </div>
                 <input
@@ -2216,7 +2231,7 @@ export default function QuestbookPanel({
                     <button
                       type="button"
                       class={`btn btn-xs ${bookmarks.has(detail.questId) ? 'active' : ''}`}
-                      style={bookmarks.has(detail.questId) ? 'border-color:#fbbf24;color:#fbbf24;flex-shrink:0' : 'flex-shrink:0'}
+                      style="flex-shrink:0"
                       title={isEn ? 'Track / Bookmark Quest' : '加入/取消任务追踪'}
                       onClick={() => toggleBookmark(detail.questId)}
                     >
@@ -2247,7 +2262,7 @@ export default function QuestbookPanel({
               {/* BQ Rich Text Description */}
               {detail.description && (
                 <div
-                  style="background:#09111d;border:1px solid var(--border);border-radius:8px;padding:9px 11px;font-size:12.5px;line-height:1.55;max-height:200px;overflow-y:auto"
+                  style="background:var(--slot-bg);border-top:2px solid var(--slot-lo);border-left:2px solid var(--slot-lo);border-right:1px solid var(--slot-hi);border-bottom:1px solid var(--slot-hi);border-radius:3px;padding:9px 11px;font-size:12.5px;line-height:1.55;max-height:200px;overflow-y:auto"
                 >
                   {renderBqRichText(detail.description)}
                 </div>
@@ -2267,7 +2282,7 @@ export default function QuestbookPanel({
                           key={pr.questId}
                           type="button"
                           class="btn btn-xs"
-                          style={`border-color:${pm.stroke}77;color:${pm.textColor};display:inline-flex;align-items:center;gap:4px;max-width:100%`}
+                          style={`border-color:${pm.border};color:${pm.textColor};display:inline-flex;align-items:center;gap:4px;max-width:100%`}
                           onClick={() => navigateToQuest(pr.questId, pr.lineId)}
                         >
                           <span>{pr.status === 'COMPLETED' ? '✓' : '●'}</span>
@@ -2296,7 +2311,7 @@ export default function QuestbookPanel({
                           key={dep.questId}
                           type="button"
                           class="btn btn-xs"
-                          style={`border-color:${dm.stroke}66;color:${dm.textColor};display:inline-flex;align-items:center;gap:4px;max-width:100%`}
+                          style={`border-color:${dm.border};color:${dm.textColor};display:inline-flex;align-items:center;gap:4px;max-width:100%`}
                           onClick={() => navigateToQuest(dep.questId, dep.lineId)}
                         >
                           <span>→</span>
@@ -2314,7 +2329,7 @@ export default function QuestbookPanel({
               {/* Tasks Section */}
               <div style="border-top:1px solid var(--border);padding-top:10px">
                 <div class="row" style="justify-content:space-between;margin-bottom:8px">
-                  <strong style="font-size:13px;color:var(--cyan)">
+                  <strong style="font-size:13px;color:var(--accent)">
                     {isEn ? `Tasks (${detail.tasks.length})` : `提交任务 (${detail.tasks.length})`}
                   </strong>
                   {!isGuest && (
@@ -2345,7 +2360,7 @@ export default function QuestbookPanel({
                     {detail.tasks.map((task) => (
                       <div
                         key={task.taskIndex}
-                        style="background:#0a1220;border:1px solid var(--border);border-radius:8px;padding:9px 10px"
+                        style="background:var(--panel-alt);border:1px solid var(--border);border-radius:3px;padding:9px 10px"
                       >
                         <div class="row" style="justify-content:space-between;margin-bottom:6px">
                           <div class="row" style="gap:6px">
@@ -2371,7 +2386,7 @@ export default function QuestbookPanel({
                             {!isGuest && (
                               <button
                                 class="btn btn-xs primary"
-                                style="background:#059669;border-color:#34d399;color:#fff;flex-shrink:0"
+                                style="background:linear-gradient(180deg,#15803d,#166534);border-color:var(--green);color:#f0fdf4;flex-shrink:0"
                                 disabled={
                                   browsingMode ||
                                   task.completed ||
@@ -2400,7 +2415,7 @@ export default function QuestbookPanel({
                                 return (
                                   <div
                                     key={`${req.key}:${ri}`}
-                                    style="background:#070d16;border:1px solid var(--border);border-radius:6px;padding:7px 8px"
+                                    style="background:var(--slot-bg);border:1px solid var(--border);border-radius:3px;padding:7px 8px"
                                   >
                                     <div class="row" style="justify-content:space-between;gap:6px;margin-bottom:4px;flex-wrap:nowrap">
                                       <div class="row" style="gap:6px;min-width:0;flex:1;flex-wrap:nowrap">
@@ -2444,7 +2459,7 @@ export default function QuestbookPanel({
                                       <button
                                         type="button"
                                         class="btn btn-xs"
-                                        style="padding:1px 6px;font-size:10.5px;border-color:rgba(24,224,232,0.45);color:var(--cyan)"
+                                        style="padding:1px 6px;font-size:10.5px;border-color:rgba(56,189,248,0.5);color:var(--cyan)"
                                         onClick={() => jumpToNei('output', req)}
                                       >
                                         {isEn ? 'R Recipe' : 'R 查配方'}
@@ -2452,7 +2467,7 @@ export default function QuestbookPanel({
                                       <button
                                         type="button"
                                         class="btn btn-xs"
-                                        style="padding:1px 5px;font-size:10.5px;border-color:rgba(245,185,66,0.45);color:var(--amber)"
+                                        style="padding:1px 5px;font-size:10.5px;border-color:rgba(240,173,56,0.5);color:var(--amber)"
                                         title={isEn ? 'Find recipes using this item (U)' : '查看该物品的用途 (U)'}
                                         onClick={() => jumpToNei('input', req)}
                                       >
@@ -2523,7 +2538,7 @@ export default function QuestbookPanel({
                     {detail.rewards.map((rw) => (
                       <div
                         key={rw.rewardIndex}
-                        style="background:#0a1220;border:1px solid var(--border);border-radius:8px;padding:9px 10px"
+                        style="background:var(--panel-alt);border:1px solid var(--border);border-radius:3px;padding:9px 10px"
                       >
                         <div class="row" style="justify-content:space-between;margin-bottom:6px">
                           <strong style="font-size:12.5px">{rw.title}</strong>
@@ -2638,7 +2653,7 @@ export default function QuestbookPanel({
 
                 {!detail.canClaimToAe && detail.status === 'UNCLAIMED' && (
                   <div
-                    style="background:rgba(245,185,66,0.1);border:1px solid rgba(245,185,66,0.45);border-radius:8px;padding:8px 10px;font-size:12px;color:var(--amber);margin-bottom:8px;line-height:1.45"
+                    style="background:var(--accent-dim);border:1px solid rgba(240,173,56,0.5);border-left:3px solid var(--amber);border-radius:3px;padding:8px 10px;font-size:12px;color:var(--amber);margin-bottom:8px;line-height:1.45"
                   >
                     {detail.claimBlockReason ||
                       (isEn
@@ -2649,7 +2664,7 @@ export default function QuestbookPanel({
 
                 {!isGuest && (
                   <button
-                    class="btn primary"
+                    class={`btn ${detail.canClaimToAe && detail.status === 'UNCLAIMED' ? 'accent' : 'primary'}`}
                     style="width:100%"
                     disabled={browsingMode || !detail.canClaimToAe || detail.status !== 'UNCLAIMED' || claiming}
                     onClick={handleClaimToAe}

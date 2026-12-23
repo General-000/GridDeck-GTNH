@@ -1,10 +1,18 @@
 import { ComponentType } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { socket } from './core/GridDeckSocket';
 import { getPanel, PanelErrorBoundary, PanelProps, registerPanel, RouteHint, RtsFocusTarget } from './core/panelRegistry';
 import { HelloMessage, isProtocolCompatible, NetworkDirectoryItem, ScaleReportMessage, TierPreset } from './core/protocol';
 import { t } from './core/i18n';
-import { applyThemeToDocument, DashboardWidgetConfig, loadUiPrefs, saveUiPrefs, THEME_PRESETS, ThemePresetId, UiPrefs } from './core/uiPrefs';
+import {
+  applyThemeToDocument,
+  DashboardWidgetConfig,
+  loadUiPrefs,
+  saveUiPrefs,
+  THEME_PRESETS,
+  ThemePresetId,
+  UiPrefs
+} from './core/uiPrefs';
 import { LoginView } from './shell/LoginView';
 import { CustomTierDrawer } from './shell/CustomTierDrawer';
 import { Icon } from './shell/icons';
@@ -87,15 +95,14 @@ interface NavItemDef {
   icon: string;
   section: 'overview' | 'ae' | 'gt' | 'collab' | 'system';
   opOnly?: boolean;
-  waveBadge?: string;
 }
 
 const NAV_ITEMS: NavItemDef[] = [
-  // Overview & GridDeck Exclusive 3D RTS + Vehicles
+  // Overview & 3D Command
   { id: 'dashboard', icon: 'dashboard', section: 'overview' },
   { id: 'rts', icon: 'rts', section: 'overview' },
   { id: 'vehicles', icon: 'vehicles', section: 'overview' },
-  // AE2 & Logistics (all LIVE in Wave 2)
+  // AE2 & Logistics
   { id: 'storage', icon: 'storage', section: 'ae' },
   { id: 'fluids', icon: 'fluids', section: 'ae' },
   { id: 'essentia', icon: 'essentia', section: 'ae' },
@@ -103,15 +110,15 @@ const NAV_ITEMS: NavItemDef[] = [
   { id: 'topology', icon: 'topology', section: 'ae' },
   { id: 'patterns', icon: 'patterns', section: 'ae' },
   { id: 'ordering', icon: 'ordering', section: 'ae' },
-  // GregTech & Industry (ALL LIVE in Wave 3)
+  // GregTech & Industry
   { id: 'power', icon: 'power', section: 'gt' },
   { id: 'gt', icon: 'gt', section: 'gt' },
   { id: 'recipes', icon: 'recipes', section: 'gt' },
+  { id: 'quests', icon: 'quests', section: 'gt' },
+  { id: 'planner', icon: 'planner', section: 'gt' },
   { id: 'scanner', icon: 'scanner', section: 'gt' },
   { id: 'monitors', icon: 'monitors', section: 'gt' },
-  { id: 'planner', icon: 'planner', section: 'gt' },
-  { id: 'quests', icon: 'quests', section: 'gt' },
-  // Collab & AI (ALL LIVE in v2.0.0)
+  // Collab & AI
   { id: 'chat', icon: 'chat', section: 'collab' },
   { id: 'ai', icon: 'ai', section: 'collab' },
   { id: 'alerts', icon: 'alerts', section: 'collab' },
@@ -122,12 +129,27 @@ const NAV_ITEMS: NavItemDef[] = [
 
 const TIER_ORDER: TierPreset[] = ['L1', 'L2', 'L3'];
 
+function PixelGdEmblem() {
+  return (
+    <div class="logo" aria-hidden="true">
+      <svg width="18" height="18" viewBox="0 0 18 18" shape-rendering="crispEdges">
+        <rect x="1" y="1" width="6" height="6" fill="var(--accent)" />
+        <rect x="9" y="1" width="8" height="4" fill="var(--cyan)" />
+        <rect x="1" y="9" width="8" height="8" fill="#3a4252" />
+        <rect x="3" y="11" width="4" height="4" fill="var(--green)" />
+        <rect x="11" y="7" width="6" height="10" fill="var(--accent)" opacity="0.82" />
+        <rect x="13" y="9" width="2" height="6" fill="var(--slot-bg)" />
+      </svg>
+    </div>
+  );
+}
+
 export function App() {
   const [booted, setBooted] = useState(false);
   const [authed, setAuthed] = useState(false);
   const [allowLocal, setAllowLocal] = useState(false);
   const [wsEndpoint, setWsEndpoint] = useState('');
-  const [modVersion, setModVersion] = useState('2.0.0');
+  const [modVersion, setModVersion] = useState('2.2.0');
 
   const [prefs, setPrefs] = useState<UiPrefs>(() => loadUiPrefs());
   const [wsStatus, setWsStatus] = useState<'connecting' | 'open' | 'closed'>('closed');
@@ -141,13 +163,35 @@ export function App() {
   const [effectiveParams, setEffectiveParams] = useState<Record<string, Record<string, unknown>>>({});
   const [scales, setScales] = useState<ScaleReportMessage[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [quickMenuOpen, setQuickMenuOpen] = useState(false);
   const [toast, setToast] = useState('');
-  const [bwText, setBwText] = useState('0 KB/s');
+  const [bwText, setBwText] = useState('0.0 KB/s · 0ms');
+  const [rttMs, setRttMs] = useState(0);
+
+  const quickMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     applyThemeToDocument(prefs);
     saveUiPrefs(prefs);
   }, [prefs]);
+
+  useEffect(() => {
+    if (!quickMenuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (quickMenuRef.current && !quickMenuRef.current.contains(e.target as Node)) {
+        setQuickMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setQuickMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [quickMenuOpen]);
 
   async function checkMe() {
     try {
@@ -198,11 +242,15 @@ export function App() {
           }
         }
       } else if (msg.type === 'capabilities') {
-        setHello((prev) => prev ? {
-          ...prev,
-          extensions: (msg.extensions as HelloMessage['extensions']) || prev.extensions,
-          capabilities: (msg.capabilities as string[]) || prev.capabilities
-        } : prev);
+        setHello((prev) =>
+          prev
+            ? {
+                ...prev,
+                extensions: (msg.extensions as HelloMessage['extensions']) || prev.extensions,
+                capabilities: (msg.capabilities as string[]) || prev.capabilities
+              }
+            : prev
+        );
       } else if (msg.type === 'extension.state') {
         setToast(`扩展 ${String(msg.id)} 状态变为 ${String(msg.state)}${msg.reason ? `: ${String(msg.reason)}` : ''}`);
       } else if (msg.type === 'scale.report') {
@@ -223,12 +271,13 @@ export function App() {
             new Notification(`GridDeck [${sev}] ${title}`, { body });
           }
         } catch {
-          // ignore notification API errors in headless or blocked environments
+          // ignore notification API errors
         }
       }
     });
     socket.connect(wsEndpoint);
     const statTimer = window.setInterval(() => {
+      setRttMs(socket.lastRttMs);
       setBwText(`${(socket.bytesInLastSec / 1024).toFixed(1)} KB/s · ${socket.lastRttMs}ms`);
     }, 1000);
 
@@ -270,6 +319,7 @@ export function App() {
   function navigate(navId: string, hint?: RouteHint) {
     setActiveNav(navId);
     setRouteHint(hint);
+    setQuickMenuOpen(false);
   }
 
   function focusInRts(target: RtsFocusTarget) {
@@ -286,8 +336,27 @@ export function App() {
     }
   }
 
+  function toggleSection(secKey: string) {
+    setPrefs((p) => ({
+      ...p,
+      collapsedSections: {
+        ...p.collapsedSections,
+        [secKey]: !p.collapsedSections[secKey]
+      }
+    }));
+  }
+
   if (!booted) {
-    return <div class="login-wrap"><div class="muted">正在连接 GridDeck…</div></div>;
+    return (
+      <div class="login-wrap">
+        <div class="card" style="padding:18px 24px">
+          <div class="row" style="gap:10px">
+            <PixelGdEmblem />
+            <span class="muted">正在连接 GridDeck 工业中枢…</span>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   if (!authed) {
@@ -297,6 +366,8 @@ export function App() {
   const maxRank = hello ? (hello.serverLimits.maxTier === 'L1' ? 1 : hello.serverLimits.maxTier === 'L2' ? 2 : 3) : 3;
   const activeScale = scales[0] || null;
   const activeExtSet = new Set((hello?.extensions || []).filter((e) => e.state === 'ENABLED').map((e) => e.id));
+  const currentNavDef = NAV_ITEMS.find((it) => it.id === activeNav);
+  const isEn = prefs.lang === 'en';
 
   const sharedPanelProps: PanelProps = {
     hello: hello!,
@@ -349,7 +420,14 @@ export function App() {
           <LazyPanel
             key="lazy-settings"
             loader={loadSettingsPanel}
-            props={{ ...sharedPanelProps, prefs, onUpdatePrefs: (next: UiPrefs) => setPrefs(next) }}
+            props={{
+              ...sharedPanelProps,
+              prefs,
+              onUpdatePrefs: (next: UiPrefs) => setPrefs(next),
+              onApplyTier: (preset: TierPreset) => void applyTier(preset),
+              onToggleFullscreen: toggleFullscreen,
+              maxRank
+            }}
           />
         </PanelErrorBoundary>
       );
@@ -377,7 +455,6 @@ export function App() {
       );
     }
 
-    // Wave 3 & Wave 4 Panels: Recipes, Questbook, Planner, Monitor Binding, Chat, Alerts
     const extDedicatedMap: Record<string, { extId: string; loader: () => Promise<{ default: ComponentType<PanelProps> }> }> = {
       recipes: { extId: 'recipe', loader: loadRecipesPanel },
       quests: { extId: 'quest', loader: loadQuestbookPanel },
@@ -399,16 +476,12 @@ export function App() {
       );
     }
 
-    // Wave 2 Dedicated GT Panels (ext.gt)
     if (activeNav === 'power' || activeNav === 'gt' || activeNav === 'scanner') {
       if (!activeExtSet.has('gt')) {
         return <div class="card muted">扩展 <code>gt</code> 当前未启用，可在管理控制台启用。</div>;
       }
-      const gtLoader = activeNav === 'power'
-        ? loadGtPowerPanel
-        : activeNav === 'gt'
-          ? loadGtMachinesPanel
-          : loadGtScannerPanel;
+      const gtLoader =
+        activeNav === 'power' ? loadGtPowerPanel : activeNav === 'gt' ? loadGtMachinesPanel : loadGtScannerPanel;
       return (
         <PanelErrorBoundary key={`gt-${activeNav}`} panelKey={`gt-${activeNav}`}>
           <LazyPanel key={`lazy-gt-${activeNav}`} loader={gtLoader} props={sharedPanelProps} />
@@ -416,7 +489,6 @@ export function App() {
       );
     }
 
-    // Wave 2 Dedicated AE2 Panels (ext.ae)
     if (activeNav === 'storage') {
       if (!activeExtSet.has('ae')) {
         return <div class="card muted">扩展 <code>ae</code> 当前未启用，可在管理控制台启用。</div>;
@@ -462,15 +534,17 @@ export function App() {
     { key: 'system', i18nKey: 'sec.system' }
   ];
 
+  const isWideView = activeNav === 'rts' || activeNav === 'quests' || activeNav === 'topology';
+
   return (
     <div class="gd-shell">
       <aside class={`gd-sidebar ${prefs.sidebarCollapsed ? 'collapsed' : ''}`}>
         <div class="gd-sidebar-brand">
-          <div class="logo">GD</div>
+          <PixelGdEmblem />
           {!prefs.sidebarCollapsed && (
-            <div style="overflow:hidden">
-              <div class="gd-brand-text">GridDeck Web</div>
-              <div class="muted" style="font-size:11px">v{modVersion}</div>
+            <div style="overflow:hidden;line-height:1.18">
+              <div class="gd-brand-text">GridDeck</div>
+              <div class="gd-brand-ver">GTNH v{modVersion}</div>
             </div>
           )}
         </div>
@@ -479,47 +553,67 @@ export function App() {
           {sections.map((sec) => {
             const items = NAV_ITEMS.filter((it) => it.section === sec.key && (!it.opOnly || hello?.user.op));
             if (items.length === 0) return null;
+            const isGroupCollapsed = !prefs.sidebarCollapsed && Boolean(prefs.collapsedSections[sec.key]);
+            const hasActiveChild = items.some((it) => it.id === activeNav);
+
             return (
               <div key={sec.key} class="gd-nav-group">
-                {!prefs.sidebarCollapsed && <div class="gd-nav-sec">{t(prefs.lang, sec.i18nKey)}</div>}
-                {items.map((it) => (
+                {!prefs.sidebarCollapsed && (
                   <button
-                    key={it.id}
-                    class={`gd-nav-item ${activeNav === it.id ? 'active' : ''}`}
-                    title={t(prefs.lang, `nav.${it.id}`)}
-                    onClick={() => navigate(it.id)}
+                    type="button"
+                    class="gd-nav-sec-btn"
+                    onClick={() => toggleSection(sec.key)}
+                    style={hasActiveChild && isGroupCollapsed ? 'color:var(--accent)' : ''}
                   >
-                    <Icon name={it.icon} size={15} />
-                    {!prefs.sidebarCollapsed && (
-                      <>
-                        <span class="gd-nav-label">{t(prefs.lang, `nav.${it.id}`)}</span>
-                        {it.waveBadge && <span class="gd-wave-tag">{it.waveBadge}</span>}
-                      </>
-                    )}
+                    <span>{t(prefs.lang, sec.i18nKey)}</span>
+                    <span style="font-size:10px;opacity:0.75">{isGroupCollapsed ? '▸' : '▾'}</span>
                   </button>
-                ))}
+                )}
+                {!isGroupCollapsed &&
+                  items.map((it) => (
+                    <button
+                      key={it.id}
+                      type="button"
+                      class={`gd-nav-item ${activeNav === it.id ? 'active' : ''}`}
+                      title={t(prefs.lang, `nav.${it.id}`)}
+                      onClick={() => navigate(it.id)}
+                    >
+                      <Icon name={it.icon} size={15} />
+                      {!prefs.sidebarCollapsed && <span class="gd-nav-label">{t(prefs.lang, `nav.${it.id}`)}</span>}
+                    </button>
+                  ))}
               </div>
             );
           })}
         </nav>
 
-        <button
-          class="gd-collapse-btn"
-          title={prefs.sidebarCollapsed ? '展开侧栏' : '收起侧栏'}
-          onClick={() => setPrefs((p) => ({ ...p, sidebarCollapsed: !p.sidebarCollapsed }))}
-        >
-          <Icon name={prefs.sidebarCollapsed ? 'chevronRight' : 'chevronLeft'} size={15} />
-        </button>
+        <div class="gd-sidebar-footer">
+          <button
+            type="button"
+            class="gd-collapse-btn"
+            title={prefs.sidebarCollapsed ? (isEn ? 'Expand sidebar' : '展开侧栏') : isEn ? 'Collapse sidebar' : '收起侧栏'}
+            onClick={() => setPrefs((p) => ({ ...p, sidebarCollapsed: !p.sidebarCollapsed }))}
+          >
+            <Icon name={prefs.sidebarCollapsed ? 'chevronRight' : 'chevronLeft'} size={14} />
+            {!prefs.sidebarCollapsed && <span>{isEn ? 'Collapse' : '收起菜单'}</span>}
+          </button>
+        </div>
       </aside>
 
       <div class="gd-main-col">
+        {/* Slim 46px Industrial Topbar: Page Title + Network Selector | Status + User + Quick Settings */}
         <header class="gd-topbar">
-          <div class="row" style="gap:8px">
+          <div class="gd-topbar-left">
+            <div class="gd-topbar-crumb">
+              {currentNavDef && <Icon name={currentNavDef.icon} size={15} />}
+              <span>{t(prefs.lang, `nav.${activeNav}`)}</span>
+            </div>
+
             <select
               class="gd-net-select"
               value={selectedNetworkId}
               onChange={(e) => setSelectedNetworkId((e.target as HTMLSelectElement).value)}
-              title="切换当前活跃网络"
+              title={isEn ? 'Switch active AE/Base network' : '切换当前活跃网络'}
             >
               <option value="">{t(prefs.lang, 'noNetwork')}</option>
               {networks.map((n) => (
@@ -528,103 +622,172 @@ export function App() {
                 </option>
               ))}
             </select>
-            <button class="btn btn-icon" title={t(prefs.lang, 'refreshNetworks')} onClick={refreshNetworks}>
-              <Icon name="refresh" size={14} />
+
+            <button type="button" class="btn btn-icon" title={t(prefs.lang, 'refreshNetworks')} onClick={refreshNetworks}>
+              <Icon name="refresh" size={13} />
             </button>
-            <button
-              class="btn btn-icon"
-              title="快捷跳转 3D 指挥沙盘"
-              onClick={() => navigate('rts')}
-            >
-              <Icon name="rts" size={14} />
-            </button>
-            {activeScale && (
-              <span class="badge b-info" style="font-size:11px">
-                {activeScale.ext}:{activeScale.level.toUpperCase()}
-              </span>
+
+            {prefs.browsingMode && (
+              <button
+                type="button"
+                class="badge b-warn"
+                style="cursor:pointer"
+                title={isEn ? 'Click to exit Browsing Mode' : '点击退出只读浏览模式'}
+                onClick={() => setPrefs((p) => ({ ...p, browsingMode: false }))}
+              >
+                {isEn ? 'READ-ONLY' : '浏览模式'} ✕
+              </button>
             )}
           </div>
 
-          <div class="row" style="gap:6px">
-            {/* Tier Governor compact switcher */}
-            <div class="gd-seg">
-              {TIER_ORDER.map((tier, idx) => (
-                <button
-                  key={tier}
-                  class={`gd-seg-btn ${tierPreset === tier ? 'active' : ''}`}
-                  disabled={idx + 1 > maxRank}
-                  onClick={() => applyTier(tier)}
-                >
-                  {tier}
-                </button>
-              ))}
-              <button class={`gd-seg-btn ${tierPreset === 'CUSTOM' ? 'active' : ''}`} onClick={() => setDrawerOpen(true)}>
-                C
-              </button>
-            </div>
-
-            {/* Theme Preset selector */}
-            <select
-              class="gd-preset-select"
-              value={prefs.theme}
-              onChange={(e) => setPrefs((p) => ({ ...p, theme: (e.target as HTMLSelectElement).value as ThemePresetId }))}
-              title={t(prefs.lang, 'preset')}
+          <div class="gd-topbar-right" ref={quickMenuRef}>
+            <span
+              class={`gd-conn-pill ${wsStatus === 'open' ? 'ok' : 'warn'}`}
+              title={`${bwText} · Tier ${tierPreset}${activeScale ? ` · ${activeScale.ext}:${activeScale.level}` : ''}`}
             >
-              {THEME_PRESETS.map((tp) => (
-                <option key={tp.id} value={tp.id}>
-                  {prefs.lang === 'en' ? tp.labelEn : tp.labelZh}
-                </option>
-              ))}
-            </select>
-
-            {/* Browsing Mode toggle */}
-            <button
-              class={`btn btn-icon ${prefs.browsingMode ? 'active' : ''}`}
-              title={t(prefs.lang, 'browsingMode')}
-              onClick={() => setPrefs((p) => ({ ...p, browsingMode: !p.browsingMode }))}
-            >
-              <Icon name="monitors" size={14} />
-            </button>
-
-            {/* Language 中 / EN */}
-            <div class="gd-seg">
-              <button
-                class={`gd-seg-btn ${prefs.lang === 'zh' ? 'active' : ''}`}
-                onClick={() => setPrefs((p) => ({ ...p, lang: 'zh' }))}
-              >
-                中
-              </button>
-              <button
-                class={`gd-seg-btn ${prefs.lang === 'en' ? 'active' : ''}`}
-                onClick={() => setPrefs((p) => ({ ...p, lang: 'en' }))}
-              >
-                EN
-              </button>
-            </div>
-
-            <span class="muted mono-sm" style="font-size:11.5px">{bwText}</span>
-
-            <span class={`gd-conn-pill ${wsStatus === 'open' ? 'ok' : 'warn'}`}>
               <span class="gd-conn-dot" />
-              {wsStatus === 'open' ? t(prefs.lang, 'connected') : wsStatus === 'connecting' ? t(prefs.lang, 'connecting') : t(prefs.lang, 'disconnected')}
+              <span>
+                {wsStatus === 'open'
+                  ? `${t(prefs.lang, 'connected')}${rttMs > 0 ? ` · ${rttMs}ms` : ''}`
+                  : wsStatus === 'connecting'
+                    ? t(prefs.lang, 'connecting')
+                    : t(prefs.lang, 'disconnected')}
+              </span>
             </span>
-
-            <button class="btn btn-icon" title={t(prefs.lang, 'fullscreen')} onClick={toggleFullscreen}>
-              <Icon name="expand" size={14} />
-            </button>
 
             <span class={`badge ${hello?.user.role === 'GUEST' ? 'b-warn' : hello?.user.op ? 'b-info' : ''}`}>
               {hello?.user.name || '…'}
+              {hello?.user.op ? ' · OP' : hello?.user.role === 'GUEST' ? ' · GUEST' : ''}
             </span>
-            <button class="btn btn-xs" onClick={logout}>{t(prefs.lang, 'logout')}</button>
+
+            <button
+              type="button"
+              class={`btn btn-icon ${quickMenuOpen ? 'active' : ''}`}
+              title={isEn ? 'Quick Preferences (Theme / Lang / Tier)' : '快捷偏好（主题 / 语言 / 带宽档位 / 全屏）'}
+              onClick={() => setQuickMenuOpen((v) => !v)}
+            >
+              <Icon name="settings" size={14} />
+            </button>
+
+            <button type="button" class="btn btn-xs" onClick={logout}>
+              {t(prefs.lang, 'logout')}
+            </button>
+
+            {quickMenuOpen && (
+              <div class="gd-quick-popover">
+                <div class="gd-quick-row">
+                  <strong style="font-size:12.5px;color:var(--accent)">
+                    {isEn ? 'Quick Controls' : '中枢快捷控制'}
+                  </strong>
+                  <span class="muted mono-sm" style="font-size:11px">{bwText}</span>
+                </div>
+
+                <div class="gd-quick-divider" />
+
+                <div class="gd-quick-row">
+                  <span class="muted">{isEn ? 'Theme' : '界面主题'}</span>
+                  <select
+                    style="padding:3px 7px;font-size:12px;max-width:168px"
+                    value={prefs.theme}
+                    onChange={(e) => setPrefs((p) => ({ ...p, theme: (e.target as HTMLSelectElement).value as ThemePresetId }))}
+                  >
+                    {THEME_PRESETS.map((tp) => (
+                      <option key={tp.id} value={tp.id}>
+                        {isEn ? tp.labelEn : tp.labelZh}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div class="gd-quick-row">
+                  <span class="muted">{isEn ? 'Language' : '界面语言'}</span>
+                  <div class="gd-seg">
+                    <button
+                      type="button"
+                      class={`gd-seg-btn ${prefs.lang === 'zh' ? 'active' : ''}`}
+                      onClick={() => setPrefs((p) => ({ ...p, lang: 'zh' }))}
+                    >
+                      中
+                    </button>
+                    <button
+                      type="button"
+                      class={`gd-seg-btn ${prefs.lang === 'en' ? 'active' : ''}`}
+                      onClick={() => setPrefs((p) => ({ ...p, lang: 'en' }))}
+                    >
+                      EN
+                    </button>
+                  </div>
+                </div>
+
+                <div class="gd-quick-row">
+                  <span class="muted">{isEn ? 'Bandwidth Tier' : '传输档位'}</span>
+                  <div class="gd-seg">
+                    {TIER_ORDER.map((tier, idx) => (
+                      <button
+                        key={tier}
+                        type="button"
+                        class={`gd-seg-btn ${tierPreset === tier ? 'active' : ''}`}
+                        disabled={idx + 1 > maxRank}
+                        onClick={() => void applyTier(tier)}
+                      >
+                        {tier}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      class={`gd-seg-btn ${tierPreset === 'CUSTOM' ? 'active' : ''}`}
+                      onClick={() => {
+                        setQuickMenuOpen(false);
+                        setDrawerOpen(true);
+                      }}
+                    >
+                      C
+                    </button>
+                  </div>
+                </div>
+
+                <div class="gd-quick-row">
+                  <label class="rts-check" style="font-size:12px">
+                    <input
+                      type="checkbox"
+                      checked={prefs.browsingMode}
+                      onChange={(e) => setPrefs((p) => ({ ...p, browsingMode: (e.target as HTMLInputElement).checked }))}
+                    />
+                    <span>{isEn ? 'Read-Only Browsing' : '只读浏览模式'}</span>
+                  </label>
+                  <button type="button" class="btn btn-xs" onClick={toggleFullscreen}>
+                    <Icon name="expand" size={12} />
+                    <span>{t(prefs.lang, 'fullscreen')}</span>
+                  </button>
+                </div>
+
+                <div class="gd-quick-divider" />
+
+                <div class="gd-quick-row">
+                  <button
+                    type="button"
+                    class="btn btn-xs"
+                    style="width:100%"
+                    onClick={() => navigate('settings')}
+                  >
+                    {isEn ? 'Open Full Settings →' : '打开完整系统设置 →'}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </header>
 
-        <main class={`gd-content ${activeNav === 'rts' ? 'content-wide' : ''}`}>
+        <main class={`gd-content ${isWideView ? 'content-wide' : ''}`}>
           {toast && (
-            <div class="card" style="border-color:var(--amber);padding:10px 14px;display:flex;justify-content:space-between;align-items:center">
+            <div
+              class="card"
+              style="border-color:var(--amber);border-left:3px solid var(--amber);padding:9px 13px;display:flex;justify-content:space-between;align-items:center;gap:10px"
+            >
               <span>{toast}</span>
-              <button class="btn btn-xs" onClick={() => setToast('')}>知道了</button>
+              <button type="button" class="btn btn-xs" onClick={() => setToast('')}>
+                {isEn ? 'Dismiss' : '知道了'}
+              </button>
             </div>
           )}
           {renderMainContent()}

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { socket } from '../../core/GridDeckSocket';
 import { PanelProps } from '../../core/panelRegistry';
+import { Icon } from '../../shell/icons';
 import { AeSlotGrid, AeStackEntry } from './AeSlotGrid';
 import { AeTerminalBar, AeTerminalInfo } from './AeTerminalBar';
 import { AeMetricsMiniChart, AeMetricsPoint } from './AeMetricsMiniChart';
@@ -41,7 +42,7 @@ const PIN_KEY = 'griddeck_ae_pins';
 
 type AeSubTab = 'storage' | 'crafting' | 'pattern' | 'interfaces' | 'cpus' | 'history';
 
-export default function AeTerminalPanel({ hello, tierPreset, effectiveParams, selectedNetworkId, routeHint }: PanelProps) {
+export default function AeTerminalPanel({ hello, tierPreset, effectiveParams, selectedNetworkId, routeHint, onSelectNetwork }: PanelProps) {
   const [available, setAvailable] = useState(true);
   const [networks, setNetworks] = useState<AeNetworkSummary[]>([]);
   const [bridgeId, setBridgeId] = useState(selectedNetworkId || '');
@@ -281,9 +282,17 @@ export default function AeTerminalPanel({ hello, tierPreset, effectiveParams, se
 
   if (!available) {
     return (
-      <div class="card">
-        <h3>AE 终端（ext.ae）未就绪</h3>
-        <p class="muted">服务端未检测到 Applied Energistics 2 或 API 探针已降级。</p>
+      <div class="card" style="border-left:3px solid var(--amber)">
+        <div class="gd-page-title" style="margin-bottom:6px">
+          <Icon name="storage" size={17} />
+          <span>AE 终端（ext.ae）未就绪</span>
+        </div>
+        <div
+          class="muted"
+          style="background:var(--slot-bg);border-top:2px solid var(--slot-lo);border-left:2px solid var(--slot-lo);border-right:1px solid var(--slot-hi);border-bottom:1px solid var(--slot-hi);border-radius:3px;padding:12px 14px"
+        >
+          服务端未检测到 Applied Energistics 2 或 API 探针已降级。
+        </div>
       </div>
     );
   }
@@ -337,25 +346,28 @@ export default function AeTerminalPanel({ hello, tierPreset, effectiveParams, se
     };
   }
 
-  return (
-    <div>
-      <div class="card">
-        <div class="row" style="justify-content:space-between;margin-bottom:10px">
-          <div class="row">
-            <h3 style="margin:0">AE 终端（AE-3）</h3>
-            <select value={bridgeId} onChange={(e) => setBridgeId((e.target as HTMLSelectElement).value)}>
-              {networks.length === 0 && <option value="">未发现 AE 网络中枢</option>}
-              {networks.map((n) => (
-                <option key={n.bridgeId} value={n.bridgeId}>
-                  {n.name} ({n.active ? '在线' : '离线'})
-                </option>
-              ))}
-            </select>
-            <button class="btn" onClick={loadNetworks}>刷新网络</button>
-            {bridgeId && <button class="btn" onClick={renameCurrent}>重命名</button>}
-          </div>
+  const isNetOnline = overview ? overview.active && overview.powered : networks.length > 0;
+  const totalStoredCount = syncMode === 'paged' ? pagedTotal : itemsMap.size;
 
-          <div class="row">
+  return (
+    <div style="min-width:0">
+      {/* GTNH Industrial Page Banner */}
+      <div class="gd-page-banner">
+        <div style="min-width:0">
+          <div class="gd-page-title">
+            <span
+              class="gd-live-dot"
+              style={isNetOnline ? '' : 'background:var(--amber);box-shadow:0 0 6px var(--amber)'}
+            />
+            <Icon name="storage" size={18} />
+            <span>AE2 ME 存储与终端中枢</span>
+            {overview && (
+              <span class={`badge ${isNetOnline ? 'b-ok' : 'b-warn'}`}>
+                {overview.active ? (overview.powered ? 'ONLINE' : 'NO POWER') : 'OFFLINE'}
+              </span>
+            )}
+          </div>
+          <div class="row" style="gap:6px;margin-top:4px">
             <span class={`badge ${syncMode === 'paged' ? 'b-warn' : 'b-ok'}`}>
               {syncMode === 'paged' ? 'L1/MEGA 服务端分页' : '增量 Delta 实时'}
             </span>
@@ -364,43 +376,78 @@ export default function AeTerminalPanel({ hello, tierPreset, effectiveParams, se
                 <span class="badge b-info">{overview.avgPowerUsage} AE/t</span>
                 <span class="badge">节点 {overview.nodeCount}</span>
                 <span class="badge">种类 {overview.entryCount}</span>
+                <span class="badge">D{overview.dim} ({overview.x}, {overview.y}, {overview.z})</span>
               </>
             )}
           </div>
         </div>
 
-        <div class="row" style="justify-content:space-between;margin-bottom:10px">
+        <div class="row" style="gap:6px">
+          <select
+            class="gd-net-select"
+            value={bridgeId}
+            onChange={(e) => {
+              const v = (e.target as HTMLSelectElement).value;
+              setBridgeId(v);
+              onSelectNetwork?.(v);
+            }}
+          >
+            {networks.length === 0 && <option value="">未发现 AE 网络中枢</option>}
+            {networks.map((n) => (
+              <option key={n.bridgeId} value={n.bridgeId}>
+                {n.name} ({n.active ? '在线' : '离线'})
+              </option>
+            ))}
+          </select>
+          <button class="btn btn-xs primary" onClick={loadNetworks}>
+            <Icon name="refresh" size={12} />
+            <span>刷新网络</span>
+          </button>
+          {bridgeId && (
+            <button class="btn btn-xs" onClick={renameCurrent}>
+              重命名
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Compact Industrial Casing: Terminal Bus + Power Sparkline + Sub-Tabs */}
+      <div class="card" style="padding:10px 13px">
+        <div class="row" style="justify-content:space-between;gap:10px;margin-bottom:9px">
           <AeTerminalBar terminals={terminals} />
           <AeMetricsMiniChart points={metrics} />
         </div>
 
-        <div class="row" style="border-top:1px solid var(--border);padding-top:10px;justify-content:space-between">
-          <div class="row">
-            <button class={`btn ${subTab === 'storage' ? 'active' : ''}`} onClick={() => setSubTab('storage')}>
+        <div
+          class="gd-tabbar"
+          style="margin-bottom:0;border-bottom:none;padding-bottom:0;padding-top:9px;border-top:1px solid var(--border);justify-content:space-between"
+        >
+          <div class="row" style="gap:4px">
+            <button class={`gd-tab ${subTab === 'storage' ? 'active' : ''}`} onClick={() => setSubTab('storage')}>
               存储终端
             </button>
             {canWorkbench && (
-              <button class={`btn ${subTab === 'crafting' ? 'active' : ''}`} onClick={() => setSubTab('crafting')}>
+              <button class={`gd-tab ${subTab === 'crafting' ? 'active' : ''}`} onClick={() => setSubTab('crafting')}>
                 {terminalAccess && !terminalAccess.craftingUnlocked ? '🔒 ' : ''}合成终端 (3×3)
               </button>
             )}
             {canPattern && (
-              <button class={`btn ${subTab === 'pattern' ? 'active' : ''}`} onClick={() => setSubTab('pattern')}>
+              <button class={`gd-tab ${subTab === 'pattern' ? 'active' : ''}`} onClick={() => setSubTab('pattern')}>
                 {terminalAccess && !terminalAccess.patternUnlocked ? '🔒 ' : ''}样板终端
               </button>
             )}
             {canInterfaces && (
-              <button class={`btn ${subTab === 'interfaces' ? 'active' : ''}`} onClick={() => setSubTab('interfaces')}>
+              <button class={`gd-tab ${subTab === 'interfaces' ? 'active' : ''}`} onClick={() => setSubTab('interfaces')}>
                 ME 接口与样板
               </button>
             )}
             {canCpuRead && (
-              <button class={`btn ${subTab === 'cpus' ? 'active' : ''}`} onClick={() => setSubTab('cpus')}>
+              <button class={`gd-tab ${subTab === 'cpus' ? 'active' : ''}`} onClick={() => setSubTab('cpus')}>
                 合成 CPU
               </button>
             )}
             {canHistory && (
-              <button class={`btn ${subTab === 'history' ? 'active' : ''}`} onClick={() => setSubTab('history')}>
+              <button class={`gd-tab ${subTab === 'history' ? 'active' : ''}`} onClick={() => setSubTab('history')}>
                 下单历史
               </button>
             )}
@@ -408,8 +455,7 @@ export default function AeTerminalPanel({ hello, tierPreset, effectiveParams, se
 
           {isOp && terminalAccess && (
             <button
-              class={`btn ${terminalAccess.requirePhysicalTerminal ? '' : 'active'}`}
-              style="font-size:12px"
+              class={`btn btn-xs ${terminalAccess.requirePhysicalTerminal ? '' : 'accent'}`}
               onClick={() => togglePhysicalTerminalRequirement(!terminalAccess.requirePhysicalTerminal)}
               title="切换是否必须游戏内接驳在线的 ME 合成/样板/接口终端才解锁对应网页功能"
             >
@@ -420,62 +466,132 @@ export default function AeTerminalPanel({ hello, tierPreset, effectiveParams, se
       </div>
 
       {notice && (
-        <div class="card" style="border-color:var(--cyan);display:flex;justify-content:space-between;align-items:center">
+        <div
+          class="card"
+          style="border-color:var(--accent);border-left:3px solid var(--accent);padding:9px 13px;display:flex;justify-content:space-between;align-items:center;gap:10px"
+        >
           <span>{notice}</span>
-          <button class="btn" onClick={() => setNotice('')}>关闭</button>
+          <button class="btn btn-xs" onClick={() => setNotice('')}>✕</button>
         </div>
       )}
 
       {networks.length === 0 ? (
         <div class="card">
-          <p>游戏内尚未放置 <strong>AE 网络中枢（GridDeck）</strong> 方块。</p>
-          <p class="muted">请在游戏内紧贴任意 ME 线缆或 ME 控制器放置 <code>griddeck:ae_bridge</code>，然后点上方「刷新网络」。</p>
+          <div
+            style="background:var(--slot-bg);border-top:2px solid var(--slot-lo);border-left:2px solid var(--slot-lo);border-right:1px solid var(--slot-hi);border-bottom:1px solid var(--slot-hi);border-radius:3px;padding:18px 16px;text-align:center"
+          >
+            <p style="margin:0 0 6px">游戏内尚未放置 <strong>AE 网络中枢（GridDeck）</strong> 方块。</p>
+            <p class="muted" style="margin:0">
+              请在游戏内紧贴任意 ME 线缆或 ME 控制器放置 <code>griddeck:ae_bridge</code>，然后点击上方「刷新网络」。
+            </p>
+          </div>
         </div>
       ) : (
         <>
           {subTab === 'storage' && (
-            <div class="card">
-              <div class="row" style="justify-content:space-between;margin-bottom:10px">
-                <div class="row">
-                  <input
-                    type="text"
-                    style="width:240px"
-                    placeholder="搜索中英文/拼音首字母 (如 fzzp / iron)…"
-                    value={query}
-                    onInput={(e) => { setQuery((e.target as HTMLInputElement).value); setPage(1); }}
-                    onCompositionEnd={(e) => { setQuery((e.target as HTMLInputElement).value); setPage(1); }}
-                  />
-                  <button class={`btn ${stackFilter === 'all' ? 'active' : ''}`} onClick={() => { setStackFilter('all'); setPage(1); }}>全部</button>
-                  {stackTypes.map((st) => (
+            <div class="card" style="min-width:0">
+              {/* Compact Recessed AE2 Terminal Toolbar */}
+              <div
+                style="background:var(--panel-alt);border:1px solid var(--border);border-radius:3px;padding:8px 10px;margin-bottom:9px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;min-width:0"
+              >
+                <div class="row" style="gap:6px;flex:1 1 320px;min-width:0">
+                  <div style="position:relative;flex:1 1 200px;min-width:150px;max-width:320px">
+                    <input
+                      type="text"
+                      style="width:100%;padding-right:26px"
+                      placeholder="搜索中英文/拼音首字母 (如 fzzp / iron)…"
+                      value={query}
+                      onInput={(e) => { setQuery((e.target as HTMLInputElement).value); setPage(1); }}
+                      onCompositionEnd={(e) => { setQuery((e.target as HTMLInputElement).value); setPage(1); }}
+                    />
+                    {query && (
+                      <button
+                        type="button"
+                        title="清空搜索"
+                        onClick={() => { setQuery(''); setPage(1); }}
+                        style="position:absolute;right:5px;top:50%;transform:translateY(-50%);border:none;background:transparent;color:var(--muted);cursor:pointer;font-size:12px;padding:2px 4px"
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+
+                  <div class="gd-seg">
                     <button
-                      key={st.id}
-                      class={`btn ${stackFilter === st.id ? 'active' : ''}`}
-                      onClick={() => { setStackFilter(st.id); setPage(1); }}
+                      type="button"
+                      class={`gd-seg-btn ${stackFilter === 'all' ? 'active' : ''}`}
+                      onClick={() => { setStackFilter('all'); setPage(1); }}
                     >
-                      {st.displayName}
+                      全部
                     </button>
-                  ))}
-                  <button class={`btn ${craftableOnly ? 'active' : ''}`} onClick={() => { setCraftableOnly(!craftableOnly); setPage(1); }}>
-                    仅可合成 +
+                    {stackTypes.map((st) => (
+                      <button
+                        type="button"
+                        key={st.id}
+                        class={`gd-seg-btn ${stackFilter === st.id ? 'active' : ''}`}
+                        onClick={() => { setStackFilter(st.id); setPage(1); }}
+                      >
+                        {st.displayName}
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    class={`btn btn-xs ${craftableOnly ? 'accent' : ''}`}
+                    onClick={() => { setCraftableOnly(!craftableOnly); setPage(1); }}
+                  >
+                    + 仅可合成
                   </button>
                 </div>
 
-                <div class="row">
-                  <select value={sortBy} onChange={(e) => setSortBy((e.target as HTMLSelectElement).value as 'count' | 'name' | 'flow')}>
+                <div class="row" style="gap:6px">
+                  <select
+                    style="padding:4px 8px;font-size:12px"
+                    value={sortBy}
+                    onChange={(e) => setSortBy((e.target as HTMLSelectElement).value as 'count' | 'name' | 'flow')}
+                  >
                     <option value="count">按数量</option>
                     <option value="name">按名称</option>
                     <option value="flow">按速率</option>
                   </select>
-                  <button class="btn" onClick={() => setSortDir(sortDir === 'desc' ? 'asc' : 'desc')}>
+                  <button
+                    type="button"
+                    class="btn btn-xs"
+                    onClick={() => setSortDir(sortDir === 'desc' ? 'asc' : 'desc')}
+                  >
                     {sortDir === 'desc' ? '降序 ↓' : '升序 ↑'}
                   </button>
-                  <button class="btn" onClick={() => setViewMode(viewMode === 'grid' ? 'list' : 'grid')}>
-                    {viewMode === 'grid' ? '切换列表' : '切换方格'}
-                  </button>
+                  <div class="gd-seg">
+                    <button
+                      type="button"
+                      class={`gd-seg-btn ${viewMode === 'grid' ? 'active' : ''}`}
+                      onClick={() => setViewMode('grid')}
+                    >
+                      方格
+                    </button>
+                    <button
+                      type="button"
+                      class={`gd-seg-btn ${viewMode === 'list' ? 'active' : ''}`}
+                      onClick={() => setViewMode('list')}
+                    >
+                      列表
+                    </button>
+                  </div>
                 </div>
               </div>
 
-              {loading && <div class="muted" style="margin-bottom:8px">同步 ME 存储中…</div>}
+              {/* Compact Terminal Status Readout */}
+              <div class="row" style="justify-content:space-between;margin-bottom:8px;font-size:11.5px">
+                <span class="muted mono-sm">
+                  {loading
+                    ? '同步 ME 存储中…'
+                    : `显示 ${displayedItems.length} / ${totalStoredCount} 项${pinnedKeys.size > 0 ? ` · 置顶 ${pinnedKeys.size}` : ''}`}
+                </span>
+                <span class="muted" style="font-size:11.5px">
+                  提示：中键快速下单 · 右键操作菜单
+                </span>
+              </div>
 
               <AeSlotGrid
                 items={displayedItems}
@@ -491,10 +607,13 @@ export default function AeTerminalPanel({ hello, tierPreset, effectiveParams, se
               />
 
               {syncMode === 'paged' && pagedTotal > pageSize && (
-                <div class="row" style="justify-content:center;margin-top:12px">
-                  <button class="btn" disabled={page <= 1} onClick={() => setPage(page - 1)}>上一页</button>
-                  <span class="muted">第 {page} / {Math.ceil(pagedTotal / pageSize)} 页（共 {pagedTotal} 项）</span>
-                  <button class="btn" disabled={page * pageSize >= pagedTotal} onClick={() => setPage(page + 1)}>下一页</button>
+                <div
+                  class="row"
+                  style="justify-content:center;margin-top:10px;padding-top:10px;border-top:1px solid var(--border)"
+                >
+                  <button class="btn btn-xs" disabled={page <= 1} onClick={() => setPage(page - 1)}>上一页</button>
+                  <span class="badge">第 {page} / {Math.ceil(pagedTotal / pageSize)} 页 · 共 {pagedTotal} 项</span>
+                  <button class="btn btn-xs" disabled={page * pageSize >= pagedTotal} onClick={() => setPage(page + 1)}>下一页</button>
                 </div>
               )}
             </div>

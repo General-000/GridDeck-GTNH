@@ -71,22 +71,30 @@ interface SyncProgress {
   phase: string;
 }
 
-const GT_TIERS: Array<{ maxEut: number; name: string; color: string }> = [
-  { maxEut: 8, name: 'ULV', color: '#94a3b8' },
-  { maxEut: 32, name: 'LV', color: '#cbd5e1' },
-  { maxEut: 128, name: 'MV', color: '#fb923c' },
-  { maxEut: 512, name: 'HV', color: '#facc15' },
-  { maxEut: 2048, name: 'EV', color: '#a855f7' },
-  { maxEut: 8192, name: 'IV', color: '#38bdf8' },
-  { maxEut: 32768, name: 'LuV', color: '#f472b6' },
-  { maxEut: 131072, name: 'ZPM', color: '#22d3ee' },
-  { maxEut: 524288, name: 'UV', color: '#34d399' },
-  { maxEut: 2097152, name: 'UHV', color: '#f87171' },
-  { maxEut: 8388608, name: 'UEV', color: '#c084fc' },
-  { maxEut: 33554432, name: 'UIV', color: '#60a5fa' },
-  { maxEut: 134217728, name: 'UMV', color: '#fbbf24' },
-  { maxEut: 536870912, name: 'UXV', color: '#fb7185' },
-  { maxEut: Number.POSITIVE_INFINITY, name: 'MAX', color: '#e879f9' }
+interface VoltageTierInfo {
+  maxEut: number;
+  name: string;
+  color: string;
+  border: string;
+  bg: string;
+}
+
+const GT_TIERS: VoltageTierInfo[] = [
+  { maxEut: 8, name: 'ULV', color: 'var(--gt-ulv)', border: 'rgba(156, 163, 175, 0.55)', bg: 'rgba(156, 163, 175, 0.12)' },
+  { maxEut: 32, name: 'LV', color: 'var(--gt-lv)', border: 'rgba(212, 212, 216, 0.55)', bg: 'rgba(212, 212, 216, 0.12)' },
+  { maxEut: 128, name: 'MV', color: 'var(--gt-mv)', border: 'rgba(245, 158, 11, 0.55)', bg: 'rgba(245, 158, 11, 0.12)' },
+  { maxEut: 512, name: 'HV', color: 'var(--gt-hv)', border: 'rgba(250, 204, 21, 0.55)', bg: 'rgba(250, 204, 21, 0.12)' },
+  { maxEut: 2048, name: 'EV', color: 'var(--gt-ev)', border: 'rgba(56, 189, 248, 0.55)', bg: 'rgba(56, 189, 248, 0.12)' },
+  { maxEut: 8192, name: 'IV', color: 'var(--gt-iv)', border: 'rgba(74, 222, 128, 0.55)', bg: 'rgba(74, 222, 128, 0.12)' },
+  { maxEut: 32768, name: 'LuV', color: 'var(--gt-luv)', border: 'rgba(244, 114, 182, 0.55)', bg: 'rgba(244, 114, 182, 0.12)' },
+  { maxEut: 131072, name: 'ZPM', color: 'var(--gt-zpm)', border: 'rgba(192, 132, 252, 0.55)', bg: 'rgba(192, 132, 252, 0.12)' },
+  { maxEut: 524288, name: 'UV', color: 'var(--gt-uv)', border: 'rgba(45, 212, 191, 0.55)', bg: 'rgba(45, 212, 191, 0.12)' },
+  { maxEut: 2097152, name: 'UHV', color: 'var(--gt-uhv)', border: 'rgba(239, 68, 68, 0.55)', bg: 'rgba(239, 68, 68, 0.12)' },
+  { maxEut: 8388608, name: 'UEV', color: '#a78bfa', border: 'rgba(167, 139, 250, 0.55)', bg: 'rgba(167, 139, 250, 0.12)' },
+  { maxEut: 33554432, name: 'UIV', color: '#60a5fa', border: 'rgba(96, 165, 250, 0.55)', bg: 'rgba(96, 165, 250, 0.12)' },
+  { maxEut: 134217728, name: 'UMV', color: '#fbbf24', border: 'rgba(251, 191, 36, 0.55)', bg: 'rgba(251, 191, 36, 0.12)' },
+  { maxEut: 536870912, name: 'UXV', color: '#fb7185', border: 'rgba(251, 113, 133, 0.55)', bg: 'rgba(251, 113, 133, 0.12)' },
+  { maxEut: Number.POSITIVE_INFINITY, name: 'MAX', color: '#e879f9', border: 'rgba(232, 121, 249, 0.6)', bg: 'rgba(232, 121, 249, 0.14)' }
 ];
 
 // Core GTNH machine category priority + fallback Chinese labels when server lang sync is pending
@@ -211,12 +219,13 @@ function parseServerMeta(raw: unknown): ServerRecipeMeta {
   };
 }
 
-function getVoltageTier(eut: number): { name: string; color: string } | null {
+function getVoltageTier(eut: number): Pick<VoltageTierInfo, 'name' | 'color' | 'border' | 'bg'> | null {
   if (!eut || eut <= 0) return null;
   for (const t of GT_TIERS) {
-    if (eut <= t.maxEut) return { name: t.name, color: t.color };
+    if (eut <= t.maxEut) return { name: t.name, color: t.color, border: t.border, bg: t.bg };
   }
-  return { name: 'MAX', color: '#e879f9' };
+  const last = GT_TIERS[GT_TIERS.length - 1];
+  return { name: last.name, color: last.color, border: last.border, bg: last.bg };
 }
 
 function formatDuration(ticks: number, isEn: boolean): string {
@@ -294,10 +303,11 @@ function stackMatchesFocusedKey(s: RecipeStack, focusedKey?: string): boolean {
   return strip(s.key) === strip(focusedKey);
 }
 
-function NeiProgressArrow({ activeColor = '#18e0e8' }: { activeColor?: string }) {
+function NeiProgressArrow({ activeColor = 'var(--accent)' }: { activeColor?: string }) {
   return (
     <svg width="46" height="18" viewBox="0 0 46 18" style="display:block;flex-shrink:0">
-      <line x1="2" y1="9" x2="36" y2="9" stroke={activeColor} stroke-width="2.2" stroke-linecap="round" opacity="0.85" />
+      <line x1="2" y1="9" x2="35" y2="9" stroke="var(--border-strong)" stroke-width="3.2" stroke-linecap="square" />
+      <line x1="2" y1="9" x2="35" y2="9" stroke={activeColor} stroke-width="2" stroke-linecap="square" opacity="0.92" />
       <polygon points="34,3.5 44,9 34,14.5" fill={activeColor} />
     </svg>
   );
@@ -1336,7 +1346,7 @@ export default function RecipesPanel({
           </div>
 
           <div class="nei-process-center" style="min-width:86px">
-            <NeiProgressArrow activeColor="#38bdf8" />
+            <NeiProgressArrow activeColor="var(--cyan)" />
             <span class="muted" style="font-size:11px">
               {isEn ? '3×3 Craft' : '3×3 合成'}
             </span>
@@ -1384,8 +1394,8 @@ export default function RecipesPanel({
           </div>
 
           <div class="nei-process-center" style="min-width:92px">
-            <NeiProgressArrow activeColor="#fb923c" />
-            <span class="mono-sm" style="font-size:11px;color:#fb923c">
+            <NeiProgressArrow activeColor="var(--gt-mv)" />
+            <span class="mono-sm" style="font-size:11px;color:var(--gt-mv)">
               {(dur / 20).toFixed(1)}s
             </span>
           </div>
@@ -1437,7 +1447,7 @@ export default function RecipesPanel({
           )}
           {fluidInputs.length > 0 && (
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-              <span class="muted" style="font-size:10.5px;color:#67e8f9">
+              <span class="muted" style="font-size:10.5px;color:var(--cyan)">
                 {isEn ? 'Fluid In' : '流体输入'}
               </span>
               <div class="nei-slot-group">
@@ -1460,18 +1470,18 @@ export default function RecipesPanel({
 
         {/* CENTER: NEI Progress Arrow + Voltage Tier + Duration + Total EU + Furnace Heat */}
         <div class="nei-process-center">
-          <NeiProgressArrow activeColor={tier?.color || '#18e0e8'} />
+          <NeiProgressArrow activeColor={tier?.color || 'var(--accent)'} />
           <div style="display:flex;align-items:center;justify-content:center;gap:4px;flex-wrap:wrap">
             {tier ? (
               <span
                 class="badge"
-                style={`color:${tier.color};border-color:${tier.color}77;background:${tier.color}18;font-family:var(--mono);font-size:11px;padding:1px 6px`}
+                style={`color:${tier.color};border-color:${tier.border};background:${tier.bg};border-radius:3px;font-family:var(--mono);font-size:11px;padding:1px 6px`}
               >
                 {tier.name} · {formatCompactCount(rec.eut)} EU/t
                 {rec.amps && rec.amps > 1 ? ` ×${rec.amps}A` : ''}
               </span>
             ) : (
-              <span class="badge" style="font-family:var(--mono);font-size:10.5px;padding:1px 6px">
+              <span class="badge" style="border-radius:3px;font-family:var(--mono);font-size:10.5px;padding:1px 6px">
                 0 EU/t
               </span>
             )}
@@ -1487,7 +1497,7 @@ export default function RecipesPanel({
           {isBlast && rec.special > 0 ? (
             <span
               class="badge"
-              style="color:#fb923c;border-color:rgba(251,146,60,0.65);background:rgba(234,88,12,0.16);font-family:var(--mono);font-size:10.5px;padding:1px 6px"
+              style="color:var(--gt-mv);border-color:rgba(245,158,11,0.58);background:rgba(245,158,11,0.14);border-radius:3px;font-family:var(--mono);font-size:10.5px;padding:1px 6px"
             >
               🔥 炉温 {rec.special} K
             </span>
@@ -1522,7 +1532,7 @@ export default function RecipesPanel({
           )}
           {fluidOutputs.length > 0 && (
             <div style="display:flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap">
-              <span class="muted" style="font-size:10.5px;color:#67e8f9">
+              <span class="muted" style="font-size:10.5px;color:var(--cyan)">
                 {isEn ? 'Fluid Out' : '流体输出'}
               </span>
               <div class="nei-slot-group" style="justify-content:flex-end">
@@ -1605,7 +1615,7 @@ export default function RecipesPanel({
 
       {/* Responsive KPI Grid (auto-fit minmax 175px -> zero right-edge overflow at 1280px!) */}
       <div class="gd-recipes-kpi-grid">
-        <div class="gd-kpi-card">
+        <div class="gd-kpi-card" style="border-left:3px solid var(--cyan)">
           <div class="gd-kpi-label">{isEn ? 'Server Recipe Index' : '服务端配方索引'}</div>
           <div class="gd-kpi-big c-cyan" style="font-size:20px">
             {formatExactCount(serverMeta?.totalRecipes || 0)}
@@ -1617,7 +1627,7 @@ export default function RecipesPanel({
           </div>
         </div>
 
-        <div class="gd-kpi-card">
+        <div class="gd-kpi-card" style={`border-left:3px solid ${hasLocalIndex ? 'var(--green)' : 'var(--amber)'}`}>
           <div class="gd-kpi-label">{isEn ? 'Browser IndexedDB Cache' : '浏览器 IndexedDB 缓存'}</div>
           <div class="row" style="justify-content:space-between;align-items:baseline;gap:4px">
             <span class={`gd-kpi-big ${hasLocalIndex ? 'c-ok' : 'c-warn'}`} style="font-size:20px">
@@ -1634,7 +1644,7 @@ export default function RecipesPanel({
           </div>
         </div>
 
-        <div class="gd-kpi-card">
+        <div class="gd-kpi-card" style={`border-left:3px solid ${hasLocalIndex && !needsSync ? 'var(--green)' : needsSync ? 'var(--amber)' : 'var(--cyan)'}`}>
           <div class="gd-kpi-label">{isEn ? 'Sync Status' : '修订同步状态'}</div>
           <div class="row" style="gap:6px;margin-top:2px">
             {hasLocalIndex && !needsSync ? (
@@ -1650,7 +1660,7 @@ export default function RecipesPanel({
           </div>
         </div>
 
-        <div class="gd-kpi-card">
+        <div class="gd-kpi-card" style={`border-left:3px solid ${activeFocus ? 'var(--accent)' : 'var(--gt-zpm)'}`}>
           <div class="gd-kpi-label">{isEn ? 'Query Matches' : '当前匹配与耗时'}</div>
           <div class="row" style="gap:6px;align-items:baseline">
             <span class="gd-kpi-big" style="font-size:20px">
@@ -1678,7 +1688,7 @@ export default function RecipesPanel({
 
       {/* Sync Progress Bar */}
       {syncProg.active && (
-        <div class="card" style="border-color:var(--cyan);background:rgba(24,224,232,0.06)">
+        <div class="card" style="border-color:var(--accent);border-left:3px solid var(--accent);background:var(--panel-alt)">
           <div class="row" style="justify-content:space-between;margin-bottom:8px">
             <div class="row" style="gap:8px;min-width:0">
               <span class="badge b-info">{syncPct}%</span>
@@ -1698,13 +1708,13 @@ export default function RecipesPanel({
       )}
 
       {notice && (
-        <div class="card" style="border-color:var(--cyan);padding:9px 14px;display:flex;justify-content:space-between;align-items:center;gap:8px">
+        <div class="card" style="border-color:var(--accent);border-left:3px solid var(--accent);background:var(--panel-alt);padding:9px 14px;display:flex;justify-content:space-between;align-items:center;gap:8px">
           <span>{notice}</span>
           <button class="btn btn-xs" onClick={() => setNotice('')}>✕</button>
         </div>
       )}
       {err && (
-        <div class="card" style="border-color:var(--red);color:var(--red);padding:9px 14px;display:flex;justify-content:space-between;align-items:center;gap:8px">
+        <div class="card" style="border-color:var(--red);border-left:3px solid var(--red);background:var(--panel-alt);color:var(--red);padding:9px 14px;display:flex;justify-content:space-between;align-items:center;gap:8px">
           <span>{err}</span>
           <button class="btn btn-xs" onClick={() => setErr('')}>✕</button>
         </div>
@@ -1747,12 +1757,18 @@ export default function RecipesPanel({
                     }}
                   >
                     <span
-                      style={`font-family:var(--mono);font-weight:800;font-size:10px;padding:0 4px;border-radius:3px;background:${
+                      style={`font-family:var(--mono);font-weight:800;font-size:10px;padding:0 4px;border-radius:3px;border:1px solid ${
                         item.mode === 'output'
-                          ? 'rgba(24,224,232,0.22)'
+                          ? 'rgba(56,189,248,0.45)'
                           : item.mode === 'input'
-                            ? 'rgba(245,185,66,0.24)'
-                            : 'rgba(148,163,184,0.2)'
+                            ? 'rgba(240,173,56,0.5)'
+                            : 'var(--border-strong)'
+                      };background:${
+                        item.mode === 'output'
+                          ? 'rgba(56,189,248,0.14)'
+                          : item.mode === 'input'
+                            ? 'var(--accent-dim)'
+                            : 'var(--panel-elev)'
                       };color:${item.mode === 'output' ? 'var(--cyan)' : item.mode === 'input' ? 'var(--amber)' : 'var(--text)'}`}
                     >
                       {item.mode === 'output' ? 'R' : item.mode === 'input' ? 'U' : 'Q'}
@@ -2040,14 +2056,21 @@ export default function RecipesPanel({
             const tier = getVoltageTier(rec.eut);
             const catTitle = resolveCatDisplayLabel(rec.cat, rec.catLabel, rec.catEnLabel, isEn);
             return (
-              <div key={rec.id} class="card" style="margin-bottom:0;padding:11px 12px;display:flex;flex-direction:column;gap:8px;min-width:0">
+              <div
+                key={rec.id}
+                class="card"
+                style={`margin-bottom:0;padding:11px 12px;display:flex;flex-direction:column;gap:8px;min-width:0;border-top:2px solid ${tier ? tier.color : 'var(--border-strong)'}`}
+              >
                 <div class="row" style="justify-content:space-between;gap:6px">
                   <span class="badge b-info" style="max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
                     {catTitle}
                   </span>
                   <div class="row" style="gap:4px">
                     {tier && (
-                      <span class="badge" style={`color:${tier.color};border-color:${tier.color}66;font-family:var(--mono);font-size:10.5px`}>
+                      <span
+                        class="badge"
+                        style={`color:${tier.color};border-color:${tier.border};background:${tier.bg};border-radius:3px;font-family:var(--mono);font-size:10.5px`}
+                      >
                         {tier.name} · {formatCompactCount(rec.eut)} EU/t
                       </span>
                     )}
@@ -2076,7 +2099,7 @@ export default function RecipesPanel({
                       <span class="muted mono-sm" style="font-size:11px">+{rec.inputs.length - 6}</span>
                     )}
                   </div>
-                  <span style="color:var(--cyan);font-weight:800;font-size:16px">➜</span>
+                  <span style="color:var(--accent);font-weight:800;font-size:16px">➜</span>
                   <div class="nei-slot-group">
                     {rec.outputs.slice(0, 3).map((s, idx) => (
                       <NeiSlot
@@ -2113,10 +2136,15 @@ export default function RecipesPanel({
         /* AUTHENTIC NEI DETAILED MACHINE/CRAFTING VIEW */
         <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(min(440px,100%),1fr));gap:10px;margin-bottom:14px;width:100%">
           {results.map((rec) => {
+            const tier = getVoltageTier(rec.eut);
             const catTitle = resolveCatDisplayLabel(rec.cat, rec.catLabel, rec.catEnLabel, isEn);
             const primaryOut = rec.outputs[0];
             return (
-              <div key={rec.id} class="card" style="margin-bottom:0;padding:12px 14px;display:flex;flex-direction:column;gap:10px;min-width:0">
+              <div
+                key={rec.id}
+                class="card"
+                style={`margin-bottom:0;padding:12px 14px;display:flex;flex-direction:column;gap:10px;min-width:0;border-top:2px solid ${tier ? tier.color : isFurnaceRecipe(rec) ? 'var(--gt-mv)' : 'var(--border-strong)'}`}
+              >
                 {/* Recipe Header */}
                 <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;border-bottom:1px solid var(--border);padding-bottom:7px">
                   <div style="display:flex;align-items:center;gap:7px;min-width:0;flex:1">
@@ -2240,7 +2268,10 @@ export default function RecipesPanel({
                           <div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0">
                             <span class="badge b-info">{catTitle}</span>
                             {tier && (
-                              <span class="badge" style={`color:${tier.color};border-color:${tier.color}66;font-family:var(--mono);font-size:11px`}>
+                              <span
+                                class="badge"
+                                style={`color:${tier.color};border-color:${tier.border};background:${tier.bg};border-radius:3px;font-family:var(--mono);font-size:11px`}
+                              >
                                 {tier.name} {formatCompactCount(rec.eut)} EU/t
                               </span>
                             )}
@@ -2260,7 +2291,7 @@ export default function RecipesPanel({
                                 onLeave={() => setHoveredSlot(null)}
                               />
                             ))}
-                            <span style="color:var(--cyan);font-weight:800">➜</span>
+                            <span style="color:var(--accent);font-weight:800">➜</span>
                             {rec.outputs.map((s, idx) => (
                               <NeiSlot
                                 key={`gout-${idx}`}
@@ -2370,7 +2401,7 @@ export default function RecipesPanel({
             {hoveredSlot.stack.key}
           </div>
 
-          <div style="font-size:11px;color:#93c5fd;margin-top:5px;padding-top:4px;border-top:1px solid var(--border)">
+          <div style="font-size:11px;color:var(--accent);margin-top:5px;padding-top:4px;border-top:1px solid var(--border)">
             {isEn ? 'Left-click / R: Recipes · Right-click / U: Uses' : '左键 / R 查合成 · 右键 / U 查用途'}
           </div>
         </div>

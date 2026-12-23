@@ -2,6 +2,20 @@
 
 All notable changes to **GridDeck（网格中枢）** are documented in this file.
 
+## [2.2.0] - 2026-12-23 (GTNH / MC 像素工业风全面视觉重构 · 精简顶栏与分组可折叠侧栏 · 基地总览仪表盘重做)
+
+### Added & Changed
+- **GTNH / MC 像素工业风设计系统 (`styles.css` + `uiPrefs.ts` + `LoginView.tsx` + `SettingsPanel.tsx`)**：
+  - 全新默认主题 **`GTNH 暗石板工业 (gtnh-slate)`**（深石板灰机壳、24px 细网格背景、MC 3D 凹凸槽位与硬朗 3px 机壳边框、格雷 5U 全电压色阶 `ULV`–`UHV`、分段式能量进度条与 7px 暗色滚动条），同步提供「蒸汽青铜高炉」「AE2 蓝钢量子终端」「高阶紫外黑曜」4 套 GTNH 主题预设。
+  - **精简 46px 单行顶栏 + 分组可折叠侧栏 (`App.tsx`)**：顶栏只保留当前页面标题、活跃网络选择器、连接延迟状态、账号身份与「快捷偏好弹窗」齿轮按钮（一键切换主题/语言/传输档位/只读浏览/全屏）；侧栏支持按 5 大业务分组独立折叠并记忆状态，自定义像素网格 `GD` 工业徽标，显著释放主工作区视野。
+  - 重构 **GTNH 工业终端登录门户 (`LoginView.tsx`)**（顶部格雷电压色带、四角机壳铆钉、三模式凹槽切换与 `/gd` 命令提示）与可视化色块 **系统设置页 (`SettingsPanel.tsx`)**。
+- **基地总览仪表盘重构 (`DashboardPanel.tsx`)**：
+  - 新增顶部 **6 格实时基地状态带**（TPS/MSPT/内存、AE2 存储与 CPU、GT5U 电力与运行/异常机器、BetterQuesting 任务进度与待领奖数、NEI 配方索引规模、实时告警与在线玩家），点击直达对应模块。
+  - 新增 **8 格高频工业快捷启动台**（电压色阶高亮图标一键直达存储、下单、样板、配方、任务书、电力、3D 沙盘与聊天），并扩展模块化拖拽仪表盘支持全部 9 类组件（含 `GT5U 电力与机器` 与 `实时告警中心`）。
+- **高频业务页像素工业风深度统一**：
+  - **AE2 核心终端组**（`AeTerminalPanel`、`AeTerminalBar`、`AeSlotGrid`、`AeOrderingPanel`、`AePatternWorkbenchPanel`）：全面切换为游戏内 AE2 凹陷槽位与暗石板终端面板，重构三栏样板工作台的 3×3 合成 / 9×3 处理面板视觉区分。
+  - **NEI 配方库、BetterQuesting 任务书与聊天页**（`RecipesPanel`、`QuestbookPanel`、`ChatPanel`）：彻底清除旧版赛博暗蓝硬编码配色，落地正统 GT5U 电压徽章色彩、石板网格任务画布与硬朗工业聊天气泡及内联图片框。
+
 ## [2.1.2] - 2026-12-23 (聊天窗口直接内联展示图片 + 2.1.x 双端小版本兼容)
 
 ### Changed

@@ -96,8 +96,52 @@ function asNum(v: unknown, def = 0): number {
   return Number.isFinite(n) ? n : def;
 }
 
-function TinyIcon({ iconKey, label, size = 28 }: { iconKey: string; label: string; size?: number }) {
-  return <GameIcon iconKey={iconKey} label={label} size={size} />;
+const RECESSED_WELL =
+  'background:var(--slot-bg);border-top:2px solid var(--slot-lo);border-left:2px solid var(--slot-lo);border-right:1px solid var(--slot-hi);border-bottom:1px solid var(--slot-hi);border-radius:3px';
+
+function TinyIcon({
+  iconKey,
+  label,
+  size = 28,
+  isFluid = false,
+  isEssentia = false
+}: {
+  iconKey: string;
+  label: string;
+  size?: number;
+  isFluid?: boolean;
+  isEssentia?: boolean;
+}) {
+  return <GameIcon iconKey={iconKey} label={label} size={size} isFluid={isFluid} isEssentia={isEssentia} />;
+}
+
+function MiniSlotBox({
+  iconKey,
+  label,
+  stackType,
+  boxSize = 32,
+  iconSize = 24
+}: {
+  iconKey: string;
+  label: string;
+  stackType?: string;
+  boxSize?: number;
+  iconSize?: number;
+}) {
+  const isFluid = stackType === 'fluid';
+  const isEssentia = stackType === 'essentia';
+  const bg = isFluid
+    ? 'background:linear-gradient(180deg, rgba(56,189,248,0.14), var(--slot-bg))'
+    : isEssentia
+      ? 'background:linear-gradient(180deg, rgba(129,140,248,0.14), var(--slot-bg))'
+      : 'background:var(--slot-bg)';
+  return (
+    <div
+      style={`width:${boxSize}px;height:${boxSize}px;min-width:${boxSize}px;display:inline-flex;align-items:center;justify-content:center;${bg};border-top:2px solid var(--slot-lo);border-left:2px solid var(--slot-lo);border-right:1px solid var(--slot-hi);border-bottom:1px solid var(--slot-hi);border-radius:2px;flex-shrink:0`}
+    >
+      <TinyIcon iconKey={iconKey} label={label} size={iconSize} isFluid={isFluid} isEssentia={isEssentia} />
+    </div>
+  );
 }
 
 export default function AePatternWorkbenchPanel({
@@ -647,22 +691,25 @@ export default function AePatternWorkbenchPanel({
   const selectedIfaceObj = interfaces.find((g) => g.interfaceId === selectedInterfaceId) || null;
 
   return (
-    <div>
+    <div style="min-width:0">
       {/* Banner */}
       <div class="gd-page-banner">
-        <div>
+        <div style="min-width:0">
           <div class="gd-page-title">
             <span class="gd-live-dot" />
             <Icon name="patterns" size={18} />
             <span>{isEn ? 'AE2 3-Pane Pattern Workbench' : 'AE2 三栏专业样板工作台'}</span>
+            <span class={`badge ${mode === 'crafting' ? 'b-warn' : 'b-info'}`}>
+              {mode === 'crafting' ? '3×3 CRAFT' : '9×3 PROC'}
+            </span>
           </div>
-          <div class="muted" style="font-size:12.5px">
+          <div class="muted" style="font-size:12px">
             {isEn
               ? 'Vanilla AE2 + AE2FC pattern authoring: recipe & network browser, in-place overwrite (0 blank patterns), cross-interface slot swap & 54-slot physical buffer.'
               : '纯原版 AE2 + AE2FC 样板工作台：左栏配方/样板检索 · 中栏原槽覆写不耗空白样板 · 右栏跨接口对调与 54 格物理缓存区。'}
           </div>
         </div>
-        <div class="row">
+        <div class="row" style="gap:6px">
           <select
             class="gd-net-select"
             value={bridgeId}
@@ -677,48 +724,81 @@ export default function AePatternWorkbenchPanel({
               <option key={n.bridgeId} value={n.bridgeId}>{n.name}</option>
             ))}
           </select>
-          <button class="btn primary" disabled={loading || !bridgeId} onClick={() => refreshInterfacesAndBuffer(bridgeId)}>
-            {loading ? (isEn ? 'Refreshing…' : '刷新中…') : (isEn ? 'Refresh' : '刷新')}
+          <button class="btn btn-xs primary" disabled={loading || !bridgeId} onClick={() => refreshInterfacesAndBuffer(bridgeId)}>
+            <Icon name="refresh" size={12} />
+            <span>{loading ? (isEn ? 'Refreshing…' : '刷新中…') : (isEn ? 'Refresh' : '刷新')}</span>
           </button>
         </div>
       </div>
 
       {notice && (
-        <div class="card" style="border-color:var(--cyan);padding:9px 14px;display:flex;justify-content:space-between;align-items:center">
+        <div
+          class="card"
+          style="border-color:var(--accent);border-left:3px solid var(--accent);padding:9px 13px;display:flex;justify-content:space-between;align-items:center;gap:10px"
+        >
           <span>{notice}</span>
           <button class="btn btn-xs" onClick={() => setNotice('')}>✕</button>
         </div>
       )}
-      {err && <div class="card" style="border-color:var(--red);color:var(--red);padding:9px 14px">{err}</div>}
+      {err && (
+        <div class="card" style="border-color:var(--red);border-left:3px solid var(--red);color:var(--red);padding:9px 13px">
+          {err}
+        </div>
+      )}
 
       {/* 3-Pane Workspace */}
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:12px;align-items:start">
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:12px;align-items:start;min-width:0">
         {/* LEFT PANE: Recipe Library OR Flattened Network Patterns */}
-        <div class="card" style="margin-bottom:0">
-          <div class="row" style="justify-content:space-between;margin-bottom:8px">
-            <div class="row" style="gap:5px">
-              <button class={`btn btn-xs ${leftTab === 'patterns' ? 'active' : ''}`} onClick={() => setLeftTab('patterns')}>
-                {isEn ? 'Network Patterns' : '网络样板'} ({flattenedPatterns.length})
+        <div class="card" style="margin-bottom:0;min-width:0">
+          <div class="row" style="justify-content:space-between;margin-bottom:8px;gap:6px">
+            <div class="gd-seg">
+              <button
+                type="button"
+                class={`gd-seg-btn ${leftTab === 'patterns' ? 'active' : ''}`}
+                onClick={() => setLeftTab('patterns')}
+              >
+                {isEn ? 'Patterns' : '网络样板'} ({flattenedPatterns.length})
               </button>
-              <button class={`btn btn-xs ${leftTab === 'recipes' ? 'active' : ''}`} onClick={() => setLeftTab('recipes')}>
-                {isEn ? 'Recipe Library' : '配方库'}
+              <button
+                type="button"
+                class={`gd-seg-btn ${leftTab === 'recipes' ? 'active' : ''}`}
+                onClick={() => setLeftTab('recipes')}
+              >
+                {isEn ? 'Recipes' : '配方库'}
               </button>
             </div>
+            <span class="muted mono-sm" style="font-size:11px">
+              {leftTab === 'patterns' ? `${interfaces.length} IFACE` : '3×3 LIB'}
+            </span>
           </div>
 
-          <input
-            type="text"
-            style="width:100%;margin-bottom:8px"
-            placeholder={leftTab === 'recipes' ? (isEn ? 'Search crafting recipes…' : '搜索工作台配方…') : (isEn ? 'Search existing patterns / interfaces…' : '搜索已有样板 / 机器接口 (支持拼音)…')}
-            value={leftQuery}
-            onInput={(e) => setLeftQuery((e.target as HTMLInputElement).value)}
-            onCompositionEnd={(e) => setLeftQuery((e.target as HTMLInputElement).value)}
-          />
+          <div style="position:relative;margin-bottom:8px">
+            <input
+              type="text"
+              style="width:100%;padding-right:26px"
+              placeholder={leftTab === 'recipes' ? (isEn ? 'Search crafting recipes…' : '搜索工作台配方…') : (isEn ? 'Search existing patterns / interfaces…' : '搜索已有样板 / 机器接口 (支持拼音)…')}
+              value={leftQuery}
+              onInput={(e) => setLeftQuery((e.target as HTMLInputElement).value)}
+              onCompositionEnd={(e) => setLeftQuery((e.target as HTMLInputElement).value)}
+            />
+            {leftQuery && (
+              <button
+                type="button"
+                title={isEn ? 'Clear' : '清空'}
+                onClick={() => setLeftQuery('')}
+                style="position:absolute;right:5px;top:50%;transform:translateY(-50%);border:none;background:transparent;color:var(--muted);cursor:pointer;font-size:12px;padding:2px 4px"
+              >
+                ✕
+              </button>
+            )}
+          </div>
 
-          <div style="max-height:540px;overflow-y:auto;display:flex;flex-direction:column;gap:6px">
+          <div
+            style="max-height:540px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;padding:6px;background:var(--panel-alt);border:1px solid var(--border);border-radius:3px"
+          >
             {leftTab === 'patterns' ? (
               flattenedPatterns.length === 0 ? (
-                <div class="muted" style="text-align:center;padding:26px">
+                <div class="muted" style={`${RECESSED_WELL};text-align:center;padding:24px 12px;font-size:12px`}>
                   {isEn ? 'No encoded patterns match query.' : '未找到匹配的网络样板'}
                 </div>
               ) : (
@@ -729,43 +809,60 @@ export default function AePatternWorkbenchPanel({
                     <div
                       key={`${group.interfaceId}:${pattern.slot}`}
                       class={`gd-list-row ${isEditingThis ? 'selected' : ''}`}
-                      style="cursor:pointer"
+                      style="cursor:pointer;padding:6px 8px"
                       onClick={() => loadPatternIntoEditor(group, pattern)}
                     >
                       <div class="row" style="gap:8px;min-width:0;flex:1;flex-wrap:nowrap">
-                        <TinyIcon iconKey={primary?.iconKey || ''} label={primary?.displayName || '?'} size={26} />
-                        <div style="min-width:0">
-                          <div style="font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                        <MiniSlotBox
+                          iconKey={primary?.iconKey || ''}
+                          label={primary?.displayName || '?'}
+                          stackType={primary?.stackType}
+                          boxSize={32}
+                          iconSize={24}
+                        />
+                        <div style="min-width:0;flex:1">
+                          <div style="font-weight:600;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
                             {primary?.displayName || '?'}
                             {primary && primary.count > 1 ? ` ×${formatCompactCount(primary.count, primary.unit)}` : ''}
                           </div>
-                          <div class="muted" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
-                            {group.name} · #{pattern.slot} · {pattern.craftable ? (isEn ? '3×3' : '合成') : (isEn ? 'Proc' : '处理')}
+                          <div class="muted mono-sm" style="font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                            {group.name} · #{pattern.slot}
                           </div>
                         </div>
                       </div>
-                      <span class="badge" style="font-size:10.5px">{isEn ? 'Edit' : '载入'}</span>
+                      <span class={`badge ${pattern.craftable ? 'b-warn' : 'b-info'}`} style="font-size:10px">
+                        {pattern.craftable ? (isEn ? '3×3' : '合成') : (isEn ? 'Proc' : '处理')}
+                      </span>
                     </div>
                   );
                 })
               )
             ) : (
               searchingRecipes ? (
-                <div class="muted" style="text-align:center;padding:24px">{isEn ? 'Searching recipes…' : '正在检索配方…'}</div>
+                <div class="muted" style={`${RECESSED_WELL};text-align:center;padding:22px 12px;font-size:12px`}>
+                  {isEn ? 'Searching recipes…' : '正在检索配方…'}
+                </div>
               ) : recipes.length === 0 ? (
-                <div class="muted" style="text-align:center;padding:24px">{isEn ? 'Type a keyword to search recipes.' : '输入物品关键词检索配方'}</div>
+                <div class="muted" style={`${RECESSED_WELL};text-align:center;padding:22px 12px;font-size:12px`}>
+                  {isEn ? 'Type a keyword to search recipes.' : '输入物品关键词检索配方'}
+                </div>
               ) : (
                 recipes.map((rec) => (
                   <div
                     key={rec.recipeId}
                     class="gd-list-row"
-                    style="cursor:pointer"
+                    style="cursor:pointer;padding:6px 8px"
                     onClick={() => loadRecipeIntoEditor(rec)}
                   >
                     <div class="row" style="gap:8px;min-width:0;flex:1;flex-wrap:nowrap">
-                      <TinyIcon iconKey={rec.output?.iconKey || ''} label={rec.output?.displayName || '?'} size={26} />
-                      <div style="min-width:0">
-                        <div style="font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                      <MiniSlotBox
+                        iconKey={rec.output?.iconKey || ''}
+                        label={rec.output?.displayName || '?'}
+                        boxSize={32}
+                        iconSize={24}
+                      />
+                      <div style="min-width:0;flex:1">
+                        <div style="font-weight:600;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
                           {rec.output?.displayName} ×{rec.output?.count || 1}
                         </div>
                         <div class="muted" style="font-size:11px">
@@ -773,7 +870,7 @@ export default function AePatternWorkbenchPanel({
                         </div>
                       </div>
                     </div>
-                    <span class="badge b-info" style="font-size:10.5px">{isEn ? 'Load' : '载入'}</span>
+                    <span class="badge b-warn" style="font-size:10px">{isEn ? 'Load' : '载入'}</span>
                   </div>
                 ))
               )
@@ -781,167 +878,312 @@ export default function AePatternWorkbenchPanel({
           </div>
         </div>
 
-        {/* CENTER PANE: 3x3 Crafting / 9x3 Processing Editor + Catalog Picker */}
-        <div class="card" style="margin-bottom:0">
-          <div class="row" style="justify-content:space-between;margin-bottom:8px">
+        {/* CENTER PANE: Authentic AE2 Pattern Terminal (3x3 Crafting / 9x3 Processing + Catalog Picker) */}
+        <div class="card" style="margin-bottom:0;min-width:0">
+          {/* Mode Switcher Bar: Clear Visual Separation Crafting (Amber) vs Processing (Cyan) */}
+          <div class="row" style="justify-content:space-between;margin-bottom:9px;gap:6px">
             <div class="row" style="gap:5px">
-              <button class={`btn btn-xs ${mode === 'crafting' ? 'active' : ''}`} onClick={() => setMode('crafting')}>
+              <button
+                type="button"
+                class={`btn btn-xs ${mode === 'crafting' ? 'accent' : ''}`}
+                onClick={() => setMode('crafting')}
+              >
                 {isEn ? '3×3 Crafting' : '3×3 合成样板'}
               </button>
-              <button class={`btn btn-xs ${mode === 'processing' ? 'active' : ''}`} onClick={() => setMode('processing')}>
+              <button
+                type="button"
+                class={`btn btn-xs ${mode === 'processing' ? 'primary' : ''}`}
+                onClick={() => setMode('processing')}
+              >
                 {isEn ? '9×3 Processing (Items+Fluids)' : '9×3 处理样板 (物品+流体)'}
               </button>
             </div>
             {editingTarget && (
-              <button class="btn btn-xs" onClick={() => setEditingTarget(null)}>
+              <button type="button" class="btn btn-xs" onClick={() => setEditingTarget(null)}>
                 {isEn ? 'New Pattern' : '切回新建'}
               </button>
             )}
           </div>
 
           {editingTarget && (
-            <div class="gd-list-row selected" style="margin-bottom:10px;font-size:12px">
-              <span>
-                {isEn ? 'In-place target:' : '原槽位编辑目标：'}
-                <strong class="c-cyan"> {editingTarget.interfaceName} #{editingTarget.slot}</strong>
+            <div
+              class="gd-list-row selected"
+              style="margin-bottom:9px;font-size:12px;border-left:3px solid var(--accent)"
+            >
+              <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                {isEn ? 'In-place target:' : '原槽位编辑：'}
+                <strong class="c-accent"> {editingTarget.interfaceName} #{editingTarget.slot}</strong>
               </span>
-              <span class="gd-pill pill-ok">{isEn ? '0 Blank Patterns' : '不耗空白样板'}</span>
+              <span class="gd-pill pill-ok">{isEn ? '0 Blank' : '不耗空白样板'}</span>
             </div>
           )}
 
-          {mode === 'crafting' ? (
-            <div style="margin-bottom:10px">
-              <div class="row" style="gap:16px;justify-content:center;padding:6px 0">
-                <div class="ae-craft-3x3">
-                  {craftGrid.map((cell, idx) => (
-                    <div
-                      key={idx}
-                      class={`ae-slot ${selectedCraftSlot === idx ? 'selected' : ''}`}
-                      title={cell ? `${cell.displayName} (${isEn ? 'Right-click to clear' : '右键清空'})` : `#${idx + 1}`}
-                      onClick={() => setSelectedCraftSlot(idx)}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        setCraftGrid((p) => { const n = p.slice(); n[idx] = null; return n; });
-                      }}
-                    >
-                      {cell ? (
-                        <TinyIcon iconKey={cell.iconKey} label={cell.displayName} size={34} />
-                      ) : (
-                        <span class="muted" style="font-size:11px">{idx + 1}</span>
-                      )}
-                    </div>
-                  ))}
+          {/* Authentic AE2 Terminal Faceplate Well */}
+          <div
+            style={`background:var(--panel-alt);border:1px solid var(--border);border-top:2px solid ${mode === 'crafting' ? 'var(--accent)' : 'var(--cyan)'};border-radius:3px;padding:11px;margin-bottom:10px;box-shadow:inset 1px 1px 0 var(--bevel-hi), inset -1px -1px 0 var(--bevel-lo)`}
+          >
+            {mode === 'crafting' ? (
+              <div>
+                <div class="row" style="justify-content:space-between;margin-bottom:8px">
+                  <span class="badge b-warn">
+                    {isEn ? 'CRAFTING MATRIX · 3×3' : '工作台合成矩阵 · 3×3'}
+                  </span>
+                  <button type="button" class="btn btn-xs" onClick={() => setCraftGrid(Array(9).fill(null))}>
+                    {isEn ? 'Clear 3×3' : '清空 3×3'}
+                  </button>
                 </div>
-                <div style="font-size:20px;color:var(--cyan)">➜</div>
-                <div style="display:flex;flex-direction:column;align-items:center;gap:4px;min-width:96px">
-                  <div class={`ae-slot ${craftPreview?.valid ? 'pinned' : ''}`} style="width:64px;height:64px">
-                    {craftPreview?.valid && craftPreview.output ? (
-                      <>
-                        <TinyIcon iconKey={craftPreview.output.iconKey} label={craftPreview.output.displayName} size={36} />
-                        <span class="ae-slot-count">×{craftPreview.output.count}</span>
-                      </>
-                    ) : (
-                      <span class="muted" style="font-size:11px">{isEn ? 'None' : '无配方'}</span>
+
+                {/* Recessed 3x3 Input Grid -> Arrow -> Recessed Output Slot */}
+                <div class="row" style="gap:14px;justify-content:center;align-items:center;padding:6px 0">
+                  <div style={`${RECESSED_WELL};padding:6px;background:var(--panel)`}>
+                    <div class="ae-craft-3x3">
+                      {craftGrid.map((cell, idx) => (
+                        <div
+                          key={idx}
+                          class={`ae-slot ${selectedCraftSlot === idx ? 'selected' : ''}`}
+                          title={cell ? `${cell.displayName} (${isEn ? 'Right-click to clear' : '右键清空'})` : `#${idx + 1}`}
+                          onClick={() => setSelectedCraftSlot(idx)}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            setCraftGrid((p) => { const n = p.slice(); n[idx] = null; return n; });
+                          }}
+                        >
+                          {cell ? (
+                            <TinyIcon iconKey={cell.iconKey} label={cell.displayName} size={34} />
+                          ) : (
+                            <span class="muted mono-sm" style="font-size:10.5px;opacity:0.55">{idx + 1}</span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Industrial Crafting Arrow */}
+                  <div
+                    style={`display:flex;flex-direction:column;align-items:center;gap:2px;color:${craftPreview?.valid ? 'var(--accent)' : 'var(--muted)'}`}
+                    aria-hidden="true"
+                  >
+                    <svg width="28" height="22" viewBox="0 0 28 22" fill="none">
+                      <path
+                        d="M2 8H16V3L26 11L16 19V14H2V8Z"
+                        fill="currentColor"
+                        opacity={craftPreview?.valid ? '0.92' : '0.38'}
+                      />
+                    </svg>
+                    <span class="mono-sm" style="font-size:9.5px;letter-spacing:0.04em">
+                      {craftPreview?.valid ? 'VALID' : '3×3'}
+                    </span>
+                  </div>
+
+                  {/* Double-Framed Recessed Output Slot */}
+                  <div style="display:flex;flex-direction:column;align-items:center;gap:5px;min-width:96px">
+                    <div
+                      style={`padding:4px;background:var(--panel);border:1px solid ${craftPreview?.valid ? 'var(--accent)' : 'var(--border-strong)'};border-radius:3px;box-shadow:inset 1px 1px 0 var(--bevel-hi), inset -1px -1px 0 var(--bevel-lo)`}
+                    >
+                      <div class={`ae-slot ${craftPreview?.valid ? 'pinned' : ''}`} style="width:64px;height:64px">
+                        {craftPreview?.valid && craftPreview.output ? (
+                          <>
+                            <TinyIcon iconKey={craftPreview.output.iconKey} label={craftPreview.output.displayName} size={38} />
+                            <span class="ae-slot-count">×{craftPreview.output.count}</span>
+                          </>
+                        ) : (
+                          <span class="muted" style="font-size:11px">{isEn ? 'None' : '无配方'}</span>
+                        )}
+                      </div>
+                    </div>
+                    <div
+                      class="muted"
+                      style="font-size:11.5px;text-align:center;max-width:112px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
+                      title={craftPreview?.output?.displayName || ''}
+                    >
+                      {craftPreview?.output?.displayName || (isEn ? 'Output Preview' : '合成预览')}
+                    </div>
+                  </div>
+                </div>
+
+                <div class="muted" style="text-align:center;font-size:11px;margin-top:4px">
+                  {isEn
+                    ? 'Click a slot to focus · Right-click to clear · Pick items from catalog below'
+                    : '左键选中槽位 · 右键清空 · 从下方目录点击填入原料'}
+                </div>
+              </div>
+            ) : (
+              <div>
+                {/* Processing Mode Controls */}
+                <div class="row" style="justify-content:space-between;margin-bottom:8px;gap:6px">
+                  <div class="gd-seg">
+                    <button
+                      type="button"
+                      class={`gd-seg-btn ${pickTarget === 'input' ? 'active' : ''}`}
+                      onClick={() => setPickTarget('input')}
+                    >
+                      {isEn ? `Inputs (${procInputs.length}/18)` : `原料 (${procInputs.length}/18)`}
+                    </button>
+                    <button
+                      type="button"
+                      class={`gd-seg-btn ${pickTarget === 'output' ? 'active' : ''}`}
+                      onClick={() => setPickTarget('output')}
+                    >
+                      {isEn ? `Outputs (${procOutputs.length}/6)` : `产物 (${procOutputs.length}/6)`}
+                    </button>
+                  </div>
+                  <div class="row" style="gap:4px">
+                    <button type="button" class="btn btn-xs" onClick={() => scaleProc(2)}>×2</button>
+                    <button type="button" class="btn btn-xs" onClick={() => scaleProc(-2)}>÷2</button>
+                    <button type="button" class="btn btn-xs" onClick={() => { setProcInputs([]); setProcOutputs([]); }}>
+                      {isEn ? 'Clear' : '清空'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* PROCESSING INPUTS WELL */}
+                <div
+                  style={`border:1px solid ${pickTarget === 'input' ? 'var(--cyan)' : 'var(--border)'};border-radius:3px;padding:7px;background:var(--panel);cursor:pointer`}
+                  onClick={() => setPickTarget('input')}
+                >
+                  <div class="row" style="justify-content:space-between;margin-bottom:5px">
+                    <span class="badge b-info" style="font-size:10.5px">
+                      {isEn ? 'INPUTS · Items & Fluids' : 'INPUTS · 输入原料（物品 / 流体 mB）'}
+                    </span>
+                    {pickTarget === 'input' && (
+                      <span class="mono-sm c-cyan" style="font-size:10.5px;font-weight:700">
+                        ● {isEn ? 'ACTIVE TARGET' : '当前填入目标'}
+                      </span>
                     )}
                   </div>
-                  <div class="muted" style="font-size:11.5px;text-align:center;max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
-                    {craftPreview?.output?.displayName || (isEn ? 'Preview' : '合成预览')}
+                  <div class="ae-proc-list">
+                    {procInputs.length === 0 ? (
+                      <div class="muted" style="padding:9px;text-align:center;font-size:11.5px">
+                        {isEn ? 'Pick items or fluids from catalog below' : '从下方目录点击添加原料（支持物品与流体）'}
+                      </div>
+                    ) : (
+                      procInputs.map((s, idx) => (
+                        <div key={`in-${s.key}-${idx}`} class="ae-proc-row">
+                          <MiniSlotBox
+                            iconKey={s.iconKey}
+                            label={s.displayName}
+                            stackType={s.stackType}
+                            boxSize={26}
+                            iconSize={20}
+                          />
+                          <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px">
+                            {s.displayName}
+                          </span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={1000000}
+                            style="width:78px;padding:3px 6px;font-size:12px"
+                            value={s.count}
+                            onClick={(e) => e.stopPropagation()}
+                            onInput={(e) => {
+                              const v = Math.max(1, Number((e.target as HTMLInputElement).value) || 1);
+                              setProcInputs((prev) => prev.map((it, i) => (i === idx ? { ...it, count: v } : it)));
+                            }}
+                          />
+                          <span class="muted mono-sm" style="width:24px;font-size:10.5px">{s.unit || (isEn ? 'ea' : '个')}</span>
+                          <button
+                            type="button"
+                            class="btn btn-xs danger"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setProcInputs((p) => p.filter((_, i) => i !== idx));
+                            }}
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ))
+                    )}
                   </div>
                 </div>
-              </div>
-              <div class="row" style="justify-content:center">
-                <button class="btn btn-xs" onClick={() => setCraftGrid(Array(9).fill(null))}>
-                  {isEn ? 'Clear 3×3' : '清空 3×3'}
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div style="margin-bottom:10px">
-              <div class="row" style="justify-content:space-between;margin-bottom:6px">
-                <div class="row" style="gap:5px">
-                  <button class={`btn btn-xs ${pickTarget === 'input' ? 'primary' : ''}`} onClick={() => setPickTarget('input')}>
-                    {isEn ? `Inputs (${procInputs.length})` : `原料槽 (${procInputs.length})`}
-                  </button>
-                  <button class={`btn btn-xs ${pickTarget === 'output' ? 'primary' : ''}`} onClick={() => setPickTarget('output')}>
-                    {isEn ? `Outputs (${procOutputs.length})` : `产物槽 (${procOutputs.length})`}
-                  </button>
-                </div>
-                <div class="row" style="gap:4px">
-                  <button class="btn btn-xs" onClick={() => scaleProc(2)}>×2</button>
-                  <button class="btn btn-xs" onClick={() => scaleProc(-2)}>÷2</button>
-                  <button class="btn btn-xs" onClick={() => { setProcInputs([]); setProcOutputs([]); }}>
-                    {isEn ? 'Clear' : '清空'}
-                  </button>
-                </div>
-              </div>
 
-              <div class="muted" style="font-size:11.5px;margin-bottom:4px">{isEn ? 'Inputs' : '输入原料（物品 / 流体 mB）'}</div>
-              <div class="ae-proc-list" style="margin-bottom:8px">
-                {procInputs.length === 0 ? (
-                  <div class="muted" style="padding:8px;text-align:center;font-size:12px">
-                    {isEn ? 'Pick items or fluids from catalog below' : '从下方目录点击添加原料（支持物品与流体）'}
+                {/* Industrial Inputs -> Outputs Pipeline Arrow */}
+                <div style="display:flex;align-items:center;gap:8px;margin:7px 0" aria-hidden="true">
+                  <div style="flex:1;height:1px;background:var(--border)" />
+                  <div
+                    class="row"
+                    style="gap:5px;padding:2px 9px;background:var(--slot-bg);border:1px solid var(--border-strong);border-radius:3px;color:var(--cyan);font-family:var(--mono);font-size:10.5px;font-weight:700"
+                  >
+                    <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+                      <path d="M5 1H7V7H10L6 11L2 7H5V1Z" fill="currentColor" />
+                    </svg>
+                    <span>{isEn ? 'PROCESS OUTPUT' : '加工输出'}</span>
                   </div>
-                ) : (
-                  procInputs.map((s, idx) => (
-                    <div key={`in-${s.key}-${idx}`} class="ae-proc-row">
-                      <TinyIcon iconKey={s.iconKey} label={s.displayName} size={20} />
-                      <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px">
-                        {s.displayName}
-                      </span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={1000000}
-                        style="width:80px;padding:3px 6px;font-size:12px"
-                        value={s.count}
-                        onInput={(e) => {
-                          const v = Math.max(1, Number((e.target as HTMLInputElement).value) || 1);
-                          setProcInputs((prev) => prev.map((it, i) => (i === idx ? { ...it, count: v } : it)));
-                        }}
-                      />
-                      <span class="muted" style="width:24px;font-size:11px">{s.unit || (isEn ? 'ea' : '个')}</span>
-                      <button class="btn btn-xs danger" onClick={() => setProcInputs((p) => p.filter((_, i) => i !== idx))}>✕</button>
-                    </div>
-                  ))
-                )}
-              </div>
+                  <div style="flex:1;height:1px;background:var(--border)" />
+                </div>
 
-              <div class="muted" style="font-size:11.5px;margin-bottom:4px">{isEn ? 'Outputs' : '输出产物（物品 / 流体 mB）'}</div>
-              <div class="ae-proc-list">
-                {procOutputs.length === 0 ? (
-                  <div class="muted" style="padding:8px;text-align:center;font-size:12px">
-                    {isEn ? 'Switch target to Outputs and click catalog items' : '点击上方「产物槽」后从下方目录添加产物'}
-                  </div>
-                ) : (
-                  procOutputs.map((s, idx) => (
-                    <div key={`out-${s.key}-${idx}`} class="ae-proc-row">
-                      <TinyIcon iconKey={s.iconKey} label={s.displayName} size={20} />
-                      <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px">
-                        {s.displayName}
+                {/* PROCESSING OUTPUTS WELL */}
+                <div
+                  style={`border:1px solid ${pickTarget === 'output' ? 'var(--accent)' : 'var(--border)'};border-radius:3px;padding:7px;background:var(--panel);cursor:pointer`}
+                  onClick={() => setPickTarget('output')}
+                >
+                  <div class="row" style="justify-content:space-between;margin-bottom:5px">
+                    <span class="badge b-warn" style="font-size:10.5px">
+                      {isEn ? 'OUTPUTS · Items & Fluids' : 'OUTPUTS · 输出产物（物品 / 流体 mB）'}
+                    </span>
+                    {pickTarget === 'output' && (
+                      <span class="mono-sm c-accent" style="font-size:10.5px;font-weight:700">
+                        ● {isEn ? 'ACTIVE TARGET' : '当前填入目标'}
                       </span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={1000000}
-                        style="width:80px;padding:3px 6px;font-size:12px"
-                        value={s.count}
-                        onInput={(e) => {
-                          const v = Math.max(1, Number((e.target as HTMLInputElement).value) || 1);
-                          setProcOutputs((prev) => prev.map((it, i) => (i === idx ? { ...it, count: v } : it)));
-                        }}
-                      />
-                      <span class="muted" style="width:24px;font-size:11px">{s.unit || (isEn ? 'ea' : '个')}</span>
-                      <button class="btn btn-xs danger" onClick={() => setProcOutputs((p) => p.filter((_, i) => i !== idx))}>✕</button>
-                    </div>
-                  ))
-                )}
+                    )}
+                  </div>
+                  <div class="ae-proc-list">
+                    {procOutputs.length === 0 ? (
+                      <div class="muted" style="padding:9px;text-align:center;font-size:11.5px">
+                        {isEn ? 'Click Outputs and pick catalog items below' : '点击此处或上方「产物」后从下方目录添加产物'}
+                      </div>
+                    ) : (
+                      procOutputs.map((s, idx) => (
+                        <div key={`out-${s.key}-${idx}`} class="ae-proc-row">
+                          <MiniSlotBox
+                            iconKey={s.iconKey}
+                            label={s.displayName}
+                            stackType={s.stackType}
+                            boxSize={26}
+                            iconSize={20}
+                          />
+                          <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px">
+                            {s.displayName}
+                          </span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={1000000}
+                            style="width:78px;padding:3px 6px;font-size:12px"
+                            value={s.count}
+                            onClick={(e) => e.stopPropagation()}
+                            onInput={(e) => {
+                              const v = Math.max(1, Number((e.target as HTMLInputElement).value) || 1);
+                              setProcOutputs((prev) => prev.map((it, i) => (i === idx ? { ...it, count: v } : it)));
+                            }}
+                          />
+                          <span class="muted mono-sm" style="width:24px;font-size:10.5px">{s.unit || (isEn ? 'ea' : '个')}</span>
+                          <button
+                            type="button"
+                            class="btn btn-xs danger"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setProcOutputs((p) => p.filter((_, i) => i !== idx));
+                            }}
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
               </div>
-            </div>
-          )}
+            )}
+          </div>
 
           {/* Substitute toggles + Save/Overwrite Actions */}
-          <div style="border-top:1px solid var(--border);padding-top:10px;margin-bottom:12px;display:flex;flex-direction:column;gap:8px">
-            <div class="row" style="gap:12px;font-size:12.5px">
+          <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px">
+            <div
+              class="row"
+              style="gap:12px;font-size:12px;background:var(--slot-bg);border:1px solid var(--border);border-radius:3px;padding:6px 9px"
+            >
               <label class="row" style="gap:5px;cursor:pointer">
                 <input type="checkbox" checked={substitute} onChange={(e) => setSubstitute((e.target as HTMLInputElement).checked)} />
                 <span>{isEn ? 'Allow Substitutions' : '允许替换 (substitute)'}</span>
@@ -955,15 +1197,15 @@ export default function AePatternWorkbenchPanel({
             {canEdit && (
               <div class="row" style="gap:6px">
                 {editingTarget ? (
-                  <button class="btn primary" style="flex:1" disabled={saving} onClick={handleOverwriteInPlace}>
+                  <button class="btn accent" style="flex:1" disabled={saving} onClick={handleOverwriteInPlace}>
                     {saving ? '…' : (isEn ? 'Overwrite In-Place (0 Blank Patterns)' : '原槽位保存回写（不消耗空白样板）')}
                   </button>
                 ) : (
                   <>
-                    <button class="btn primary" style="flex:1" disabled={saving || !selectedInterfaceId} onClick={() => handleEncodeInsert('interface')}>
+                    <button class="btn accent" style="flex:1" disabled={saving || !selectedInterfaceId} onClick={() => handleEncodeInsert('interface')}>
                       {saving ? '…' : (isEn ? 'Encode & Insert into Interface' : '编码并写入选中 ME 接口')}
                     </button>
-                    <button class="btn" disabled={saving} onClick={() => handleEncodeInsert('storage')}>
+                    <button class="btn primary" disabled={saving} onClick={() => handleEncodeInsert('storage')}>
                       {isEn ? 'To ME' : '存入 ME'}
                     </button>
                   </>
@@ -975,56 +1217,85 @@ export default function AePatternWorkbenchPanel({
           {/* Inline Catalog Picker */}
           <div style="border-top:1px solid var(--border);padding-top:10px">
             <div class="row" style="justify-content:space-between;margin-bottom:6px;gap:6px">
-              <span class="muted" style="font-size:12px">{isEn ? 'Catalog Picker (Click to add)' : '物品/流体目录选择器（点击填入）'}</span>
+              <span class="muted" style="font-size:12px;font-weight:600">
+                {isEn ? 'Catalog Picker (Click to add)' : '物品/流体目录选择器（点击填入）'}
+              </span>
               {mode === 'processing' && (
-                <div class="row" style="gap:4px">
-                  <button class={`btn btn-xs ${catType === 'all' ? 'active' : ''}`} onClick={() => setCatType('all')}>{isEn ? 'All' : '全'}</button>
-                  <button class={`btn btn-xs ${catType === 'item' ? 'active' : ''}`} onClick={() => setCatType('item')}>{isEn ? 'Item' : '物'}</button>
-                  <button class={`btn btn-xs ${catType === 'fluid' ? 'active' : ''}`} onClick={() => setCatType('fluid')}>{isEn ? 'Fluid' : '流'}</button>
+                <div class="gd-seg">
+                  <button type="button" class={`gd-seg-btn ${catType === 'all' ? 'active' : ''}`} onClick={() => setCatType('all')}>
+                    {isEn ? 'All' : '全'}
+                  </button>
+                  <button type="button" class={`gd-seg-btn ${catType === 'item' ? 'active' : ''}`} onClick={() => setCatType('item')}>
+                    {isEn ? 'Item' : '物'}
+                  </button>
+                  <button type="button" class={`gd-seg-btn ${catType === 'fluid' ? 'active' : ''}`} onClick={() => setCatType('fluid')}>
+                    {isEn ? 'Fluid' : '流'}
+                  </button>
                 </div>
               )}
             </div>
-            <input
-              type="text"
-              style="width:100%;margin-bottom:8px"
-              placeholder={isEn ? 'Search global item/fluid catalog…' : '搜索全服物品 / 流体（零库存也可编码）…'}
-              value={catQuery}
-              onInput={(e) => setCatQuery((e.target as HTMLInputElement).value)}
-              onCompositionEnd={(e) => setCatQuery((e.target as HTMLInputElement).value)}
-            />
+            <div style="position:relative;margin-bottom:8px">
+              <input
+                type="text"
+                style="width:100%;padding-right:26px"
+                placeholder={isEn ? 'Search global item/fluid catalog…' : '搜索全服物品 / 流体（零库存也可编码）…'}
+                value={catQuery}
+                onInput={(e) => setCatQuery((e.target as HTMLInputElement).value)}
+                onCompositionEnd={(e) => setCatQuery((e.target as HTMLInputElement).value)}
+              />
+              {catQuery && (
+                <button
+                  type="button"
+                  title={isEn ? 'Clear' : '清空'}
+                  onClick={() => setCatQuery('')}
+                  style="position:absolute;right:5px;top:50%;transform:translateY(-50%);border:none;background:transparent;color:var(--muted);cursor:pointer;font-size:12px;padding:2px 4px"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
             {searchingCat ? (
-              <div class="muted" style="font-size:12px;text-align:center;padding:10px">{isEn ? 'Searching…' : '检索中…'}</div>
+              <div class="muted" style={`${RECESSED_WELL};font-size:12px;text-align:center;padding:12px`}>
+                {isEn ? 'Searching…' : '检索中…'}
+              </div>
             ) : (
-              <div class="ae-slot-grid" style="max-height:190px;overflow-y:auto">
-                {catalog.map((c) => (
-                  <div
-                    key={c.key}
-                    class="ae-slot"
-                    style="width:54px;height:54px"
-                    title={`${c.displayName}\n${c.key}`}
-                    onClick={() => pickCatalogEntry(c)}
-                  >
-                    <TinyIcon iconKey={c.iconKey} label={c.displayName} size={30} />
-                    {c.stackType === 'fluid' && <span class="ae-badge-craft" style="font-size:10px">液</span>}
-                  </div>
-                ))}
+              <div
+                class="ae-slot-grid"
+                style="grid-template-columns:repeat(auto-fill,minmax(54px,54px));max-height:195px;overflow-y:auto"
+              >
+                {catalog.map((c) => {
+                  const isFluid = c.stackType === 'fluid';
+                  return (
+                    <div
+                      key={c.key}
+                      class="ae-slot"
+                      style={`width:54px;height:54px;${isFluid ? 'background:linear-gradient(180deg, rgba(56,189,248,0.14), var(--slot-bg))' : ''}`}
+                      title={`${c.displayName}\n${c.key}`}
+                      onClick={() => pickCatalogEntry(c)}
+                    >
+                      <TinyIcon iconKey={c.iconKey} label={c.displayName} size={30} isFluid={isFluid} isEssentia={c.stackType === 'essentia'} />
+                      {isFluid && <span class="ae-badge-craft" style="font-size:9.5px">液</span>}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
         </div>
 
         {/* RIGHT PANE: ME Interface Slot Grid + Swap Mode + 54-Slot Physical Pattern Buffer */}
-        <div style="display:flex;flex-direction:column;gap:12px">
+        <div style="display:flex;flex-direction:column;gap:12px;min-width:0">
           {/* ME Interfaces Panel */}
-          <div class="card" style="margin-bottom:0">
-            <div class="row" style="justify-content:space-between;margin-bottom:8px">
+          <div class="card" style="margin-bottom:0;min-width:0">
+            <div class="row" style="justify-content:space-between;margin-bottom:8px;gap:6px">
               <div class="row" style="gap:6px">
-                <h3 style="margin:0;font-size:15px">{isEn ? 'ME Interfaces' : 'ME 接口槽位'}</h3>
+                <h3 style="margin:0;font-size:14.5px">{isEn ? 'ME Interfaces' : 'ME 接口槽位'}</h3>
                 <span class="badge b-info">{interfaces.length}</span>
               </div>
               {canEdit && (
                 <button
-                  class={`btn btn-xs ${swapMode ? 'primary' : ''}`}
+                  type="button"
+                  class={`btn btn-xs ${swapMode ? 'accent' : ''}`}
                   onClick={() => {
                     setSwapMode((v) => !v);
                     setSwapSource(null);
@@ -1036,24 +1307,42 @@ export default function AePatternWorkbenchPanel({
             </div>
 
             {swapMode && (
-              <div class="muted" style="font-size:11.5px;margin-bottom:8px;color:var(--cyan)">
+              <div
+                style="font-size:11.5px;margin-bottom:8px;padding:6px 9px;background:var(--accent-dim);border:1px solid var(--accent);border-left:3px solid var(--accent);border-radius:3px;color:var(--text)"
+              >
                 {swapSource
                   ? (isEn ? `Source: ${swapSource.interfaceName} #${swapSource.slot} → Click any target slot.` : `已选源槽位：${swapSource.interfaceName} #${swapSource.slot} → 点击目标槽位完成对调/移动`)
                   : (isEn ? 'Swap Mode active: click source pattern slot, then click destination slot.' : '已开启对调模式：先点源样板槽位，再点任意目标槽位即可跨接口移动/对调。')}
               </div>
             )}
 
-            <input
-              type="text"
-              style="width:100%;margin-bottom:8px"
-              placeholder={isEn ? 'Filter ME interfaces…' : '筛选 ME 接口名 / 坐标…'}
-              value={ifaceQuery}
-              onInput={(e) => setIfaceQuery((e.target as HTMLInputElement).value)}
-            />
+            <div style="position:relative;margin-bottom:8px">
+              <input
+                type="text"
+                style="width:100%;padding-right:26px"
+                placeholder={isEn ? 'Filter ME interfaces…' : '筛选 ME 接口名 / 坐标…'}
+                value={ifaceQuery}
+                onInput={(e) => setIfaceQuery((e.target as HTMLInputElement).value)}
+              />
+              {ifaceQuery && (
+                <button
+                  type="button"
+                  title={isEn ? 'Clear' : '清空'}
+                  onClick={() => setIfaceQuery('')}
+                  style="position:absolute;right:5px;top:50%;transform:translateY(-50%);border:none;background:transparent;color:var(--muted);cursor:pointer;font-size:12px;padding:2px 4px"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
 
-            <div style="max-height:330px;overflow-y:auto;display:flex;flex-direction:column;gap:8px">
+            <div
+              style="max-height:340px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding:6px;background:var(--panel-alt);border:1px solid var(--border);border-radius:3px"
+            >
               {filteredInterfaces.length === 0 ? (
-                <div class="muted" style="text-align:center;padding:20px">{isEn ? 'No ME Interfaces found.' : '未发现 ME 接口'}</div>
+                <div class="muted" style={`${RECESSED_WELL};text-align:center;padding:20px;font-size:12px`}>
+                  {isEn ? 'No ME Interfaces found.' : '未发现 ME 接口'}
+                </div>
               ) : (
                 filteredInterfaces.map((g) => {
                   const totalSlots = Math.max(9, (g.rows || 1) * (g.rowSize || 9), (g.patterns || []).reduce((m, p) => Math.max(m, p.slot + 1), 0));
@@ -1064,18 +1353,27 @@ export default function AePatternWorkbenchPanel({
                     <div
                       key={g.interfaceId}
                       class="ae-iface-group"
-                      style={`padding:10px;${isSelGroup ? 'border-color:var(--cyan)' : ''}`}
+                      style={`padding:9px 10px;${isSelGroup ? 'border-color:var(--accent);border-left:3px solid var(--accent);background:var(--panel)' : 'background:var(--panel)'}`}
                     >
-                      <div class="row" style="justify-content:space-between;margin-bottom:6px">
+                      <div class="row" style="justify-content:space-between;margin-bottom:6px;gap:6px">
                         <div style="cursor:pointer;min-width:0;flex:1" onClick={() => setSelectedInterfaceId(g.interfaceId)}>
-                          <strong style="font-size:13px">{g.name}</strong>
-                          <div class="muted mono-sm" style="font-size:10.5px">
+                          <div class="row" style="gap:6px">
+                            <strong style="font-size:12.5px">{g.name}</strong>
+                            {isSelGroup && (
+                              <span class="badge b-warn" style="font-size:9.5px">
+                                {isEn ? 'TARGET' : '目标接口'}
+                              </span>
+                            )}
+                          </div>
+                          <div class="muted mono-sm" style="font-size:10.5px;margin-top:2px">
                             D{g.dim} ({g.x}, {g.y}, {g.z}) · {isEn ? 'Free' : '空槽'} {g.freeSlots}
                           </div>
                         </div>
                         {onFocusInRts && (
                           <button
+                            type="button"
                             class="btn btn-xs"
+                            title={isEn ? 'Locate in 3D RTS' : '在 3D 沙盘定位'}
                             onClick={() => onFocusInRts({ dim: g.dim, x: g.x, y: g.y, z: g.z, label: g.name })}
                           >
                             🎯
@@ -1083,7 +1381,9 @@ export default function AePatternWorkbenchPanel({
                         )}
                       </div>
 
-                      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(46px,46px));gap:4px">
+                      <div
+                        style="display:grid;grid-template-columns:repeat(auto-fill,minmax(46px,46px));gap:4px;padding:5px;background:var(--panel-alt);border:1px solid var(--border);border-radius:3px"
+                      >
                         {Array.from({ length: Math.min(36, totalSlots) }, (_, slotIdx) => {
                           const pat = patBySlot.get(slotIdx);
                           const primary = pat?.outputs?.[0];
@@ -1096,7 +1396,7 @@ export default function AePatternWorkbenchPanel({
                               style="width:46px;height:46px"
                               title={
                                 pat && primary
-                                  ? `#${slotIdx}: ${primary.displayName} (${isEn ? 'Click to edit / Shift+Click to stash' : '点击编辑 · 右键暂存缓存区'})`
+                                  ? `#${slotIdx}: ${primary.displayName} (${isEn ? 'Click to edit / Right-click to stash' : '点击编辑 · 右键暂存缓存区'})`
                                   : `#${slotIdx} (${isEn ? 'Empty' : '空槽'})`
                               }
                               onClick={() => handleSlotClick(g, slotIdx, pat)}
@@ -1107,8 +1407,17 @@ export default function AePatternWorkbenchPanel({
                             >
                               {pat && primary ? (
                                 <>
-                                  <TinyIcon iconKey={primary.iconKey} label={primary.displayName} size={26} />
-                                  <span class="ae-badge-craft" style="font-size:9px;left:2px;top:0">
+                                  <TinyIcon
+                                    iconKey={primary.iconKey}
+                                    label={primary.displayName}
+                                    size={26}
+                                    isFluid={primary.stackType === 'fluid'}
+                                    isEssentia={primary.stackType === 'essentia'}
+                                  />
+                                  <span
+                                    class="ae-badge-craft"
+                                    style={`font-size:9px;left:2px;top:0;color:${pat.craftable ? 'var(--accent)' : 'var(--cyan)'}`}
+                                  >
                                     {pat.craftable ? '合' : '处'}
                                   </span>
                                   <span class="ae-slot-count" style="font-size:9.5px;right:2px;bottom:1px">
@@ -1116,7 +1425,7 @@ export default function AePatternWorkbenchPanel({
                                   </span>
                                 </>
                               ) : (
-                                <span class="muted" style="font-size:9.5px">{slotIdx}</span>
+                                <span class="muted mono-sm" style="font-size:9.5px;opacity:0.5">{slotIdx}</span>
                               )}
                             </div>
                           );
@@ -1126,6 +1435,7 @@ export default function AePatternWorkbenchPanel({
                       {editingTarget?.interfaceId === g.interfaceId && canEdit && (
                         <div class="row" style="justify-content:flex-end;margin-top:6px">
                           <button
+                            type="button"
                             class="btn btn-xs"
                             onClick={() => handleStash(g, editingTarget.slot)}
                           >
@@ -1141,10 +1451,10 @@ export default function AePatternWorkbenchPanel({
           </div>
 
           {/* 54-Slot Cross-Interface Physical Pattern Buffer */}
-          <div class="card" style="margin-bottom:0">
+          <div class="card" style="margin-bottom:0;min-width:0">
             <div class="row" style="justify-content:space-between;margin-bottom:6px">
               <div class="row" style="gap:6px">
-                <h3 style="margin:0;font-size:15px">{isEn ? '54-Slot Physical Pattern Buffer' : '54 格跨接口物理样板缓存区'}</h3>
+                <h3 style="margin:0;font-size:14.5px">{isEn ? '54-Slot Physical Pattern Buffer' : '54 格跨接口物理样板缓存区'}</h3>
                 <span class={`gd-pill ${bufferEntries.length >= bufferCap ? 'pill-err' : 'pill-ok'}`}>
                   {bufferEntries.length} / {bufferCap}
                 </span>
@@ -1157,27 +1467,36 @@ export default function AePatternWorkbenchPanel({
             </div>
 
             {bufferEntries.length === 0 ? (
-              <div class="muted" style="text-align:center;padding:18px;background:#080e1a;border:1px solid var(--border);border-radius:8px;font-size:12px">
+              <div class="muted" style={`${RECESSED_WELL};text-align:center;padding:18px;font-size:12px`}>
                 {isEn ? 'Buffer is empty (0 / 54).' : '物理缓存区为空（0 / 54）'}
               </div>
             ) : (
-              <div style="max-height:220px;overflow-y:auto;display:flex;flex-direction:column;gap:5px">
+              <div
+                style="max-height:220px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;padding:6px;background:var(--panel-alt);border:1px solid var(--border);border-radius:3px"
+              >
                 {bufferEntries.map((buf) => (
                   <div key={buf.bufferId} class="gd-list-row" style="padding:6px 8px">
                     <div class="row" style="gap:7px;min-width:0;flex:1;flex-wrap:nowrap">
-                      <TinyIcon iconKey={buf.primaryOutputIconKey} label={buf.primaryOutputName} size={24} />
-                      <div style="min-width:0">
-                        <div style="font-weight:600;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                      <MiniSlotBox
+                        iconKey={buf.primaryOutputIconKey}
+                        label={buf.primaryOutputName}
+                        stackType={buf.outputs?.[0]?.stackType}
+                        boxSize={28}
+                        iconSize={22}
+                      />
+                      <div style="min-width:0;flex:1">
+                        <div style="font-weight:600;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
                           {buf.primaryOutputName || buf.primaryOutputKey}
                         </div>
-                        <div class="muted" style="font-size:10.5px">
+                        <div class="muted mono-sm" style="font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
                           {isEn ? 'From' : '源自'}: {buf.sourceInterfaceName || '?'} #{buf.sourceSlot}
                         </div>
                       </div>
                     </div>
                     {canEdit && (
                       <button
-                        class="btn btn-xs primary"
+                        type="button"
+                        class="btn btn-xs accent"
                         disabled={!selectedInterfaceId}
                         onClick={() => handlePop(buf)}
                       >
