@@ -68,7 +68,7 @@ export function LoginView({ allowLocalNoAuth, modVersion, onLoggedIn }: Props) {
         <div class="gt-voltage-strip" />
         <div class="login-rivets">
           <span class="login-bolt" />
-          <span>GRIDDECK TERMINAL · GTNH 2.9.0+</span>
+          <span>网格中枢控制台 · GTNH 2.9.0+</span>
           <span class="login-bolt" />
         </div>
 

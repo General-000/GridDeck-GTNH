@@ -120,21 +120,27 @@ const PERSONAL_CFG_KEY = 'griddeck_ai_personal_cfg';
 const MODE_PREF_KEY = 'griddeck_ai_mode_pref';
 const MAX_SERVER_PROFILES = 8;
 
-const PROTOCOL_DEFAULTS: Record<LlmProtocol, { baseUrl: string; model: string; label: string }> = {
+const PROTOCOL_DEFAULTS: Record<LlmProtocol, { baseUrl: string; model: string; labelZh: string; labelEn: string; shortName: string }> = {
   openai: {
     baseUrl: 'https://api.openai.com/v1',
     model: 'gpt-4o-mini',
-    label: 'OpenAI 兼容 (/chat/completions)'
+    labelZh: 'OpenAI 兼容接口',
+    labelEn: 'OpenAI Compatible (/chat/completions)',
+    shortName: 'OpenAI'
   },
   gemini: {
     baseUrl: 'https://generativelanguage.googleapis.com',
     model: 'gemini-2.5-flash',
-    label: 'Google Gemini (:generateContent)'
+    labelZh: 'Google Gemini 接口',
+    labelEn: 'Google Gemini (:generateContent)',
+    shortName: 'Gemini'
   },
   anthropic: {
     baseUrl: 'https://api.anthropic.com',
     model: 'claude-3-5-sonnet-latest',
-    label: 'Anthropic (/v1/messages)'
+    labelZh: 'Anthropic Claude 接口',
+    labelEn: 'Anthropic (/v1/messages)',
+    shortName: 'Anthropic'
   }
 };
 
@@ -530,7 +536,7 @@ function extractBriefingKpis(metrics: Record<string, unknown>, isEn: boolean): B
       value: lscPct.toFixed(1),
       unit: '%',
       tone: lscPct < 15 ? 'err' : lscPct < 35 ? 'warn' : 'ok',
-      sub: wirelessEu !== undefined && String(wirelessEu) !== '' ? `Wireless: ${String(wirelessEu)}` : undefined
+      sub: wirelessEu !== undefined && String(wirelessEu) !== '' ? `${isEn ? 'Wireless' : '无线电网'}: ${String(wirelessEu)}` : undefined
     });
   } else if (wirelessEu !== undefined && String(wirelessEu) !== '') {
     items.push({
@@ -1874,7 +1880,7 @@ export default function AiAssistantPanel({
             onClick={() => handleFocusTarget(t)}
           >
             🎯 {isEn ? '3D Focus' : '3D 定位'} · {t.label} ({t.x}, {t.y}, {t.z}
-            {t.dim !== 0 ? `, D${t.dim}` : ''})
+            {t.dim !== 0 ? (isEn ? `, Dim ${t.dim}` : `, 维度 ${t.dim}`) : ''})
           </button>
         ))}
       </div>
@@ -1937,7 +1943,7 @@ export default function AiAssistantPanel({
           <ul style="margin:4px 0 8px;padding-left:18px;font-size:12.5px;color:var(--text);display:flex;flex-direction:column;gap:3px">
             {conf.items.map((it, idx) => (
               <li key={idx} style="font-family:var(--mono)">
-                {it}
+                {isEn ? it : it.replace(/, DIM (-?\d+)/g, ', 维度 $1')}
               </li>
             ))}
           </ul>
@@ -2105,8 +2111,8 @@ export default function AiAssistantPanel({
                     ? 'Call your own LLM endpoint directly from browser localStorage'
                     : '由浏览器直连个人模型 API（密钥仅存本机浏览器，不经服务端）'
                   : isEn
-                    ? 'Disabled by server OP'
-                    : '已被服务器 OP 禁用'
+                    ? 'Disabled by server Admin'
+                    : '已被服务器管理员禁用'
               }
             >
               {isEn ? 'Personal' : '个人直连'}
@@ -2176,7 +2182,7 @@ export default function AiAssistantPanel({
             onClick={() => setActiveTab('config')}
           >
             <Icon name="settings" size={14} />
-            <span>{isEn ? 'Shared Model Config (OP)' : '共享模型配置 (OP)'}</span>
+            <span>{isEn ? 'Shared Model Config (Admin)' : '共享模型配置（管理员）'}</span>
             <span class={`badge ${serverConfig.sharedEnabled && serverConfig.sharedConfiguredCount > 0 ? 'b-ok' : ''}`} style="font-size:10.5px">
               {serverConfig.profiles.length}/{MAX_SERVER_PROFILES}
             </span>
@@ -2290,7 +2296,7 @@ export default function AiAssistantPanel({
                     {isEn ? 'Browser Personal Direct LLM Config' : '浏览器个人直连模型配置'}
                   </strong>
                   <span class="muted mono-sm">
-                    {personalCfg.protocol} · {personalCfg.model || '—'}
+                    {PROTOCOL_DEFAULTS[personalCfg.protocol].shortName} · {personalCfg.model || '—'}
                   </span>
                 </div>
                 <button
@@ -2313,9 +2319,9 @@ export default function AiAssistantPanel({
                         value={personalCfg.protocol}
                         onChange={(e) => handlePersonalProtocolChange((e.target as HTMLSelectElement).value as LlmProtocol)}
                       >
-                        <option value="openai">{PROTOCOL_DEFAULTS.openai.label}</option>
-                        <option value="gemini">{PROTOCOL_DEFAULTS.gemini.label}</option>
-                        <option value="anthropic">{PROTOCOL_DEFAULTS.anthropic.label}</option>
+                        <option value="openai">{isEn ? PROTOCOL_DEFAULTS.openai.labelEn : PROTOCOL_DEFAULTS.openai.labelZh}</option>
+                        <option value="gemini">{isEn ? PROTOCOL_DEFAULTS.gemini.labelEn : PROTOCOL_DEFAULTS.gemini.labelZh}</option>
+                        <option value="anthropic">{isEn ? PROTOCOL_DEFAULTS.anthropic.labelEn : PROTOCOL_DEFAULTS.anthropic.labelZh}</option>
                       </select>
                     </div>
 
@@ -2333,7 +2339,7 @@ export default function AiAssistantPanel({
 
                     <div class="field" style="margin-bottom:0">
                       <label class="muted" style="font-size:12px">
-                        {isEn ? 'Model ID' : '模型名称 (Model)'}
+                        {isEn ? 'Model ID' : '模型名称'}
                       </label>
                       <input
                         type="text"
@@ -2383,7 +2389,7 @@ export default function AiAssistantPanel({
                     <span class="muted" style="font-size:11.5px">
                       {isEn
                         ? 'Auto-saved to browser localStorage. Each prompt first fetches read-only live base context via ext.ai.briefing, then queries your endpoint directly.'
-                        : '修改已自动保存在当前浏览器 localStorage。每次提问前会自动获取只读基地实时简报作为上下文，随后由浏览器直接请求你填写的端点。'}
+                        : '修改已自动保存在当前浏览器本地存储。每次提问前会自动获取只读基地实时简报作为上下文，随后由浏览器直接请求你填写的端点。'}
                     </span>
                     <button
                       type="button"
@@ -2776,7 +2782,7 @@ export default function AiAssistantPanel({
             <div class="row" style="justify-content:space-between;margin-bottom:10px">
               <div>
                 <h3 style="margin:0 0 3px">
-                  {isEn ? 'Server-Shared AI & Security Policy (OP)' : '服务端共享 AI 与密钥安全策略 (OP 专属)'}
+                  {isEn ? 'Server-Shared AI & Security Policy (Admin)' : '服务端共享 AI 与密钥安全策略（管理员专属）'}
                 </h3>
                 <div class="muted" style="font-size:12px">
                   {isEn
@@ -2847,7 +2853,7 @@ export default function AiAssistantPanel({
 
               <div class="field" style="margin-bottom:0">
                 <label class="muted" style="font-size:12px">
-                  {isEn ? 'Max Conversation History Turns' : '会话保留最大轮次 (maxHistoryTurns)'}
+                  {isEn ? 'Max Conversation History Turns' : '会话保留最大轮次'}
                 </label>
                 <input
                   type="number"
@@ -2862,7 +2868,7 @@ export default function AiAssistantPanel({
 
             <div class="field" style="margin-bottom:0">
               <label class="muted" style="font-size:12px">
-                {isEn ? 'Additional System Prompt (Optional)' : '全局附加系统提示词 (systemPromptExtra，可选)'}
+                {isEn ? 'Additional System Prompt (Optional)' : '全局附加系统提示词（可选）'}
               </label>
               <textarea
                 class="gd-note-area"
@@ -3021,15 +3027,15 @@ export default function AiAssistantPanel({
                               handleProfileProtocolChange(prof, (e.target as HTMLSelectElement).value as LlmProtocol)
                             }
                           >
-                            <option value="openai">{PROTOCOL_DEFAULTS.openai.label}</option>
-                            <option value="gemini">{PROTOCOL_DEFAULTS.gemini.label}</option>
-                            <option value="anthropic">{PROTOCOL_DEFAULTS.anthropic.label}</option>
+                            <option value="openai">{isEn ? PROTOCOL_DEFAULTS.openai.labelEn : PROTOCOL_DEFAULTS.openai.labelZh}</option>
+                            <option value="gemini">{isEn ? PROTOCOL_DEFAULTS.gemini.labelEn : PROTOCOL_DEFAULTS.gemini.labelZh}</option>
+                            <option value="anthropic">{isEn ? PROTOCOL_DEFAULTS.anthropic.labelEn : PROTOCOL_DEFAULTS.anthropic.labelZh}</option>
                           </select>
                         </div>
 
                         <div class="field" style="margin-bottom:0">
                           <label class="muted" style="font-size:11.5px">
-                            {isEn ? 'Base URL' : '接口地址 (Base URL)'}
+                            {isEn ? 'Base URL' : 'API 接口地址'}
                           </label>
                           <input
                             type="text"
@@ -3044,7 +3050,7 @@ export default function AiAssistantPanel({
 
                         <div class="field" style="margin-bottom:0">
                           <label class="muted" style="font-size:11.5px">
-                            {isEn ? 'Model ID *' : '模型名称 (Model) *'}
+                            {isEn ? 'Model ID *' : '模型名称 *'}
                           </label>
                           <input
                             type="text"
@@ -3156,7 +3162,7 @@ export default function AiAssistantPanel({
 
                         {testRes && (
                           <span class={`gd-pill ${testRes.ok ? 'pill-ok' : 'pill-err'}`} style="font-size:11.5px">
-                            {testRes.ok ? '✅ OK' : '✕ FAIL'}
+                            {testRes.ok ? (isEn ? '✅ OK' : '✅ 连通正常') : isEn ? '✕ FAIL' : '✕ 连接失败'}
                             {testRes.latencyMs > 0 ? ` · ${testRes.latencyMs}ms` : ''}
                             {testRes.message ? ` · ${testRes.message}` : ''}
                           </span>

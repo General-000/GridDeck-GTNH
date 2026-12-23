@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { socket } from '../../core/GridDeckSocket';
+import { labelNetStatus } from '../../core/i18n';
 import { PanelProps } from '../../core/panelRegistry';
 import { Icon } from '../../shell/icons';
 
@@ -540,6 +541,18 @@ export default function AeTopologyPanel({ lang, selectedNetworkId, onSelectNetwo
     return 'badge b-info';
   }
 
+  function controllerStateLabel(st: string): string {
+    if (isEn) return st || 'UNKNOWN';
+    const u = (st || '').toUpperCase();
+    if (u === 'NORMAL' || u === 'ONLINE' || u === 'ACTIVE' || u === 'CONTROLLER_ONLINE') return '正常在线';
+    if (u === 'NO_CONTROLLER') return '无控制器';
+    if (u.includes('CONFLICT')) return '控制器冲突';
+    if (u.includes('BOOT')) return '网络启动中';
+    if (u === 'OFFLINE') return '离线';
+    if (!u || u === 'UNKNOWN') return '未知';
+    return labelNetStatus(lang, st);
+  }
+
   // Channel Budget SVG layout calculation
   const budgetSvg = useMemo(() => {
     const pods = budgetPods;
@@ -621,7 +634,7 @@ export default function AeTopologyPanel({ lang, selectedNetworkId, onSelectNetwo
           <div class="gd-kpi-label">{isEn ? 'Controller State' : '控制器状态'}</div>
           <div style="margin-top:4px">
             <span class={controllerBadgeClass(topo?.controllerState || 'UNKNOWN')}>
-              {topo?.controllerState || 'UNKNOWN'}
+              {controllerStateLabel(topo?.controllerState || 'UNKNOWN')}
             </span>
           </div>
         </div>
@@ -775,7 +788,7 @@ export default function AeTopologyPanel({ lang, selectedNetworkId, onSelectNetwo
                     {controllerBlocks} {isEn ? 'blocks' : '方块'}
                   </text>
                   <text x="88" y={budgetSvg.midY + 22} text-anchor="middle" fill="#22d39b" font-size="11" font-family="ui-monospace, Consolas, monospace">
-                    {topo.totalUsedChannels} ch
+                    {topo.totalUsedChannels} {isEn ? 'ch' : '频道'}
                   </text>
                 </g>
 
@@ -833,7 +846,7 @@ export default function AeTopologyPanel({ lang, selectedNetworkId, onSelectNetwo
                         {roleLabel(pn.pod.role, isEn)}
                       </text>
                       <text x="664" y={pn.y + 12} fill="#7f9bb8" font-size="10.5" font-family="ui-monospace, Consolas, monospace">
-                        {pn.pod.count} {isEn ? 'dev' : '台'} · {pn.pod.usedChannels} ch
+                        {pn.pod.count} {isEn ? 'dev' : '台'} · {pn.pod.usedChannels} {isEn ? 'ch' : '频道'}
                         {hasErr ? ` · ⚠${pn.pod.channelIssues}` : ''}
                       </text>
                       <text x="828" y={pn.y + 4} text-anchor="end" fill={col} font-size="12" font-weight="700">
@@ -866,7 +879,7 @@ export default function AeTopologyPanel({ lang, selectedNetworkId, onSelectNetwo
                   <div class="row" style="justify-content:space-between;margin-bottom:8px">
                     <div>
                       <strong class="mono-sm" style="color:var(--cyan)">
-                        D{z.dim} · Chunk ({z.chunkX}, {z.chunkZ})
+                        {isEn ? `Dim ${z.dim} · Chunk (${z.chunkX}, ${z.chunkZ})` : `维度 ${z.dim} · 区块 (${z.chunkX}, ${z.chunkZ})`}
                       </strong>
                       <div class="muted mono-sm" style="font-size:11.5px">
                         {isEn ? 'Center' : '中心'}: ({z.centerX}, {z.centerY}, {z.centerZ})
@@ -874,7 +887,7 @@ export default function AeTopologyPanel({ lang, selectedNetworkId, onSelectNetwo
                     </div>
                     <div class="row" style="gap:5px">
                       <span class="badge b-info">{z.deviceCount} {isEn ? 'dev' : '设备'}</span>
-                      <span class="badge">{z.channels} ch</span>
+                      <span class="badge">{z.channels} {isEn ? 'ch' : '频道'}</span>
                       {z.channelIssues > 0 && <span class="gd-pill pill-err">⚠ {z.channelIssues}</span>}
                     </div>
                   </div>
@@ -947,10 +960,10 @@ export default function AeTopologyPanel({ lang, selectedNetworkId, onSelectNetwo
               <table>
                 <thead>
                   <tr>
-                    <th style="width:120px">{isEn ? 'Frequency' : '频率 (Hex)'}</th>
+                    <th style="width:120px">{isEn ? 'Frequency' : '频率'}</th>
                     <th style="width:110px">{isEn ? 'Type' : '类型'}</th>
-                    <th>{isEn ? 'Input Endpoints' : '输入端 (Input)'}</th>
-                    <th>{isEn ? 'Output Endpoints' : '输出端 (Output)'}</th>
+                    <th>{isEn ? 'Input Endpoints' : '输入端'}</th>
+                    <th>{isEn ? 'Output Endpoints' : '输出端'}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -974,9 +987,9 @@ export default function AeTopologyPanel({ lang, selectedNetworkId, onSelectNetwo
                             {pair.inputs.map((ep, ei) => (
                               <div key={ei} class="row" style="justify-content:space-between;font-size:12px">
                                 <span class="mono-sm">
-                                  D{ep.dim} ({ep.x}, {ep.y}, {ep.z})
+                                  {isEn ? `Dim ${ep.dim}` : `维度 ${ep.dim}`} ({ep.x}, {ep.y}, {ep.z})
                                   {ep.customName ? ` · ${ep.customName}` : ''}
-                                  <span class="muted"> [{ep.usedChannels}ch]</span>
+                                  <span class="muted"> [{ep.usedChannels} {isEn ? 'ch' : '频道'}]</span>
                                 </span>
                                 {onFocusInRts && (
                                   <button
@@ -999,9 +1012,9 @@ export default function AeTopologyPanel({ lang, selectedNetworkId, onSelectNetwo
                             {pair.outputs.map((ep, ei) => (
                               <div key={ei} class="row" style="justify-content:space-between;font-size:12px">
                                 <span class="mono-sm">
-                                  D{ep.dim} ({ep.x}, {ep.y}, {ep.z})
+                                  {isEn ? `Dim ${ep.dim}` : `维度 ${ep.dim}`} ({ep.x}, {ep.y}, {ep.z})
                                   {ep.customName ? ` · ${ep.customName}` : ''}
-                                  <span class="muted"> [{ep.usedChannels}ch]</span>
+                                  <span class="muted"> [{ep.usedChannels} {isEn ? 'ch' : '频道'}]</span>
                                 </span>
                                 {onFocusInRts && (
                                   <button
@@ -1041,7 +1054,7 @@ export default function AeTopologyPanel({ lang, selectedNetworkId, onSelectNetwo
                 >
                   <option value="all">{isEn ? 'All Dims' : '全部维度'}</option>
                   {mapDims.map((d) => (
-                    <option key={d} value={d}>Dim {d}</option>
+                    <option key={d} value={d}>{isEn ? `Dim ${d}` : `维度 ${d}`}</option>
                   ))}
                 </select>
               )}
@@ -1208,7 +1221,7 @@ export default function AeTopologyPanel({ lang, selectedNetworkId, onSelectNetwo
           {selectedPod && (
             <div style="display:flex;flex-direction:column;gap:8px">
               <div class="row" style="gap:6px;margin-bottom:4px">
-                <span class="badge b-info">{selectedPod.usedChannels} ch</span>
+                <span class="badge b-info">{selectedPod.usedChannels} {isEn ? 'ch' : '频道'}</span>
                 <span class="badge b-ok">{isEn ? 'Online' : '在线'} {selectedPod.onlineCount}</span>
                 {selectedPod.channelIssues > 0 && (
                   <span class="gd-pill pill-err">{isEn ? 'Channel Issues' : '缺频道'} {selectedPod.channelIssues}</span>
@@ -1223,11 +1236,11 @@ export default function AeTopologyPanel({ lang, selectedNetworkId, onSelectNetwo
                     <div class="row" style="justify-content:space-between">
                       <strong style="font-size:13px">{dev.name}</strong>
                       <span class={`gd-pill ${dev.meetsChannel ? (dev.active ? 'pill-ok' : 'pill-warn') : 'pill-err'}`}>
-                        {!dev.meetsChannel ? (isEn ? 'No Ch' : '缺频道') : dev.active ? `${dev.usedChannels} ch` : (isEn ? 'Offline' : '离线')}
+                        {!dev.meetsChannel ? (isEn ? 'No Ch' : '缺频道') : dev.active ? `${dev.usedChannels} ${isEn ? 'ch' : '频道'}` : (isEn ? 'Offline' : '离线')}
                       </span>
                     </div>
                     <div class="row" style="justify-content:space-between">
-                      <code class="muted" style="font-size:11.5px">D{dev.dim} ({dev.x}, {dev.y}, {dev.z})</code>
+                      <code class="muted" style="font-size:11.5px">{isEn ? `Dim ${dev.dim}` : `维度 ${dev.dim}`} ({dev.x}, {dev.y}, {dev.z})</code>
                       {onFocusInRts && (
                         <button
                           class="btn btn-xs primary"
@@ -1259,11 +1272,11 @@ export default function AeTopologyPanel({ lang, selectedNetworkId, onSelectNetwo
 
               <div class="gd-list-row">
                 <span class="muted">{isEn ? 'Coordinates' : '主坐标'}</span>
-                <code class="c-cyan">D{selectedMapDev.dim} ({selectedMapDev.x}, {selectedMapDev.y}, {selectedMapDev.z})</code>
+                <code class="c-cyan">{isEn ? `Dim ${selectedMapDev.dim}` : `维度 ${selectedMapDev.dim}`} ({selectedMapDev.x}, {selectedMapDev.y}, {selectedMapDev.z})</code>
               </div>
               <div class="gd-list-row">
                 <span class="muted">{isEn ? 'Used Channels' : '占用频道'}</span>
-                <code>{selectedMapDev.usedChannels} ch</code>
+                <code>{selectedMapDev.usedChannels} {isEn ? 'ch' : '频道'}</code>
               </div>
 
               {onFocusInRts && (

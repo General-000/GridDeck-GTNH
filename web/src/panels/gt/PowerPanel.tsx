@@ -616,7 +616,7 @@ export default function PowerPanel({ lang, browsingMode, selectedNetworkId, onFo
           <div class="row" style="justify-content:space-between;margin-bottom:4px">
             <span class="gd-kpi-label" style="margin:0">{isEn ? 'AE2 Grid Power' : 'AE2 电网储能与功耗'}</span>
             <span class={`badge ${snap?.aeAvailable ? 'b-info' : ''}`}>
-              {snap?.aeAvailable ? 'ME' : 'N/A'}
+              {snap?.aeAvailable ? 'ME' : isEn ? 'N/A' : '未接入'}
             </span>
           </div>
           <div class="gd-kpi-big" style="font-size:21px;color:var(--indigo)">
@@ -838,7 +838,7 @@ export default function PowerPanel({ lang, browsingMode, selectedNetworkId, onFo
                         <div style="font-weight:600">{c.name}</div>
                         {c.owner && <div class="muted" style="font-size:11.5px">{c.owner}</div>}
                       </td>
-                      <td class="mono-sm muted">D{c.dim} ({c.x}, {c.y}, {c.z})</td>
+                      <td class="mono-sm muted">{isEn ? `Dim ${c.dim}` : `维度 ${c.dim}`} ({c.x}, {c.y}, {c.z})</td>
                       <td style="min-width:190px">
                         <div class="row" style="justify-content:space-between;font-size:12px;margin-bottom:3px">
                           <span class="mono-sm">{formatBigEu(c.stored)} / {formatBigEu(c.capacity)}</span>
@@ -906,7 +906,7 @@ export default function PowerPanel({ lang, browsingMode, selectedNetworkId, onFo
                   <tr key={b.id}>
                     <td style="font-weight:600">{b.name}</td>
                     <td>{b.tier ? <span class="badge b-info">{b.tier}</span> : <span class="muted">—</span>}</td>
-                    <td class="mono-sm muted">D{b.dim} ({b.x}, {b.y}, {b.z})</td>
+                    <td class="mono-sm muted">{isEn ? `Dim ${b.dim}` : `维度 ${b.dim}`} ({b.x}, {b.y}, {b.z})</td>
                     <td style="min-width:190px">
                       <div class="row" style="justify-content:space-between;font-size:12px;margin-bottom:3px">
                         <span class="mono-sm">{formatBigEu(b.stored)} / {formatBigEu(b.capacity)}</span>

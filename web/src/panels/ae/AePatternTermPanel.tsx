@@ -335,7 +335,7 @@ export function AePatternTermPanel({
         </p>
         {isOp && (
           <button class="btn primary" style="margin-top:8px" onClick={() => onToggleOverride(false)}>
-            OP 覆盖：关闭严格联动直接开放
+            管理员覆盖：关闭严格联动直接开放
           </button>
         )}
       </div>
@@ -542,11 +542,11 @@ export function AePatternTermPanel({
           <div class="row" style="font-size:13px">
             <label class="row" style="gap:5px;cursor:pointer">
               <input type="checkbox" checked={substitute} onChange={(e) => setSubstitute((e.target as HTMLInputElement).checked)} />
-              <span>允许矿词替换 (substitute)</span>
+              <span>允许矿词替换</span>
             </label>
             <label class="row" style="gap:5px;cursor:pointer;margin-left:8px">
               <input type="checkbox" checked={beSubstitute} onChange={(e) => setBeSubstitute((e.target as HTMLInputElement).checked)} />
-              <span>可作为替换 (beSubstitute)</span>
+              <span>可作为替换原料</span>
             </label>
           </div>
 

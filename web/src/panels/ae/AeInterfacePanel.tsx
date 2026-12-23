@@ -203,7 +203,7 @@ export function AeInterfacePanel({
               <div class="row" style="justify-content:space-between;margin-bottom:8px">
                 <div class="row">
                   <strong>{g.name}</strong>
-                  <span class="muted" style="font-size:12px">({g.x}, {g.y}, {g.z} | D{g.dim})</span>
+                  <span class="muted" style="font-size:12px">({g.x}, {g.y}, {g.z} | 维度 {g.dim})</span>
                 </div>
                 <div class="row">
                   <span class="badge">优先级 {g.priority}</span>

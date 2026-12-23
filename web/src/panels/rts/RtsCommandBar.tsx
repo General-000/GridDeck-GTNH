@@ -84,7 +84,7 @@ export function RtsCommandBar({
           class="btn"
           style="padding:4px 9px;font-size:12px"
           disabled={noSel || !hasMallet}
-          title={hasMallet ? '软锤启动选中 GT 机器' : '需安装「RTS 软锤控制模块卡」(或 OP 关闭模块门禁)'}
+          title={hasMallet ? '软锤启动选中 GT 机器' : '需安装「RTS 软锤控制模块卡」(或管理员关闭模块门禁)'}
           onClick={() => onAction('enable')}
         >
           ▶ 软锤启动
@@ -93,7 +93,7 @@ export function RtsCommandBar({
           class="btn danger"
           style="padding:4px 9px;font-size:12px"
           disabled={noSel || !hasMallet}
-          title={hasMallet ? '软锤暂停选中 GT 机器' : '需安装「RTS 软锤控制模块卡」(或 OP 关闭模块门禁)'}
+          title={hasMallet ? '软锤暂停选中 GT 机器' : '需安装「RTS 软锤控制模块卡」(或管理员关闭模块门禁)'}
           onClick={() => onAction('disable')}
         >
           ⏸ 软锤暂停
@@ -142,7 +142,7 @@ export function RtsCommandBar({
             class="btn primary"
             style="padding:4px 8px;font-size:12px"
             disabled={noSel || !hasTool}
-            title="OP 已授权远程维护修复"
+            title="管理员已授权远程维护修复"
             onClick={() => onAction('fix_maintenance')}
           >
             🔧 远程修机
@@ -156,7 +156,7 @@ export function RtsCommandBar({
             class="btn primary"
             style="padding:4px 9px;font-size:12px"
             disabled={!hasAeLink || busy}
-            title={hasAeLink ? '通过 ae.craft.v1 跨扩展查库存并下单补货' : '需安装「RTS 物流联动模块卡」(或 OP 关闭模块门禁)'}
+            title={hasAeLink ? '通过 ae.craft.v1 跨扩展查库存并下单补货' : '需安装「RTS 物流联动模块卡」(或管理员关闭模块门禁)'}
             onClick={onOpenAeRestock}
           >
             ✦ AE 补货

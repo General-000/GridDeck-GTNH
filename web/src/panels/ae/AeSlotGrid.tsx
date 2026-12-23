@@ -126,7 +126,7 @@ export function AeSlotGrid({ items, viewMode, pinnedKeys, iconPreload, canCraft,
                   <span class={`ae-flow-dot ${flow > 0 ? 'up' : 'down'}`} />
                 )}
                 <span class="ae-slot-count" style={isCraftOnly ? 'color:var(--cyan)' : isFluid ? 'color:#7dd3fc' : ''}>
-                  {item.count > 0 ? formatCompactCount(item.count, item.unit) : (item.craftable ? 'Craft' : '0')}
+                  {item.count > 0 ? formatCompactCount(item.count, item.unit) : (item.craftable ? '合成' : '0')}
                 </span>
               </div>
             );
@@ -176,7 +176,7 @@ export function AeSlotGrid({ items, viewMode, pinnedKeys, iconPreload, canCraft,
                     </td>
                     <td>
                       <span class={`badge ${isFluid ? 'b-info' : isEssentia ? 'b-warn' : ''}`}>
-                        {item.stackType}
+                        {isFluid ? '流体' : isEssentia ? '源质' : item.stackType === 'item' ? '物品' : item.stackType}
                       </span>
                     </td>
                     <td>

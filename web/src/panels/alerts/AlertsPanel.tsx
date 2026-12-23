@@ -340,6 +340,19 @@ function channelBadgeLabel(ch: string, isEn: boolean): string {
   return ch;
 }
 
+function webhookTemplateLabel(tpl: WebhookTemplate, isEn: boolean): string {
+  switch (tpl) {
+    case 'discord':
+      return isEn ? 'Discord Webhook' : 'Discord 机器人';
+    case 'feishu':
+      return isEn ? 'Feishu / Lark Bot' : '飞书机器人';
+    case 'dingtalk':
+      return isEn ? 'DingTalk Bot' : '钉钉机器人';
+    default:
+      return isEn ? 'Generic JSON' : '通用 JSON';
+  }
+}
+
 function formatWebhookResult(res: unknown, isEn: boolean): string {
   if (res === null || res === undefined) return '';
   if (typeof res === 'string') return res;
@@ -1119,7 +1132,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
                   : '未配置'}
           </div>
           <div class="muted mono-sm" style="font-size:11px;margin-top:2px">
-            {channels.webhookTemplate.toUpperCase()} · &gt;= {channels.minWebhookSeverity.toUpperCase()}
+            {webhookTemplateLabel(channels.webhookTemplate, isEn)} · ≥ {severityMeta(channels.minWebhookSeverity, isEn).label}
           </div>
         </div>
       </div>
@@ -1172,9 +1185,9 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
                 {(
                   [
                     { id: 'all', zh: '全部', en: 'All', cls: '' },
-                    { id: 'error', zh: '严重 error', en: 'Error', cls: 'b-err' },
-                    { id: 'warn', zh: '警告 warn', en: 'Warn', cls: 'b-warn' },
-                    { id: 'info', zh: '提示 info', en: 'Info', cls: 'b-info' }
+                    { id: 'error', zh: '严重', en: 'Error', cls: 'b-err' },
+                    { id: 'warn', zh: '警告', en: 'Warn', cls: 'b-warn' },
+                    { id: 'info', zh: '提示', en: 'Info', cls: 'b-info' }
                   ] as Array<{ id: SeverityFilter; zh: string; en: string; cls: string }>
                 ).map((pill) => (
                   <button
@@ -1318,7 +1331,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
                             {item.threshold !== undefined && (
                               <>
                                 {' '}
-                                vs {isEn ? 'Threshold' : '阈值'}{' '}
+                                {isEn ? 'vs Threshold' : '对比阈值'}{' '}
                                 {item.operator ? `${operatorSymbol(item.operator)} ` : ''}
                                 {formatMetricVal(item.threshold)}
                                 {displayUnit ? ` ${displayUnit}` : ''}
@@ -1327,8 +1340,11 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
                           </span>
                         )}
                         {item.metric && (
-                          <span class="muted mono-sm" style="font-size:11px">
-                            {item.metric}
+                          <span class="muted mono-sm" style="font-size:11px" title={item.metric}>
+                            {(() => {
+                              const m = metricById.get(item.metric);
+                              return m ? (isEn ? m.labelEn : m.labelZh) : item.metric;
+                            })()}
                           </span>
                         )}
                       </div>
@@ -1457,18 +1473,13 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
 
                       <div class="row" style="justify-content:space-between;gap:8px">
                         <div class="row" style="gap:6px">
-                          <span class="gd-pill pill-ok" style="font-size:11.5px">
-                            {rule.metric} {operatorSymbol(rule.operator)} {rule.threshold}
+                          <span class="gd-pill pill-ok" style="font-size:11.5px" title={rule.metric}>
+                            {meta ? (isEn ? meta.labelEn : meta.labelZh) : rule.metric} {operatorSymbol(rule.operator)} {rule.threshold}
                             {unit ? ` ${unit}` : ''}
                           </span>
-                          {meta && (
-                            <span class="muted" style="font-size:12px">
-                              {isEn ? meta.labelEn : meta.labelZh}
-                            </span>
-                          )}
                         </div>
                         <div class="muted mono-sm" style="font-size:11.5px">
-                          {isEn ? `Cooldown ${rule.cooldownSec}s` : `冷却 ${rule.cooldownSec}s`} ·{' '}
+                          {isEn ? `Cooldown ${rule.cooldownSec}s` : `冷却 ${rule.cooldownSec} 秒`} ·{' '}
                           {isEn ? `Fired ${rule.triggerCount}x` : `累计触发 ${rule.triggerCount} 次`}
                           {rule.lastTriggeredAt > 0 && ` · ${formatDateTime(rule.lastTriggeredAt).slice(11)}`}
                         </div>
@@ -1532,7 +1543,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
               >
                 {metricsCatalog.map((m) => (
                   <option key={m.metric} value={m.metric}>
-                    {isEn ? m.labelEn : m.labelZh} ({m.metric})
+                    {isEn ? m.labelEn : m.labelZh}
                   </option>
                 ))}
               </select>
@@ -1597,9 +1608,9 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
                   value={formSeverity}
                   onChange={(e) => setFormSeverity((e.target as HTMLSelectElement).value as AlertSeverity)}
                 >
-                  <option value="info">{isEn ? 'Info' : '提示 (INFO)'}</option>
-                  <option value="warn">{isEn ? 'Warning' : '警告 (WARN)'}</option>
-                  <option value="error">{isEn ? 'Error' : '严重 (ERROR)'}</option>
+                  <option value="info">{isEn ? 'Info' : '提示'}</option>
+                  <option value="warn">{isEn ? 'Warning' : '警告'}</option>
+                  <option value="error">{isEn ? 'Error' : '严重'}</option>
                 </select>
               </div>
               <div class="field" style="margin-bottom:0">
@@ -1709,7 +1720,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
             >
               <div class="row" style="justify-content:space-between;margin-bottom:8px">
                 <div style="font-weight:600;font-size:13px">
-                  {isEn ? 'This Browser Desktop Popup (Local Preference)' : '本机浏览器桌面弹窗偏好（localStorage）'}
+                  {isEn ? 'This Browser Desktop Popup (Local Preference)' : '本机浏览器桌面弹窗偏好（本地存储）'}
                 </div>
                 <span
                   class={`badge ${
@@ -1743,8 +1754,8 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
                   />
                   <span>
                     {isEn
-                      ? 'Enable native desktop popups in this browser (stored in griddeck_browser_notify)'
-                      : '在本浏览器开启原生桌面告警弹窗（保存在本地 griddeck_browser_notify）'}
+                      ? 'Enable native desktop popups in this browser (stored locally)'
+                      : '在本浏览器开启原生桌面告警弹窗（仅保存在本机浏览器）'}
                   </span>
                 </label>
 
@@ -1853,10 +1864,10 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
                     }))
                   }
                 >
-                  <option value="generic">{isEn ? 'Generic JSON' : '通用 JSON (generic)'}</option>
-                  <option value="discord">Discord Webhook</option>
-                  <option value="feishu">{isEn ? 'Feishu / Lark Bot' : '飞书机器人 (feishu)'}</option>
-                  <option value="dingtalk">{isEn ? 'DingTalk Bot' : '钉钉机器人 (dingtalk)'}</option>
+                  <option value="generic">{isEn ? 'Generic JSON' : '通用 JSON'}</option>
+                  <option value="discord">{isEn ? 'Discord Webhook' : 'Discord 机器人'}</option>
+                  <option value="feishu">{isEn ? 'Feishu / Lark Bot' : '飞书机器人'}</option>
+                  <option value="dingtalk">{isEn ? 'DingTalk Bot' : '钉钉机器人'}</option>
                 </select>
               </div>
 
@@ -1872,9 +1883,9 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
                     }))
                   }
                 >
-                  <option value="info">{isEn ? 'Info & above' : '提示及以上 (info+)'}</option>
-                  <option value="warn">{isEn ? 'Warn & Error' : '警告及严重 (warn+)'}</option>
-                  <option value="error">{isEn ? 'Error only' : '仅严重告警 (error)'}</option>
+                  <option value="info">{isEn ? 'Info & above' : '提示及以上'}</option>
+                  <option value="warn">{isEn ? 'Warn & Error' : '警告及严重'}</option>
+                  <option value="error">{isEn ? 'Error only' : '仅严重告警'}</option>
                 </select>
               </div>
             </div>
@@ -1908,12 +1919,12 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
               <div class="row" style="justify-content:space-between">
                 <label class="muted" style="font-size:12px">
                   {isEn
-                    ? 'Set / Replace Webhook URL (OP Only)'
-                    : '设置 / 更新 Webhook URL（仅 OP 可编辑）'}
+                    ? 'Set / Replace Webhook URL (Admin Only)'
+                    : '设置 / 更新 Webhook URL（仅管理员可编辑）'}
                 </label>
                 {!isOp && (
                   <span class="badge b-warn" style="font-size:10.5px">
-                    {isEn ? 'OP Required' : '需要 OP 权限'}
+                    {isEn ? 'Admin Required' : '需要管理员权限'}
                   </span>
                 )}
               </div>
@@ -1925,7 +1936,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
                   !isOp
                     ? isEn
                       ? 'Only server operators (OP) can set or replace the encrypted Webhook URL'
-                      : '仅服务器管理员 (OP) 可写入或替换加密 Webhook 地址'
+                      : '仅服务器管理员可写入或替换加密 Webhook 地址'
                     : channels.webhookConfigured
                       ? isEn
                         ? 'Leave blank to keep existing encrypted URL, or enter https://… / http://127.0.0.1:…'
@@ -1968,7 +1979,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
           >
             <div class="row" style="justify-content:space-between;gap:10px;margin-bottom:6px">
               <div class="row" style="gap:8px">
-                <span class="badge b-info">{isEn ? 'CORE SPI RESERVED' : 'CORE SPI 预留位'}</span>
+                <span class="badge b-info">{isEn ? 'CORE SPI RESERVED' : '核心 SPI 预留位'}</span>
                 <strong style="font-size:14px">
                   {isEn ? 'QQ Group Bot Integration' : 'QQ 群机器人通道说明'}
                 </strong>

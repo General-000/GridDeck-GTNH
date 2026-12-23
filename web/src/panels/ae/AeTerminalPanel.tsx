@@ -42,7 +42,8 @@ const PIN_KEY = 'griddeck_ae_pins';
 
 type AeSubTab = 'storage' | 'crafting' | 'pattern' | 'interfaces' | 'cpus' | 'history';
 
-export default function AeTerminalPanel({ hello, tierPreset, effectiveParams, selectedNetworkId, routeHint, onSelectNetwork }: PanelProps) {
+export default function AeTerminalPanel({ hello, lang, tierPreset, effectiveParams, selectedNetworkId, routeHint, onSelectNetwork }: PanelProps) {
+  const isEn = lang === 'en';
   const [available, setAvailable] = useState(true);
   const [networks, setNetworks] = useState<AeNetworkSummary[]>([]);
   const [bridgeId, setBridgeId] = useState(selectedNetworkId || '');
@@ -313,7 +314,7 @@ export default function AeTerminalPanel({ hello, tierPreset, effectiveParams, se
     try {
       await socket.request('ext.ae.settings.set', { payload: { requirePhysicalTerminal: nextRequire } });
       await refreshTerminalAccess();
-      setNotice(nextRequire ? '已启用「严格联动游戏内实体终端」' : 'OP 已覆盖：全局开放合成终端与样板终端');
+      setNotice(nextRequire ? '已启用「严格联动游戏内实体终端」' : '管理员已覆盖：全局开放合成终端与样板终端');
     } catch (e) {
       setNotice((e as Error).message);
     }
@@ -363,20 +364,24 @@ export default function AeTerminalPanel({ hello, tierPreset, effectiveParams, se
             <span>AE2 ME 存储与终端中枢</span>
             {overview && (
               <span class={`badge ${isNetOnline ? 'b-ok' : 'b-warn'}`}>
-                {overview.active ? (overview.powered ? 'ONLINE' : 'NO POWER') : 'OFFLINE'}
+                {overview.active
+                  ? overview.powered
+                    ? isEn ? 'ONLINE' : '在线'
+                    : isEn ? 'NO POWER' : '无供电'
+                  : isEn ? 'OFFLINE' : '离线'}
               </span>
             )}
           </div>
           <div class="row" style="gap:6px;margin-top:4px">
             <span class={`badge ${syncMode === 'paged' ? 'b-warn' : 'b-ok'}`}>
-              {syncMode === 'paged' ? 'L1/MEGA 服务端分页' : '增量 Delta 实时'}
+              {syncMode === 'paged' ? (isEn ? 'Server Paged' : '服务端分页') : (isEn ? 'Delta Live' : '增量实时同步')}
             </span>
             {overview && (
               <>
                 <span class="badge b-info">{overview.avgPowerUsage} AE/t</span>
-                <span class="badge">节点 {overview.nodeCount}</span>
-                <span class="badge">种类 {overview.entryCount}</span>
-                <span class="badge">D{overview.dim} ({overview.x}, {overview.y}, {overview.z})</span>
+                <span class="badge">{isEn ? 'Nodes' : '节点'} {overview.nodeCount}</span>
+                <span class="badge">{isEn ? 'Types' : '种类'} {overview.entryCount}</span>
+                <span class="badge">{isEn ? `Dim ${overview.dim}` : `维度 ${overview.dim}`} ({overview.x}, {overview.y}, {overview.z})</span>
               </>
             )}
           </div>
@@ -459,7 +464,7 @@ export default function AeTerminalPanel({ hello, tierPreset, effectiveParams, se
               onClick={() => togglePhysicalTerminalRequirement(!terminalAccess.requirePhysicalTerminal)}
               title="切换是否必须游戏内接驳在线的 ME 合成/样板/接口终端才解锁对应网页功能"
             >
-              {terminalAccess.requirePhysicalTerminal ? '终端联动：严格' : '终端联动：OP 覆盖开放'}
+              {terminalAccess.requirePhysicalTerminal ? '终端联动：严格' : '终端联动：管理员覆盖开放'}
             </button>
           )}
         </div>

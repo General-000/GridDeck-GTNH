@@ -1,6 +1,35 @@
 import { UiLang } from './panelRegistry';
 
-export type ThemePresetId = 'gtnh-slate' | 'gtnh-bronze' | 'gtnh-ae2' | 'gtnh-uv';
+export type ThemePresetId =
+  | 'gtnh-soft-slate'
+  | 'gtnh-daylight'
+  | 'gtnh-paper'
+  | 'gtnh-mint-light'
+  | 'gtnh-nord'
+  | 'gtnh-matcha'
+  | 'gtnh-slate'
+  | 'gtnh-bronze'
+  | 'gtnh-ae2'
+  | 'gtnh-uv'
+  | 'custom';
+
+export type SurfaceStyleId = 'soft' | 'industrial' | 'flat';
+export type FontPresetId = 'system' | 'yahei' | 'serif' | 'mono' | 'custom';
+export type MonoPresetId = 'default' | 'cascadia' | 'jetbrains' | 'consolas';
+export type DensityId = 'compact' | 'normal' | 'relaxed';
+
+export interface CustomThemeColors {
+  isLight: boolean;
+  bg: string;
+  panel: string;
+  panelAlt: string;
+  slotBg: string;
+  border: string;
+  text: string;
+  muted: string;
+  accent: string;
+  cyan: string;
+}
 
 export interface DashboardWidgetConfig {
   id: string;
@@ -22,59 +51,323 @@ export interface DashboardWidgetConfig {
 export interface UiPrefs {
   lang: UiLang;
   theme: ThemePresetId;
+  customColors: CustomThemeColors;
+  surfaceStyle: SurfaceStyleId;
+  borderRadius: number; // 2 | 4 | 6 | 10
+  showGrid: boolean;
+  fontPreset: FontPresetId;
+  customFontName: string;
+  monoPreset: MonoPresetId;
+  fontSize: number; // 12 ~ 18 px
+  density: DensityId;
   browsingMode: boolean;
   sidebarCollapsed: boolean;
-  compactDensity: boolean;
+  compactDensity: boolean; // legacy mirror of density === 'compact'
   collapsedSections: Record<string, boolean>;
   dashboardWidgets: DashboardWidgetConfig[];
 }
 
-export const THEME_PRESETS: Array<{
-  id: ThemePresetId;
+export interface ThemePresetMeta {
+  id: Exclude<ThemePresetId, 'custom'>;
+  category: 'light' | 'soft' | 'dark';
   labelZh: string;
   labelEn: string;
   descZh: string;
   descEn: string;
   accent: string;
   swatches: [string, string, string];
-}> = [
+  palette: CustomThemeColors;
+}
+
+export const THEME_PRESETS: ThemePresetMeta[] = [
+  // ---- Light / Airy Themes ----
+  {
+    id: 'gtnh-daylight',
+    category: 'light',
+    labelZh: '纯净浅灰工作台',
+    labelEn: 'Daylight Clean Workbench',
+    descZh: '洁白卡片 + 清爽浅灰底，明亮通透零压抑',
+    descEn: 'Clean light-slate canvas with crisp white cards',
+    accent: '#0284c7',
+    swatches: ['#f1f4f8', '#ffffff', '#0284c7'],
+    palette: {
+      isLight: true,
+      bg: '#eef2f6',
+      panel: '#ffffff',
+      panelAlt: '#f6f8fb',
+      slotBg: '#e2e7ef',
+      border: '#cfd7e3',
+      text: '#1b2330',
+      muted: '#5e6b7e',
+      accent: '#c27b14',
+      cyan: '#0284c7'
+    }
+  },
+  {
+    id: 'gtnh-paper',
+    category: 'light',
+    labelZh: '暖白羊皮任务书',
+    labelEn: 'Warm Parchment Book',
+    descZh: '护眼米白纸面 + 青铜琥珀，适合长时间阅读',
+    descEn: 'Eye-friendly warm paper & bronze accents',
+    accent: '#b86f18',
+    swatches: ['#f5f0e6', '#fffdf8', '#b86f18'],
+    palette: {
+      isLight: true,
+      bg: '#f2ece0',
+      panel: '#fffcf6',
+      panelAlt: '#f7f2e8',
+      slotBg: '#e7dfd0',
+      border: '#d6cab6',
+      text: '#2d241b',
+      muted: '#6f6150',
+      accent: '#b86f18',
+      cyan: '#0f766e'
+    }
+  },
+  {
+    id: 'gtnh-mint-light',
+    category: 'light',
+    labelZh: '清风浅薄荷',
+    labelEn: 'Fresh Mint Daylight',
+    descZh: '淡青灰底 + 柔和薄荷翡翠点缀，轻盈护眼',
+    descEn: 'Soft mint-tinted canvas with emerald accents',
+    accent: '#0d9488',
+    swatches: ['#ebf4f2', '#ffffff', '#0d9488'],
+    palette: {
+      isLight: true,
+      bg: '#ebf3f1',
+      panel: '#ffffff',
+      panelAlt: '#f4faf8',
+      slotBg: '#dceae6',
+      border: '#c3dad4',
+      text: '#172926',
+      muted: '#52706a',
+      accent: '#0d9488',
+      cyan: '#0284c7'
+    }
+  },
+
+  // ---- Soft-Dark / Airy Balanced Themes ----
+  {
+    id: 'gtnh-soft-slate',
+    category: 'soft',
+    labelZh: '柔雾石板（推荐 · 轻暗）',
+    labelEn: 'Soft Mist Slate (Recommended)',
+    descZh: '柔和中炭灰 + 细腻层次，比纯黑轻盈不沉重',
+    descEn: 'Balanced medium-slate tones — airy and easy on eyes',
+    accent: '#e5a93c',
+    swatches: ['#222731', '#2b313e', '#e5a93c'],
+    palette: {
+      isLight: false,
+      bg: '#222731',
+      panel: '#2b313e',
+      panelAlt: '#262b36',
+      slotBg: '#1b1f28',
+      border: '#3e4758',
+      text: '#edf1f7',
+      muted: '#a2aec0',
+      accent: '#e5a93c',
+      cyan: '#56c2f6'
+    }
+  },
+  {
+    id: 'gtnh-nord',
+    category: 'soft',
+    labelZh: '北欧霜蓝',
+    labelEn: 'Nordic Frost',
+    descZh: '经典北欧冷灰底 + 冰霜蓝，清爽克制耐看',
+    descEn: 'Classic calm Nordic frost-gray & arctic cyan',
+    accent: '#88c0d0',
+    swatches: ['#242933', '#2e3440', '#88c0d0'],
+    palette: {
+      isLight: false,
+      bg: '#242933',
+      panel: '#2e3440',
+      panelAlt: '#292e39',
+      slotBg: '#1f242d',
+      border: '#434c5e',
+      text: '#eceff4',
+      muted: '#9aa6ba',
+      accent: '#88c0d0',
+      cyan: '#81a1c1'
+    }
+  },
+  {
+    id: 'gtnh-matcha',
+    category: 'soft',
+    labelZh: '静谧苔绿',
+    labelEn: 'Calm Moss Slate',
+    descZh: '柔和深苔灰 + 柔翠绿点缀，长时运维护眼',
+    descEn: 'Soft moss-tinted dark gray with gentle jade',
+    accent: '#4cc38a',
+    swatches: ['#1d2521', '#26312b', '#4cc38a'],
+    palette: {
+      isLight: false,
+      bg: '#1d2521',
+      panel: '#26312b',
+      panelAlt: '#212b26',
+      slotBg: '#171e1a',
+      border: '#394a41',
+      text: '#eaf4ee',
+      muted: '#96ada0',
+      accent: '#4cc38a',
+      cyan: '#4dc2d4'
+    }
+  },
+
+  // ---- Classic GTNH Industrial Dark Themes ----
   {
     id: 'gtnh-slate',
-    labelZh: 'GTNH 暗石板工业（默认）',
-    labelEn: 'GTNH Dark Slate (Default)',
-    descZh: '深石板灰机壳 + 格雷电压色阶 + MC 凹凸槽位',
-    descEn: 'Dark steel casing, GT voltage accents & MC beveled slots',
+    category: 'dark',
+    labelZh: 'GTNH 暗石板工业',
+    labelEn: 'GTNH Dark Slate',
+    descZh: '经典深石板灰机壳 + 格雷电压色阶',
+    descEn: 'Classic GTNH dark steel casing & voltage accents',
     accent: '#e5a93c',
-    swatches: ['#1d2128', '#e5a93c', '#38bdf8']
+    swatches: ['#14171d', '#1e222a', '#e5a93c'],
+    palette: {
+      isLight: false,
+      bg: '#14171d',
+      panel: '#1e222a',
+      panelAlt: '#181b22',
+      slotBg: '#101318',
+      border: '#343b49',
+      text: '#e8edf4',
+      muted: '#96a1b2',
+      accent: '#e5a93c',
+      cyan: '#38bdf8'
+    }
   },
   {
     id: 'gtnh-bronze',
+    category: 'dark',
     labelZh: '蒸汽青铜高炉',
     labelEn: 'Bronze Steam & EBF',
     descZh: '暖青铜锻铁底色 + 高炉炽琥珀点缀',
     descEn: 'Warm bronze iron casing with blast furnace amber',
     accent: '#f59e0b',
-    swatches: ['#201b16', '#f59e0b', '#fb7185']
+    swatches: ['#181411', '#241e19', '#f59e0b'],
+    palette: {
+      isLight: false,
+      bg: '#181411',
+      panel: '#241e19',
+      panelAlt: '#1d1814',
+      slotBg: '#13100d',
+      border: '#473a2e',
+      text: '#f4ede4',
+      muted: '#b4a390',
+      accent: '#f59e0b',
+      cyan: '#f5a623'
+    }
   },
   {
     id: 'gtnh-ae2',
+    category: 'dark',
     labelZh: 'AE2 蓝钢量子终端',
     labelEn: 'AE2 Fluix Terminal',
     descZh: '深钢蓝底 + 赛特斯青蓝 + 福鲁伊克斯紫',
     descEn: 'ME terminal steel blue with Certus cyan & Fluix violet',
     accent: '#38bdf8',
-    swatches: ['#161c26', '#38bdf8', '#a78bfa']
+    swatches: ['#11161f', '#1a212d', '#38bdf8'],
+    palette: {
+      isLight: false,
+      bg: '#11161f',
+      panel: '#1a212d',
+      panelAlt: '#151b25',
+      slotBg: '#0d1118',
+      border: '#303d52',
+      text: '#e8f1fb',
+      muted: '#8fa3bc',
+      accent: '#38bdf8',
+      cyan: '#38bdf8'
+    }
   },
   {
     id: 'gtnh-uv',
+    category: 'dark',
     labelZh: '高阶紫外黑曜',
     labelEn: 'UV Obsidian Industrial',
     descZh: '高对比暗曜石 + 紫外青碧 + 聚变品红',
     descEn: 'High-contrast obsidian with UV teal & fusion magenta',
     accent: '#2dd4bf',
-    swatches: ['#14141c', '#2dd4bf', '#c084fc']
+    swatches: ['#12121a', '#1d1d29', '#2dd4bf'],
+    palette: {
+      isLight: false,
+      bg: '#12121a',
+      panel: '#1d1d29',
+      panelAlt: '#171722',
+      slotBg: '#0e0e15',
+      border: '#36364d',
+      text: '#efeff8',
+      muted: '#9c9ab5',
+      accent: '#2dd4bf',
+      cyan: '#2dd4bf'
+    }
   }
 ];
+
+export const FONT_PRESETS: Array<{ id: FontPresetId; labelZh: string; labelEn: string; stack: string }> = [
+  {
+    id: 'system',
+    labelZh: '系统默认无衬线',
+    labelEn: 'System Sans',
+    stack: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif'
+  },
+  {
+    id: 'yahei',
+    labelZh: '雅黑 / 思源清雅体',
+    labelEn: 'Clean CJK Sans',
+    stack: '"Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", "PingFang SC", sans-serif'
+  },
+  {
+    id: 'serif',
+    labelZh: '书卷衬线体（任务书风）',
+    labelEn: 'Book Serif',
+    stack: '"Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun", Georgia, serif'
+  },
+  {
+    id: 'mono',
+    labelZh: '等宽像素终端体',
+    labelEn: 'Industrial Monospace',
+    stack: '"Cascadia Mono", "JetBrains Mono", Consolas, "Microsoft YaHei", monospace'
+  },
+  {
+    id: 'custom',
+    labelZh: '自定义本机字体',
+    labelEn: 'Custom Local Font',
+    stack: ''
+  }
+];
+
+export const MONO_PRESETS: Array<{ id: MonoPresetId; labelZh: string; labelEn: string; stack: string }> = [
+  {
+    id: 'default',
+    labelZh: '系统默认等宽',
+    labelEn: 'System Mono',
+    stack: 'ui-monospace, "Cascadia Mono", "JetBrains Mono", SFMono-Regular, Menlo, Consolas, monospace'
+  },
+  {
+    id: 'cascadia',
+    labelZh: 'Cascadia Mono',
+    labelEn: 'Cascadia Mono',
+    stack: '"Cascadia Mono", "Cascadia Code", Consolas, monospace'
+  },
+  {
+    id: 'jetbrains',
+    labelZh: 'JetBrains Mono',
+    labelEn: 'JetBrains Mono',
+    stack: '"JetBrains Mono", Consolas, monospace'
+  },
+  {
+    id: 'consolas',
+    labelZh: 'Consolas 经典等宽',
+    labelEn: 'Consolas',
+    stack: 'Consolas, "Courier New", monospace'
+  }
+];
+
+export const DEFAULT_CUSTOM_COLORS: CustomThemeColors = { ...THEME_PRESETS[3].palette };
 
 export const DEFAULT_DASHBOARD_WIDGETS: DashboardWidgetConfig[] = [
   { id: 'w-vitals', type: 'vitals', span: 2 },
@@ -93,13 +386,22 @@ export const DEFAULT_DASHBOARD_WIDGETS: DashboardWidgetConfig[] = [
   { id: 'w-tick-budget', type: 'tick_budget', span: 3 }
 ];
 
+const PREFS_KEY_V4 = 'griddeck_ui_prefs_v4';
 const PREFS_KEY_V3 = 'griddeck_ui_prefs_v3';
-const PREFS_KEY_V2 = 'griddeck_ui_prefs_v2';
 
 export function defaultUiPrefs(): UiPrefs {
   return {
     lang: 'zh',
-    theme: 'gtnh-slate',
+    theme: 'gtnh-soft-slate',
+    customColors: { ...DEFAULT_CUSTOM_COLORS },
+    surfaceStyle: 'soft',
+    borderRadius: 4,
+    showGrid: true,
+    fontPreset: 'system',
+    customFontName: '',
+    monoPreset: 'default',
+    fontSize: 13.5,
+    density: 'normal',
     browsingMode: false,
     sidebarCollapsed: false,
     compactDensity: false,
@@ -108,54 +410,185 @@ export function defaultUiPrefs(): UiPrefs {
   };
 }
 
-export function loadUiPrefs(): UiPrefs {
-  try {
-    const rawV3 = localStorage.getItem(PREFS_KEY_V3);
-    const def = defaultUiPrefs();
-    if (rawV3) {
-      const parsed = JSON.parse(rawV3) as Partial<UiPrefs>;
-      return {
-        lang: parsed.lang === 'en' ? 'en' : 'zh',
-        theme: THEME_PRESETS.some((p) => p.id === parsed.theme) ? (parsed.theme as ThemePresetId) : def.theme,
-        browsingMode: Boolean(parsed.browsingMode),
-        sidebarCollapsed: Boolean(parsed.sidebarCollapsed),
-        compactDensity: Boolean(parsed.compactDensity),
-        collapsedSections:
-          parsed.collapsedSections && typeof parsed.collapsedSections === 'object' ? parsed.collapsedSections : {},
-        dashboardWidgets:
-          Array.isArray(parsed.dashboardWidgets) && parsed.dashboardWidgets.length > 0
-            ? parsed.dashboardWidgets
-            : def.dashboardWidgets
-      };
-    }
+function isValidTheme(id: unknown): id is ThemePresetId {
+  return id === 'custom' || THEME_PRESETS.some((p) => p.id === id);
+}
 
-    // Smooth one-time migration from v2 prefs -> new GTNH pixel-industrial default theme & dashboard
-    const rawV2 = localStorage.getItem(PREFS_KEY_V2);
-    if (rawV2) {
-      const old = JSON.parse(rawV2) as Partial<UiPrefs>;
-      return {
-        ...def,
-        lang: old.lang === 'en' ? 'en' : 'zh',
-        browsingMode: Boolean(old.browsingMode),
-        sidebarCollapsed: Boolean(old.sidebarCollapsed),
-        compactDensity: Boolean(old.compactDensity)
-      };
-    }
-    return def;
+function clampFontSize(v: unknown, def: number): number {
+  const n = typeof v === 'number' ? v : Number(v);
+  if (!Number.isFinite(n)) return def;
+  return Math.max(12, Math.min(18, Math.round(n * 2) / 2));
+}
+
+export function loadUiPrefs(): UiPrefs {
+  const def = defaultUiPrefs();
+  try {
+    const raw = localStorage.getItem(PREFS_KEY_V4) || localStorage.getItem(PREFS_KEY_V3);
+    if (!raw) return def;
+    const isV4 = Boolean(localStorage.getItem(PREFS_KEY_V4));
+    const parsed = JSON.parse(raw) as Partial<UiPrefs>;
+    const density: DensityId =
+      parsed.density === 'compact' || parsed.density === 'relaxed' || parsed.density === 'normal'
+        ? parsed.density
+        : parsed.compactDensity
+          ? 'compact'
+          : 'normal';
+
+    return {
+      lang: parsed.lang === 'en' ? 'en' : 'zh',
+      theme: isV4 && isValidTheme(parsed.theme) ? parsed.theme : def.theme,
+      customColors:
+        parsed.customColors && typeof parsed.customColors === 'object'
+          ? { ...DEFAULT_CUSTOM_COLORS, ...parsed.customColors }
+          : { ...DEFAULT_CUSTOM_COLORS },
+      surfaceStyle:
+        parsed.surfaceStyle === 'soft' || parsed.surfaceStyle === 'industrial' || parsed.surfaceStyle === 'flat'
+          ? parsed.surfaceStyle
+          : def.surfaceStyle,
+      borderRadius:
+        typeof parsed.borderRadius === 'number' && parsed.borderRadius >= 0 && parsed.borderRadius <= 12
+          ? parsed.borderRadius
+          : def.borderRadius,
+      showGrid: typeof parsed.showGrid === 'boolean' ? parsed.showGrid : def.showGrid,
+      fontPreset:
+        parsed.fontPreset && FONT_PRESETS.some((f) => f.id === parsed.fontPreset)
+          ? parsed.fontPreset
+          : def.fontPreset,
+      customFontName: typeof parsed.customFontName === 'string' ? parsed.customFontName : '',
+      monoPreset:
+        parsed.monoPreset && MONO_PRESETS.some((m) => m.id === parsed.monoPreset)
+          ? parsed.monoPreset
+          : def.monoPreset,
+      fontSize: clampFontSize(parsed.fontSize, def.fontSize),
+      density,
+      browsingMode: Boolean(parsed.browsingMode),
+      sidebarCollapsed: Boolean(parsed.sidebarCollapsed),
+      compactDensity: density === 'compact',
+      collapsedSections:
+        parsed.collapsedSections && typeof parsed.collapsedSections === 'object' ? parsed.collapsedSections : {},
+      dashboardWidgets:
+        Array.isArray(parsed.dashboardWidgets) && parsed.dashboardWidgets.length > 0
+          ? parsed.dashboardWidgets
+          : def.dashboardWidgets
+    };
   } catch {
-    return defaultUiPrefs();
+    return def;
   }
 }
 
 export function saveUiPrefs(prefs: UiPrefs): void {
   try {
-    localStorage.setItem(PREFS_KEY_V3, JSON.stringify(prefs));
+    localStorage.setItem(PREFS_KEY_V4, JSON.stringify(prefs));
   } catch {
     // ignore quota errors
   }
 }
 
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '').trim();
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
+  if (full.length !== 6) return `rgba(229, 169, 60, ${alpha})`;
+  const r = parseInt(full.slice(0, 2), 16);
+  const g = parseInt(full.slice(2, 4), 16);
+  const b = parseInt(full.slice(4, 6), 16);
+  if ([r, g, b].some((n) => Number.isNaN(n))) return `rgba(229, 169, 60, ${alpha})`;
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function adjustHex(hex: string, delta: number): string {
+  const clean = hex.replace('#', '').trim();
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
+  if (full.length !== 6) return hex;
+  const clamp = (n: number) => Math.max(0, Math.min(255, n));
+  const r = clamp(parseInt(full.slice(0, 2), 16) + delta);
+  const g = clamp(parseInt(full.slice(2, 4), 16) + delta);
+  const b = clamp(parseInt(full.slice(4, 6), 16) + delta);
+  return `#${[r, g, b].map((n) => n.toString(16).padStart(2, '0')).join('')}`;
+}
+
+const CUSTOM_CSS_VAR_KEYS = [
+  '--bg',
+  '--panel',
+  '--panel-alt',
+  '--panel-elev',
+  '--slot-bg',
+  '--slot-hover',
+  '--border',
+  '--border-strong',
+  '--text',
+  '--muted',
+  '--accent',
+  '--accent-dim',
+  '--cyan',
+  '--slot-lo',
+  '--slot-hi',
+  '--bevel-hi',
+  '--bevel-lo',
+  '--btn-hover-bg',
+  '--btn-hover-text',
+  '--nav-active-text',
+  '--bg-grid'
+];
+
 export function applyThemeToDocument(prefs: UiPrefs): void {
-  document.documentElement.setAttribute('data-theme', prefs.theme);
-  document.documentElement.setAttribute('data-density', prefs.compactDensity ? 'compact' : 'normal');
+  const root = document.documentElement;
+  const presetMeta = THEME_PRESETS.find((p) => p.id === prefs.theme);
+  const isLight = prefs.theme === 'custom' ? Boolean(prefs.customColors.isLight) : presetMeta?.category === 'light';
+
+  root.setAttribute('data-theme', prefs.theme);
+  root.setAttribute('data-scheme', isLight ? 'light' : 'dark');
+  root.setAttribute('data-surface', prefs.surfaceStyle || 'soft');
+  root.setAttribute('data-grid', prefs.showGrid ? 'on' : 'off');
+  root.setAttribute('data-density', prefs.density || (prefs.compactDensity ? 'compact' : 'normal'));
+
+  // Clear or apply custom theme inline variables
+  if (prefs.theme === 'custom') {
+    const c = prefs.customColors;
+    const s = root.style;
+    s.setProperty('--bg', c.bg);
+    s.setProperty('--panel', c.panel);
+    s.setProperty('--panel-alt', c.panelAlt);
+    s.setProperty('--panel-elev', adjustHex(c.panel, c.isLight ? -7 : 10));
+    s.setProperty('--slot-bg', c.slotBg);
+    s.setProperty('--slot-hover', adjustHex(c.slotBg, c.isLight ? -10 : 18));
+    s.setProperty('--border', c.border);
+    s.setProperty('--border-strong', adjustHex(c.border, c.isLight ? -24 : 22));
+    s.setProperty('--text', c.text);
+    s.setProperty('--muted', c.muted);
+    s.setProperty('--accent', c.accent);
+    s.setProperty('--accent-dim', hexToRgba(c.accent, c.isLight ? 0.14 : 0.16));
+    s.setProperty('--cyan', c.cyan);
+    s.setProperty('--slot-lo', adjustHex(c.slotBg, c.isLight ? -42 : -14));
+    s.setProperty('--slot-hi', c.isLight ? '#ffffff' : adjustHex(c.border, 16));
+    s.setProperty('--bevel-hi', c.isLight ? 'rgba(255,255,255,0.7)' : 'rgba(255,255,255,0.07)');
+    s.setProperty('--bevel-lo', c.isLight ? 'rgba(15,23,42,0.08)' : 'rgba(0,0,0,0.42)');
+    s.setProperty('--btn-hover-bg', adjustHex(c.panel, c.isLight ? -12 : 18));
+    s.setProperty('--btn-hover-text', c.isLight ? c.text : '#ffffff');
+    s.setProperty('--nav-active-text', c.isLight ? c.text : '#ffffff');
+    s.setProperty('--bg-grid', c.isLight ? 'rgba(15,23,42,0.04)' : 'rgba(255,255,255,0.028)');
+  } else {
+    for (const k of CUSTOM_CSS_VAR_KEYS) {
+      root.style.removeProperty(k);
+    }
+  }
+
+  // Typography & Scale
+  const fontDef = FONT_PRESETS.find((f) => f.id === prefs.fontPreset) || FONT_PRESETS[0];
+  let sansStack = fontDef.stack;
+  if (prefs.fontPreset === 'custom' && prefs.customFontName.trim()) {
+    const cleanName = prefs.customFontName.trim().replace(/["';{}]/g, '');
+    sansStack = `"${cleanName}", ${FONT_PRESETS[0].stack}`;
+  } else if (!sansStack) {
+    sansStack = FONT_PRESETS[0].stack;
+  }
+  const monoDef = MONO_PRESETS.find((m) => m.id === prefs.monoPreset) || MONO_PRESETS[0];
+  const rMd = Math.max(0, Math.min(12, prefs.borderRadius ?? 4));
+  const rSm = Math.max(0, Math.round(rMd * 0.75));
+  const fSize = clampFontSize(prefs.fontSize, 13.5);
+
+  root.style.setProperty('--font-sans', sansStack);
+  root.style.setProperty('--mono', monoDef.stack);
+  root.style.setProperty('--base-font-size', `${fSize}px`);
+  root.style.setProperty('--radius-md', `${rMd}px`);
+  root.style.setProperty('--radius-sm', `${rSm}px`);
 }

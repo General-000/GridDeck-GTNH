@@ -73,12 +73,12 @@ export function ExamplePanel({ hello }: PanelProps) {
       <div class="card">
         <h3>示例扩展面板（<code>ext.example</code>）</h3>
         <p class="muted">
-          当前用户：<code>{hello.user.name}</code>（OP: <code>{String(hello.user.op)}</code> · 来源: <code>{hello.user.opSource}</code>）
+          当前用户：<code>{hello.user.name}</code>（管理员: <code>{hello.user.op ? '是' : '否'}</code> · 来源: <code>{hello.user.opSource}</code>）
         </p>
         <div class="row">
           <button class="btn primary" onClick={runEcho}>测试文本 RPC (ext.example.echo)</button>
           <button class="btn" onClick={toggleBinarySub}>
-            {binChannel !== null ? `退订二进制流 (Channel ${binChannel})` : '订阅二进制压缩流'}
+            {binChannel !== null ? `退订二进制流 (通道 ${binChannel})` : '订阅二进制压缩流'}
           </button>
           {binChannel !== null && (
             <button class="btn" onClick={sendBinaryPing}>上行发送二进制帧</button>

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { socket } from '../../core/GridDeckSocket';
+import { labelRole } from '../../core/i18n';
 import { PanelProps } from '../../core/panelRegistry';
 import { Icon } from '../../shell/icons';
 
@@ -208,11 +209,33 @@ function formatBytes(bytes: number): string {
 }
 
 function formatDimShort(dim: number, dimName: string | undefined, isEn: boolean): string {
-  if (dimName) return `DIM ${dim} · ${dimName}`;
-  if (dim === 0) return isEn ? 'DIM 0 · Overworld' : 'DIM 0 · 主世界';
-  if (dim === -1) return isEn ? 'DIM -1 · Nether' : 'DIM -1 · 下界';
-  if (dim === 1) return isEn ? 'DIM 1 · The End' : 'DIM 1 · 末地';
-  return `DIM ${dim}`;
+  const prefix = isEn ? `Dim ${dim}` : `维度 ${dim}`;
+  if (dimName) return `${prefix} · ${dimName}`;
+  if (dim === 0) return isEn ? 'Dim 0 · Overworld' : '维度 0 · 主世界';
+  if (dim === -1) return isEn ? 'Dim -1 · Nether' : '维度 -1 · 下界';
+  if (dim === 1) return isEn ? 'Dim 1 · The End' : '维度 1 · 末地';
+  return prefix;
+}
+
+function formatGameMode(gm: string, isEn: boolean): string {
+  const k = (gm || '').trim().toLowerCase();
+  if (k === 'survival' || k === '0') return isEn ? 'Survival' : '生存模式';
+  if (k === 'creative' || k === '1') return isEn ? 'Creative' : '创造模式';
+  if (k === 'adventure' || k === '2') return isEn ? 'Adventure' : '冒险模式';
+  if (k === 'spectator' || k === '3') return isEn ? 'Spectator' : '旁观模式';
+  return gm;
+}
+
+function formatSenderName(sender: string, isSystem: boolean, isEn: boolean): string {
+  if (isEn) return sender;
+  const k = (sender || '').trim().toLowerCase();
+  if (isSystem || k === 'system' || k === 'alerts' || k === 'server') {
+    if (k === 'system') return '系统';
+    if (k === 'alerts' || k === 'alert') return '告警中心';
+    if (k === 'server') return '服务端';
+  }
+  if (k === 'unknown') return '未知';
+  return sender;
 }
 
 function pingPillClass(ping: number): string {
@@ -923,10 +946,12 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
                         <span
                           style={`font-weight:700;font-size:13px;color:${isSystem ? 'var(--amber)' : isSelf ? 'var(--cyan)' : 'var(--text)'}`}
                         >
-                          {msg.sender}
+                          {formatSenderName(msg.sender, isSystem, isEn)}
                         </span>
                         {msg.role && msg.role.toUpperCase() === 'OP' && (
-                          <span class="badge b-info" style="font-size:10px;padding:0px 5px">OP</span>
+                          <span class="badge b-info" style="font-size:10px;padding:0px 5px">
+                            {labelRole(lang, msg.role)}
+                          </span>
                         )}
                       </div>
                       <span class="muted mono-sm" style="font-size:11px" title={formatDateTime(msg.ts)}>
@@ -1205,7 +1230,7 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
                         </span>
                         {player.op && (
                           <span class="badge b-info" style="font-size:10px;padding:1px 5px">
-                            OP
+                            {labelRole(lang, 'OP', true)}
                           </span>
                         )}
                       </div>
@@ -1220,7 +1245,7 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
                       </span>
                       {player.gameMode && (
                         <span class="muted mono-sm" style="font-size:11px">
-                          {player.gameMode}
+                          {formatGameMode(player.gameMode, isEn)}
                         </span>
                       )}
                     </div>
@@ -1262,7 +1287,7 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
           <div class="muted" style="font-size:11.5px;margin-top:10px;padding-top:8px;border-top:1px solid var(--border)">
             {isEn
               ? 'Coordinates are shown for OP / self only. Screenshots are authenticated & kept up to 30 FIFO slots.'
-              : '仅 OP 或本人可见玩家坐标；截图需认证访问，服务端按 FIFO 最多保留 30 张。'}
+              : '仅管理员或本人可见玩家坐标；截图需认证访问，服务端按 FIFO 最多保留 30 张。'}
           </div>
         </div>
       </div>

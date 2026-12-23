@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { socket } from '../../core/GridDeckSocket';
 import { PanelProps } from '../../core/panelRegistry';
-import { t } from '../../core/i18n';
+import { labelExtName, labelExtState, labelNetStatus, t } from '../../core/i18n';
 import { DashboardWidgetConfig, DEFAULT_DASHBOARD_WIDGETS } from '../../core/uiPrefs';
 import { Icon } from '../../shell/icons';
 
@@ -139,20 +139,21 @@ interface QuickLaunchDef {
   extId: string;
   icon: string;
   colorVar: string;
-  tierTag: string;
+  subZh: string;
+  subEn: string;
   labelZh: string;
   labelEn: string;
 }
 
 const QUICK_LAUNCH_TILES: QuickLaunchDef[] = [
-  { navId: 'storage', extId: 'ae', icon: 'storage', colorVar: '--gt-ev', tierTag: 'EV · ME', labelZh: 'AE 存储终端', labelEn: 'AE Storage' },
-  { navId: 'ordering', extId: 'ae', icon: 'ordering', colorVar: '--gt-iv', tierTag: 'IV · AUTO', labelZh: 'AE 自动下单', labelEn: 'AE Ordering' },
-  { navId: 'patterns', extId: 'ae', icon: 'patterns', colorVar: '--gt-zpm', tierTag: 'ZPM · ENC', labelZh: '样板工作台', labelEn: 'Pattern Bench' },
-  { navId: 'recipes', extId: 'recipe', icon: 'recipes', colorVar: '--gt-mv', tierTag: 'MV · NEI', labelZh: 'NEI 配方库', labelEn: 'NEI Recipes' },
-  { navId: 'quests', extId: 'quest', icon: 'quests', colorVar: '--gt-hv', tierTag: 'HV · BQ', labelZh: '任务书', labelEn: 'Questbook' },
-  { navId: 'power', extId: 'gt', icon: 'power', colorVar: '--gt-uhv', tierTag: 'UHV · EU', labelZh: 'GT 电力监控', labelEn: 'GT Power' },
-  { navId: 'rts', extId: 'rts', icon: 'rts', colorVar: '--gt-uv', tierTag: 'UV · 3D', labelZh: '3D 指挥沙盘', labelEn: '3D RTS Map' },
-  { navId: 'chat', extId: 'social', icon: 'chat', colorVar: '--gt-luv', tierTag: 'LuV · MSG', labelZh: '聊天与截图', labelEn: 'Chat & Media' }
+  { navId: 'storage', extId: 'ae', icon: 'storage', colorVar: '--gt-ev', subZh: '物品与流体', subEn: 'Items & Fluids', labelZh: 'AE 存储终端', labelEn: 'AE Storage' },
+  { navId: 'ordering', extId: 'ae', icon: 'ordering', colorVar: '--gt-iv', subZh: '自动合成下单', subEn: 'Auto Crafting', labelZh: 'AE 自动下单', labelEn: 'AE Ordering' },
+  { navId: 'patterns', extId: 'ae', icon: 'patterns', colorVar: '--gt-zpm', subZh: '3×3 与处理样板', subEn: '3×3 & Process', labelZh: '样板工作台', labelEn: 'Pattern Bench' },
+  { navId: 'recipes', extId: 'recipe', icon: 'recipes', colorVar: '--gt-mv', subZh: '查合成与用途', subEn: 'Crafts & Uses', labelZh: 'NEI 配方库', labelEn: 'NEI Recipes' },
+  { navId: 'quests', extId: 'quest', icon: 'quests', colorVar: '--gt-hv', subZh: '主线任务进度', subEn: 'Quest Progress', labelZh: '任务书', labelEn: 'Questbook' },
+  { navId: 'power', extId: 'gt', icon: 'power', colorVar: '--gt-uhv', subZh: '无线 EU 与机器', subEn: 'Wireless EU', labelZh: 'GT 电力监控', labelEn: 'GT Power' },
+  { navId: 'rts', extId: 'rts', icon: 'rts', colorVar: '--gt-uv', subZh: '俯视 3D 沙盘', subEn: '3D Tactical Map', labelZh: '3D 指挥沙盘', labelEn: '3D RTS Map' },
+  { navId: 'chat', extId: 'social', icon: 'chat', colorVar: '--gt-luv', subZh: '游戏互通与截图', subEn: 'In-Game & Media', labelZh: '聊天与截图', labelEn: 'Chat & Media' }
 ];
 
 const SUFFIXES = ['', 'K', 'M', 'G', 'T', 'P', 'E', 'Z', 'Y'];
@@ -182,11 +183,14 @@ function asBool(v: unknown, def = false): boolean {
   return typeof v === 'boolean' ? v : def;
 }
 
-function fmtUptime(sec: number): string {
+function fmtUptime(sec: number, isEn: boolean): string {
   const h = Math.floor(sec / 3600);
   const m = Math.floor((sec % 3600) / 60);
   const s = Math.floor(sec % 60);
-  return h > 0 ? `${h}h ${m}m` : `${m}m ${s}s`;
+  if (isEn) {
+    return h > 0 ? `${h}h ${m}m` : `${m}m ${s}s`;
+  }
+  return h > 0 ? `${h}时${m}分` : `${m}分${s}秒`;
 }
 
 function fmtClock(ts: number): string {
@@ -894,13 +898,13 @@ export default function DashboardPanel({
             <div class="gd-kpi-mini">
               <div class="gd-kpi-label">{isEn ? 'Uptime' : '运行时长'}</div>
               <div class="gd-kpi-val" style="font-size:17px">
-                {fmtUptime(vitals?.uptimeSeconds ?? 0)}
+                {fmtUptime(vitals?.uptimeSeconds ?? 0, isEn)}
               </div>
             </div>
           </div>
           <div style="margin-top:11px">
             <div class="row" style="justify-content:space-between;margin-bottom:4px">
-              <span class="muted">JVM Heap</span>
+              <span class="muted">{isEn ? 'JVM Heap' : 'JVM 堆内存'}</span>
               <span class="mono-sm" style="color:var(--text)">
                 {vitals ? `${vitals.heapUsedMb} / ${vitals.heapMaxMb} MB (${heapPct}%)` : '—'}
               </span>
@@ -937,11 +941,11 @@ export default function DashboardPanel({
                       {n.name}
                     </div>
                     <div class="muted mono-sm" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
-                      {n.sourceExt ? `${n.sourceExt.toUpperCase()} · ` : ''}
+                      {n.sourceExt ? `${isEn ? n.sourceExt.toUpperCase() : labelExtName(lang, n.sourceExt)} · ` : ''}
                       {n.networkId}
                     </div>
                   </div>
-                  <span class={healthBadge(n.status)}>{n.status}</span>
+                  <span class={healthBadge(n.status)}>{labelNetStatus(lang, n.status)}</span>
                 </div>
               ))}
             </div>
@@ -1172,7 +1176,13 @@ export default function DashboardPanel({
                     </div>
                     <div style="display:flex;flex-direction:column;align-items:flex-end;gap:2px;flex-shrink:0">
                       <span class={`badge ${sevCls}`} style="font-size:10px;padding:1px 5px">
-                        {a.severity.toUpperCase()}
+                        {isEn
+                          ? a.severity.toUpperCase()
+                          : a.severity === 'error'
+                            ? '严重'
+                            : a.severity === 'warn'
+                              ? '警告'
+                              : '提示'}
                       </span>
                       <span class="muted mono-sm" style="font-size:10px">
                         {fmtClock(a.ts)}
@@ -1246,9 +1256,17 @@ export default function DashboardPanel({
             {exts.map((e) => (
               <span
                 key={e.id}
-                class={`badge ${e.state === 'ENABLED' ? 'b-ok' : e.state === 'DISABLED' ? '' : 'b-warn'}`}
+                class={`badge ${
+                  e.state === 'ENABLED'
+                    ? 'b-ok'
+                    : e.state === 'DISABLED'
+                      ? ''
+                      : e.state === 'FAULTED' || e.state === 'REJECTED' || e.state === 'TRIPPED'
+                        ? 'b-err'
+                        : 'b-warn'
+                }`}
               >
-                {e.id} · {e.state}
+                {isEn ? e.id : labelExtName(lang, e.id, e.name)} · {labelExtState(lang, e.state)}
               </span>
             ))}
           </div>
@@ -1381,7 +1399,7 @@ export default function DashboardPanel({
             <span class="gd-kpi-unit">TPS</span>
           </div>
           <div class="gd-gauge-sub">
-            {msptVal.toFixed(1)} mspt · Heap {heapPct}%
+            {msptVal.toFixed(1)} MSPT · {isEn ? 'Heap' : '堆内存'} {heapPct}%
           </div>
           <div class="ae-progress-track" style="height:4px;margin-top:5px">
             <div class="ae-progress-fill" style={segmentedBarStyle(heapPct, heapBarColor)} />
@@ -1659,8 +1677,8 @@ export default function DashboardPanel({
                 <div style="font-size:12.8px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
                   {isEn ? item.labelEn : item.labelZh}
                 </div>
-                <div class="mono-sm" style="font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
-                  {enabled ? item.tierTag : isEn ? 'OFFLINE' : '未启用'}
+                <div class={isEn ? 'mono-sm' : ''} style="font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                  {enabled ? (isEn ? item.subEn : item.subZh) : isEn ? 'Offline' : '未启用'}
                 </div>
               </div>
             </button>

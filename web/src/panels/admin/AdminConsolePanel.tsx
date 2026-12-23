@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { socket } from '../../core/GridDeckSocket';
 import { PanelProps } from '../../core/panelRegistry';
-import { t } from '../../core/i18n';
+import { labelExtName, labelExtState, labelNetStatus, labelRole, labelTier, t } from '../../core/i18n';
 import { NetworkDirectoryItem } from '../../core/protocol';
 import { Icon } from '../../shell/icons';
 
@@ -411,9 +411,9 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
   }
 
   function stateBadge(state: string) {
-    if (state === 'ENABLED' || state === 'healthy') return 'badge b-ok';
+    if (state === 'ENABLED' || state === 'healthy' || state === 'ok' || state === 'online') return 'badge b-ok';
     if (state === 'DEGRADED' || state === 'WAITING_DEP' || state === 'degraded' || state === 'unknown') return 'badge b-warn';
-    if (state === 'TRIPPED' || state === 'REJECTED' || state === 'failed') return 'badge b-err';
+    if (state === 'TRIPPED' || state === 'FAULTED' || state === 'REJECTED' || state === 'failed' || state === 'error') return 'badge b-err';
     return 'badge';
   }
 
@@ -471,7 +471,7 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
                 <div class="gd-kpi-big">{Number(statusData.mspt ?? 0).toFixed(1)}</div>
               </div>
               <div class="gd-kpi-card">
-                <div class="gd-kpi-label">JVM Heap</div>
+                <div class="gd-kpi-label">{isEn ? 'JVM Heap' : 'JVM 堆内存'}</div>
                 <div class="gd-kpi-big" style="font-size:20px">
                   {String(statusData.heapUsedMb)}/{String(statusData.heapMaxMb)}M
                 </div>
@@ -495,7 +495,7 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
             <div class="row" style="justify-content:space-between;margin-bottom:10px">
               <h3 style="margin:0">{isEn ? 'Extensions & Circuit Breakers' : '已发现扩展与熔断稳定性监控'}</h3>
               <button class="btn" disabled={busy} onClick={() => extAction('platform.ext.reload')}>
-                {isEn ? 'Re-check WAITING_DEP' : '重检 WAITING_DEP'}
+                {isEn ? 'Re-check WAITING_DEP' : '重检等待依赖扩展'}
               </button>
             </div>
             <table>
@@ -512,11 +512,11 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
                 {exts.map((e) => (
                   <tr key={e.id}>
                     <td>
-                      <strong>{e.name}</strong> <code>{e.id}</code> v{e.version}
-                      {e.runtimeOverride && <span class="badge b-warn" style="margin-left:6px">运行时覆盖</span>}
+                      <strong>{labelExtName(lang, e.id, e.name)}</strong> <code>{e.id}</code> v{e.version}
+                      {e.runtimeOverride && <span class="badge b-warn" style="margin-left:6px">{isEn ? 'Runtime Override' : '运行时覆盖'}</span>}
                       {e.reason && <div class="muted">{e.reason}</div>}
                     </td>
-                    <td><span class={stateBadge(e.state)}>{e.state}</span></td>
+                    <td><span class={stateBadge(e.state)}>{labelExtState(lang, e.state)}</span></td>
                     <td class="muted">
                       异常: {e.recentFailures} · 重试: {e.autoRetries} · 任务: {String(e.quota?.scheduledTasks ?? 0)} · 看门狗: {String(e.quota?.watchdogAlerts ?? 0)}
                       {e.recentErrors.length > 0 && (
@@ -572,8 +572,11 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
               <tbody>
                 {refreshResults.map((r) => (
                   <tr key={r.ext}>
-                    <td><code>{r.ext}</code></td>
-                    <td><span class={`badge ${r.ok ? 'b-ok' : 'b-err'}`}>{r.ok ? 'OK' : 'FAIL'}</span></td>
+                    <td>
+                      <strong>{labelExtName(lang, r.ext)}</strong>{' '}
+                      <code class="muted">{r.ext}</code>
+                    </td>
+                    <td><span class={`badge ${r.ok ? 'b-ok' : 'b-err'}`}>{r.ok ? (isEn ? 'OK' : '成功') : (isEn ? 'FAIL' : '失败')}</span></td>
                     <td><span class={msBadgeClass(r.elapsedMs)}>{r.elapsedMs.toFixed(2)} ms</span></td>
                     <td><code>{JSON.stringify(r.data)}</code></td>
                   </tr>
@@ -593,7 +596,7 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
               <span class="badge b-info">监听: {String(opsCfg.bindHost || '127.0.0.1')}:{String(opsCfg.port || 8090)}</span>
               <span class="badge">Tick 预算: {String(opsCfg.maxTickBudgetMs ?? 2.0)}ms</span>
               <span class="badge">单扩展配额: {String(opsCfg.defaultExtTickQuotaMs ?? 1.0)}ms</span>
-              <span class="badge">最高档位: {String(opsCfg.maxTier || 'L3')}</span>
+              <span class="badge">{isEn ? 'Max Tier' : '最高档位'}: {labelTier(lang, String(opsCfg.maxTier || 'L3'))}</span>
             </div>
             <div class="row" style="gap:16px">
               <label class="rts-check">
@@ -619,8 +622,8 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
             <h3>{isEn ? 'Global Access Token Management' : '全局访问令牌签发与撤销（OP 视图）'}</h3>
             <div class="row" style="margin-bottom:10px">
               <select value={tkRole} onChange={(e) => setTkRole((e.target as HTMLSelectElement).value as 'OWNER' | 'GUEST')}>
-                <option value="GUEST">访客只读令牌 (GUEST)</option>
-                <option value="OWNER">主人令牌 (OWNER)</option>
+                <option value="GUEST">{isEn ? 'Guest Read-Only Token' : '访客只读令牌'}</option>
+                <option value="OWNER">{isEn ? 'Owner Full Token' : '主人完全令牌'}</option>
               </select>
               {tkRole === 'GUEST' && (
                 <input type="text" placeholder="访客名" value={tkGuest} onInput={(e) => setTkGuest((e.target as HTMLInputElement).value)} />
@@ -651,7 +654,7 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
                 {((serviceData?.tokens as Array<Record<string, unknown>>) || []).map((tk) => (
                   <tr key={String(tk.id)}>
                     <td><code>{String(tk.id)}</code></td>
-                    <td><span class={`badge ${tk.role === 'GUEST' ? 'b-warn' : 'b-info'}`}>{String(tk.role)}</span></td>
+                    <td><span class={`badge ${tk.role === 'GUEST' ? 'b-warn' : 'b-info'}`}>{labelRole(lang, String(tk.role))}</span></td>
                     <td>{String(tk.username)} <span class="muted">({String(tk.ownerName)})</span></td>
                     <td><code>{String(tk.preview)}</code></td>
                     <td>
@@ -710,7 +713,9 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
           <div class="card" style="padding:12px 16px">
             <div class="gd-section-sub">相关配置</div>
             <code class="muted" style="font-size:12.5px">
-              tickBudget={String(opsCfg.maxTickBudgetMs ?? 2.0)}ms · extQuota={String(opsCfg.defaultExtTickQuotaMs ?? 1.0)}ms · maxTier={String(opsCfg.maxTier ?? 'L3')} · maxNetworks={String(opsCfg.maxNetworksDisplayed ?? 16)} · perfLog={opsCfg.enablePerfLog ? 'on' : 'off'}
+              {isEn
+                ? `tickBudget=${String(opsCfg.maxTickBudgetMs ?? 2.0)}ms · extQuota=${String(opsCfg.defaultExtTickQuotaMs ?? 1.0)}ms · maxTier=${labelTier(lang, String(opsCfg.maxTier ?? 'L3'))} · maxNetworks=${String(opsCfg.maxNetworksDisplayed ?? 16)} · perfLog=${opsCfg.enablePerfLog ? 'on' : 'off'}`
+                : `Tick 预算=${String(opsCfg.maxTickBudgetMs ?? 2.0)}ms · 单扩展配额=${String(opsCfg.defaultExtTickQuotaMs ?? 1.0)}ms · 最高档位=${labelTier(lang, String(opsCfg.maxTier ?? 'L3'))} · 最大网络数=${String(opsCfg.maxNetworksDisplayed ?? 16)} · 性能日志=${opsCfg.enablePerfLog ? '开启' : '关闭'}`}
             </code>
           </div>
 
@@ -794,9 +799,9 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
                         <strong>{nh.name}</strong>
                         <div class="muted" style="font-size:11.5px"><code>{nh.networkId}</code></div>
                       </td>
-                      <td><code>{nh.sourceExt}</code></td>
-                      <td><span class={stateBadge(nh.status)}>{nh.status}</span></td>
-                      <td class="mono-sm">{Math.round((nh.sampleAgeMs || 0) / 1000)}s {nh.stale ? '(过期)' : ''}</td>
+                      <td>{isEn ? <code>{nh.sourceExt}</code> : <span>{labelExtName(lang, nh.sourceExt)}</span>}</td>
+                      <td><span class={stateBadge(nh.status)}>{labelNetStatus(lang, nh.status)}</span></td>
+                      <td class="mono-sm">{Math.round((nh.sampleAgeMs || 0) / 1000)}{isEn ? 's' : ' 秒'} {nh.stale ? (isEn ? '(stale)' : '(过期)') : ''}</td>
                       <td><code style="font-size:11.5px">{JSON.stringify(nh.evidence || {})}</code></td>
                     </tr>
                   ))}
@@ -819,18 +824,18 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
               </div>
             </div>
             <div class="row">
-              <label class="muted">采样时长 (秒)</label>
+              <label class="muted">{isEn ? 'Duration' : '采样时长'}</label>
               <select value={profDur} onChange={(e) => setProfDur(parseInt((e.target as HTMLSelectElement).value, 10))}>
-                <option value={10}>10s</option>
-                <option value={15}>15s</option>
-                <option value={30}>30s</option>
-                <option value={60}>60s</option>
+                <option value={10}>{isEn ? '10s' : '10 秒'}</option>
+                <option value={15}>{isEn ? '15s' : '15 秒'}</option>
+                <option value={30}>{isEn ? '30s' : '30 秒'}</option>
+                <option value={60}>{isEn ? '60s' : '60 秒'}</option>
               </select>
-              <label class="muted">采样间隔</label>
+              <label class="muted">{isEn ? 'Interval' : '采样间隔'}</label>
               <select value={profInterval} onChange={(e) => setProfInterval(parseInt((e.target as HTMLSelectElement).value, 10))}>
-                <option value={10}>10ms</option>
-                <option value={20}>20ms</option>
-                <option value={50}>50ms</option>
+                <option value={10}>{isEn ? '10ms' : '10 毫秒'}</option>
+                <option value={20}>{isEn ? '20ms' : '20 毫秒'}</option>
+                <option value={50}>{isEn ? '50ms' : '50 毫秒'}</option>
               </select>
               {!profiler?.running ? (
                 <button class="btn primary" disabled={busy} onClick={startProfiler}>开始采样</button>
@@ -980,7 +985,13 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
         <div class="card">
           <div class="row" style="justify-content:space-between;margin-bottom:8px">
             <h3 style="margin:0">QQ 群机器人（SPI 扩展位已预留）</h3>
-            <span class="badge b-info">{String(qqData?.state || 'RESERVED')}</span>
+            <span class="badge b-info">
+              {(() => {
+                const st = String(qqData?.state || 'RESERVED');
+                if (isEn) return st;
+                return st.toUpperCase() === 'RESERVED' ? '已预留' : labelNetStatus(lang, st);
+              })()}
+            </span>
           </div>
           <p>{String(qqData?.message || 'QQ 群机器人扩展位已就绪。')}</p>
           <div class="row">
@@ -1125,10 +1136,10 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
                   <tr key={n.networkId}>
                     <td>
                       <strong>{n.name}</strong>
-                      <div class="muted" style="font-size:11.5px"><code>{n.networkId}</code> ({n.sourceExt})</div>
+                      <div class="muted" style="font-size:11.5px"><code>{n.networkId}</code> ({isEn ? n.sourceExt : labelExtName(lang, n.sourceExt)})</div>
                     </td>
                     <td>{n.owner || <span class="muted">公共/未指定</span>}</td>
-                    <td><span class={stateBadge(n.status)}>{n.status}</span></td>
+                    <td><span class={stateBadge(n.status)}>{labelNetStatus(lang, n.status)}</span></td>
                     <td>{(n.allowedGuests || []).join(', ') || '—'}</td>
                     <td>
                       <button

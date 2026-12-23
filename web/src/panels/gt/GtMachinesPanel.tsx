@@ -525,7 +525,7 @@ export default function GtMachinesPanel({ hello, lang, browsingMode, onFocusInRt
                                 )}
                               </div>
                               <div class="muted mono-sm" style="font-size:11.5px">
-                                D{m.dim} ({m.x}, {m.y}, {m.z}){m.owner ? ` · ${m.owner}` : ''}
+                                {isEn ? `Dim ${m.dim}` : `维度 ${m.dim}`} ({m.x}, {m.y}, {m.z}){m.owner ? ` · ${m.owner}` : ''}
                               </div>
                             </div>
                           </div>

@@ -700,7 +700,7 @@ export default function AePatternWorkbenchPanel({
             <Icon name="patterns" size={18} />
             <span>{isEn ? 'AE2 3-Pane Pattern Workbench' : 'AE2 三栏专业样板工作台'}</span>
             <span class={`badge ${mode === 'crafting' ? 'b-warn' : 'b-info'}`}>
-              {mode === 'crafting' ? '3×3 CRAFT' : '9×3 PROC'}
+              {mode === 'crafting' ? (isEn ? '3×3 CRAFT' : '3×3 合成') : (isEn ? '9×3 PROC' : '9×3 处理')}
             </span>
           </div>
           <div class="muted" style="font-size:12px">
@@ -768,7 +768,7 @@ export default function AePatternWorkbenchPanel({
               </button>
             </div>
             <span class="muted mono-sm" style="font-size:11px">
-              {leftTab === 'patterns' ? `${interfaces.length} IFACE` : '3×3 LIB'}
+              {leftTab === 'patterns' ? (isEn ? `${interfaces.length} IFACE` : `${interfaces.length} 个接口`) : (isEn ? '3×3 LIB' : '3×3 配方库')}
             </span>
           </div>
 
@@ -971,7 +971,7 @@ export default function AePatternWorkbenchPanel({
                       />
                     </svg>
                     <span class="mono-sm" style="font-size:9.5px;letter-spacing:0.04em">
-                      {craftPreview?.valid ? 'VALID' : '3×3'}
+                      {craftPreview?.valid ? (isEn ? 'VALID' : '有效') : '3×3'}
                     </span>
                   </div>
 
@@ -1043,7 +1043,7 @@ export default function AePatternWorkbenchPanel({
                 >
                   <div class="row" style="justify-content:space-between;margin-bottom:5px">
                     <span class="badge b-info" style="font-size:10.5px">
-                      {isEn ? 'INPUTS · Items & Fluids' : 'INPUTS · 输入原料（物品 / 流体 mB）'}
+                      {isEn ? 'INPUTS · Items & Fluids' : '输入原料（物品 / 流体 mB）'}
                     </span>
                     {pickTarget === 'input' && (
                       <span class="mono-sm c-cyan" style="font-size:10.5px;font-weight:700">
@@ -1120,7 +1120,7 @@ export default function AePatternWorkbenchPanel({
                 >
                   <div class="row" style="justify-content:space-between;margin-bottom:5px">
                     <span class="badge b-warn" style="font-size:10.5px">
-                      {isEn ? 'OUTPUTS · Items & Fluids' : 'OUTPUTS · 输出产物（物品 / 流体 mB）'}
+                      {isEn ? 'OUTPUTS · Items & Fluids' : '输出产物（物品 / 流体 mB）'}
                     </span>
                     {pickTarget === 'output' && (
                       <span class="mono-sm c-accent" style="font-size:10.5px;font-weight:700">
@@ -1186,11 +1186,11 @@ export default function AePatternWorkbenchPanel({
             >
               <label class="row" style="gap:5px;cursor:pointer">
                 <input type="checkbox" checked={substitute} onChange={(e) => setSubstitute((e.target as HTMLInputElement).checked)} />
-                <span>{isEn ? 'Allow Substitutions' : '允许替换 (substitute)'}</span>
+                <span>{isEn ? 'Allow Substitutions' : '允许矿词替换'}</span>
               </label>
               <label class="row" style="gap:5px;cursor:pointer">
                 <input type="checkbox" checked={beSubstitute} onChange={(e) => setBeSubstitute((e.target as HTMLInputElement).checked)} />
-                <span>{isEn ? 'Be Substituted' : '可作为替换 (beSubstitute)'}</span>
+                <span>{isEn ? 'Be Substituted' : '可作为替换原料'}</span>
               </label>
             </div>
 
@@ -1366,7 +1366,7 @@ export default function AePatternWorkbenchPanel({
                             )}
                           </div>
                           <div class="muted mono-sm" style="font-size:10.5px;margin-top:2px">
-                            D{g.dim} ({g.x}, {g.y}, {g.z}) · {isEn ? 'Free' : '空槽'} {g.freeSlots}
+                            {isEn ? `Dim ${g.dim}` : `维度 ${g.dim}`} ({g.x}, {g.y}, {g.z}) · {isEn ? 'Free' : '空槽'} {g.freeSlots}
                           </div>
                         </div>
                         {onFocusInRts && (

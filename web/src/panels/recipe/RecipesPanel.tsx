@@ -1009,7 +1009,7 @@ export default function RecipesPanel({
         setNotice(
           isEn
             ? 'Server recipe index is empty. Ask OP/Owner to run "Rebuild Server Index" first.'
-            : '服务端配方索引当前为空，请先由 OP/服主点击「服务端重建索引」。'
+            : '服务端配方索引当前为空，请先由管理员/主人点击「服务端重建索引」。'
         );
         return;
       }
@@ -1656,7 +1656,7 @@ export default function RecipesPanel({
             )}
           </div>
           <div class="muted mono-sm" style="font-size:10.5px;margin-top:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
-            SRV: {serverMeta?.revision || '—'} · LOC: {localMeta?.revision || '—'}
+            {isEn ? 'SRV' : '服务端'}: {serverMeta?.revision || '—'} · {isEn ? 'LOC' : '本地'}: {localMeta?.revision || '—'}
           </div>
         </div>
 
@@ -1674,13 +1674,13 @@ export default function RecipesPanel({
             <span class={`badge ${activeFocus ? 'b-warn' : searchSource === 'local' ? 'b-ok' : 'b-info'}`}>
               {activeFocus
                 ? activeFocus.mode === 'output'
-                  ? 'NEI R · 查合成'
+                  ? isEn ? 'NEI R · Recipes' : 'NEI R · 查合成'
                   : activeFocus.mode === 'input'
-                    ? 'NEI U · 查用途'
-                    : 'NEI 聚焦'
+                    ? isEn ? 'NEI U · Uses' : 'NEI U · 查用途'
+                    : isEn ? 'NEI Focus' : 'NEI 聚焦'
                 : searchSource === 'local'
-                  ? 'IndexedDB 本地'
-                  : '服务端在线检索'}
+                  ? isEn ? 'Local IndexedDB' : '本地缓存检索'
+                  : isEn ? 'Server Live' : '服务端在线检索'}
             </span>
           </div>
         </div>
@@ -1912,7 +1912,9 @@ export default function RecipesPanel({
             <div class="row" style="justify-content:space-between;margin-bottom:7px;gap:6px">
               <div class="row" style="gap:6px;min-width:0">
                 <span class="badge b-info" style="font-size:11px">
-                  {activeFocus.mode === 'output' ? 'R 合成来源机器' : 'U 消耗用途机器'}
+                  {activeFocus.mode === 'output'
+                  ? isEn ? 'R · Crafting Machines' : 'R 合成来源机器'
+                  : isEn ? 'U · Usage Machines' : 'U 消耗用途机器'}
                 </span>
                 <strong style="font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
                   {activeFocus.label}

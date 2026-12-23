@@ -176,11 +176,11 @@ export function RtsAeRestockModal({ anchorId, sourceLabel, onClose, onOrderSucce
         <div class="row" style="gap:14px;margin-bottom:12px">
           <label class="rts-check">
             <input type="checkbox" checked={ignoreMissing} onChange={(e) => setIgnoreMissing((e.target as HTMLInputElement).checked)} />
-            <span>允许缺料继续 (IGNORE_MISSING)</span>
+            <span>允许缺料继续</span>
           </label>
           <label class="rts-check">
             <input type="checkbox" checked={liteMode} onChange={(e) => setLiteMode((e.target as HTMLInputElement).checked)} />
-            <span>轻量模式 (LiteMode)</span>
+            <span>轻量模式</span>
           </label>
         </div>
 

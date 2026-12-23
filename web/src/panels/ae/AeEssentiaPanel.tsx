@@ -209,7 +209,7 @@ export default function AeEssentiaPanel({ lang, selectedNetworkId, onSelectNetwo
           <div class="gd-page-title">
             <span class="gd-live-dot" />
             <Icon name="essentia" size={18} />
-            <span>{isEn ? 'Thaumic Energistics Essentia Vault' : '神秘能源源质库 (Essentia)'}</span>
+            <span>{isEn ? 'Thaumic Energistics Essentia Vault' : '神秘能源源质库'}</span>
           </div>
           <div class="muted" style="font-size:12.5px">
             {isEn
@@ -259,11 +259,11 @@ export default function AeEssentiaPanel({ lang, selectedNetworkId, onSelectNetwo
           <div class="gd-kpi-big">{entries.length}</div>
         </div>
         <div class="gd-kpi-card">
-          <div class="gd-kpi-label">{isEn ? 'Primal Aspects' : '本源要素 (Primal)'}</div>
+          <div class="gd-kpi-label">{isEn ? 'Primal Aspects' : '本源要素'}</div>
           <div class="gd-kpi-big" style="color:var(--amber)">{primalCount}</div>
         </div>
         <div class="gd-kpi-card">
-          <div class="gd-kpi-label">{isEn ? 'Compound Aspects' : '复合要素 (Compound)'}</div>
+          <div class="gd-kpi-label">{isEn ? 'Compound Aspects' : '复合要素'}</div>
           <div class="gd-kpi-big" style="color:var(--indigo)">{compoundCount}</div>
         </div>
       </div>
@@ -276,10 +276,10 @@ export default function AeEssentiaPanel({ lang, selectedNetworkId, onSelectNetwo
               {isEn ? 'All' : '全部'} ({entries.length})
             </button>
             <button class={`btn btn-xs ${filter === 'primal' ? 'active' : ''}`} onClick={() => setFilter('primal')}>
-              {isEn ? 'Primal' : '本源要素 Primal'} ({primalCount})
+              {isEn ? 'Primal' : '本源要素'} ({primalCount})
             </button>
             <button class={`btn btn-xs ${filter === 'compound' ? 'active' : ''}`} onClick={() => setFilter('compound')}>
-              {isEn ? 'Compound' : '复合要素 Compound'} ({compoundCount})
+              {isEn ? 'Compound' : '复合要素'} ({compoundCount})
             </button>
           </div>
 

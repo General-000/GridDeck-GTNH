@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { socket } from '../../core/GridDeckSocket';
+import { labelNetStatus } from '../../core/i18n';
 import { PanelProps } from '../../core/panelRegistry';
 import { Icon } from '../../shell/icons';
 import { matchesSearch } from '../ae/pinyin';
@@ -247,7 +248,7 @@ export default function LinkScannerPanel({ hello, lang, browsingMode, onFocusInR
           <div class="muted" style="font-size:12.5px">
             {isEn
               ? 'Manage blocks & machines bookmarked in-game or manually, with instant 3D RTS focus and OP teleport.'
-              : '集中管理游戏内扫描收藏的关键机器、LSC 电容与 AE 节点坐标，支持一键 3D RTS 沙盘定位与 OP 传送。'}
+              : '集中管理游戏内扫描收藏的关键机器、LSC 电容与 AE 节点坐标，支持一键 3D RTS 沙盘定位与管理员传送。'}
           </div>
         </div>
         <div class="row">
@@ -316,7 +317,7 @@ export default function LinkScannerPanel({ hello, lang, browsingMode, onFocusInR
               </select>
             </div>
             <div class="field" style="margin:0;width:74px">
-              <label class="muted" style="font-size:12px">Dim</label>
+              <label class="muted" style="font-size:12px">{isEn ? 'Dim' : '维度'}</label>
               <input type="number" value={addDim} onInput={(e) => setAddDim(Number((e.target as HTMLInputElement).value))} />
             </div>
             <div class="field" style="margin:0;width:86px">
@@ -410,7 +411,7 @@ export default function LinkScannerPanel({ hello, lang, browsingMode, onFocusInR
                 </div>
 
                 <div class="row" style="justify-content:space-between;font-size:12px">
-                  <code class="c-cyan">D{bm.dim} ({bm.x}, {bm.y}, {bm.z})</code>
+                  <code class="c-cyan">{isEn ? `Dim ${bm.dim}` : `维度 ${bm.dim}`} ({bm.x}, {bm.y}, {bm.z})</code>
                   <div class="row" style="gap:5px">
                     <span class={`gd-pill ${bm.loaded ? 'pill-ok' : 'pill-warn'}`}>
                       {bm.loaded ? (isEn ? 'Loaded' : '已加载') : (isEn ? 'Unloaded' : '未加载')}
@@ -421,7 +422,7 @@ export default function LinkScannerPanel({ hello, lang, browsingMode, onFocusInR
 
                 <div class="row" style="justify-content:space-between;font-size:11.5px;color:var(--muted)">
                   <span>{bm.owner ? `${isEn ? 'Owner' : '标记人'}: ${bm.owner}` : ''}</span>
-                  <span>{bm.statusText}</span>
+                  <span>{bm.statusText ? labelNetStatus(lang, bm.statusText) : ''}</span>
                 </div>
 
                 <div class="row" style="justify-content:flex-end;gap:6px;padding-top:6px;border-top:1px solid var(--border)">

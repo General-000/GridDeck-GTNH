@@ -199,7 +199,7 @@ export function AeCraftingTermPanel({ bridgeId, items, access, isOp, onToggleOve
         </p>
         {isOp && (
           <button class="btn primary" style="margin-top:8px" onClick={() => onToggleOverride(false)}>
-            OP 覆盖：关闭严格联动直接开放
+            管理员覆盖：关闭严格联动直接开放
           </button>
         )}
       </div>

@@ -737,7 +737,7 @@ export default function MonitorBindingPanel({
             class={`btn ${autoRefresh ? 'active' : ''}`}
             onClick={() => setAutoRefresh((v) => !v)}
           >
-            {autoRefresh ? (isEn ? 'Auto 5s: ON' : '5s 自动刷新：开') : isEn ? 'Auto 5s: OFF' : '5s 自动刷新：关'}
+            {autoRefresh ? (isEn ? 'Auto 5s: ON' : '5 秒自动刷新：开') : isEn ? 'Auto 5s: OFF' : '5 秒自动刷新：关'}
           </button>
           <button
             class="btn primary"

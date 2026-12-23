@@ -667,10 +667,10 @@ export default function PlannerPanel({
                 value={newPriority}
                 onChange={(e) => setNewPriority((e.target as HTMLSelectElement).value as PlanPriority)}
               >
-                <option value="low">{isEn ? 'Low' : '低优 (LOW)'}</option>
-                <option value="normal">{isEn ? 'Normal' : '常规 (NORMAL)'}</option>
-                <option value="high">{isEn ? 'High' : '高优 (HIGH)'}</option>
-                <option value="critical">{isEn ? 'Critical' : '紧急 (CRITICAL)'}</option>
+                <option value="low">{isEn ? 'Low' : '低优先级'}</option>
+                <option value="normal">{isEn ? 'Normal' : '常规优先级'}</option>
+                <option value="high">{isEn ? 'High' : '高优先级'}</option>
+                <option value="critical">{isEn ? 'Critical' : '紧急优先级'}</option>
               </select>
             </div>
           </div>
@@ -780,10 +780,10 @@ export default function PlannerPanel({
                         value={editPriority}
                         onChange={(e) => setEditPriority((e.target as HTMLSelectElement).value as PlanPriority)}
                       >
-                        <option value="low">{isEn ? 'Low' : '低优'}</option>
-                        <option value="normal">{isEn ? 'Normal' : '常规'}</option>
-                        <option value="high">{isEn ? 'High' : '高优'}</option>
-                        <option value="critical">{isEn ? 'Critical' : '紧急'}</option>
+                        <option value="low">{isEn ? 'Low' : '低优先级'}</option>
+                        <option value="normal">{isEn ? 'Normal' : '常规优先级'}</option>
+                        <option value="high">{isEn ? 'High' : '高优先级'}</option>
+                        <option value="critical">{isEn ? 'Critical' : '紧急优先级'}</option>
                       </select>
                     </div>
                     <textarea

@@ -317,7 +317,7 @@ function renderBqLine(line: string, lineKey: string): VNode {
 }
 
 // Pure Preact VNode BetterQuesting Rich Text Renderer ([note], [warn], [url], %n, § codes)
-function renderBqRichText(raw: string): VNode[] {
+function renderBqRichText(raw: string, isEn = false): VNode[] {
   const normalized = (raw || '').replace(/\r\n/g, '\n').replace(/%n/g, '\n');
   const out: VNode[] = [];
   const blockRe = /\[(note|warn)\]([\s\S]*?)\[\/\1\]/gi;
@@ -345,7 +345,7 @@ function renderBqRichText(raw: string): VNode[] {
     out.push(
       <div key={curId} class={kind === 'warn' ? 'bq-callout-warn' : 'bq-callout-note'}>
         <div style="font-size:10.5px;font-weight:700;margin-bottom:2px;opacity:0.9">
-          {kind === 'warn' ? '⚠ 注意 / WARNING' : 'ℹ 提示 / NOTE'}
+          {kind === 'warn' ? (isEn ? '⚠ WARNING' : '⚠ 注意') : isEn ? 'ℹ NOTE' : 'ℹ 提示'}
         </div>
         {innerLines.map((ln, li) => renderBqLine(ln, `${curId}-l${li}`))}
       </div>
@@ -382,6 +382,24 @@ function clampSvgLabel(title: string): { text: string; visualLen: number } {
     text: truncated ? `${out}…` : out,
     visualLen: truncated ? units + 1.2 : units
   };
+}
+
+function taskTypeLabel(rawType: string, isEn: boolean): string {
+  const s = (rawType || '').toLowerCase();
+  if (s.includes('checkbox')) return isEn ? 'Checkbox' : '勾选确认';
+  if (s.includes('retrieval')) return isEn ? 'Retrieval' : '物品提交';
+  if (s.includes('fluid')) return isEn ? 'Fluid' : '流体提交';
+  if (s.includes('crafting')) return isEn ? 'Crafting' : '合成制作';
+  if (s.includes('hunt')) return isEn ? 'Hunt' : '击杀目标';
+  if (s.includes('location')) return isEn ? 'Location' : '探索到达';
+  if (s.includes('meeting')) return isEn ? 'Meeting' : '遇见实体';
+  if (s.includes('block_break')) return isEn ? 'Break Block' : '挖掘方块';
+  if (s.includes('interact')) return isEn ? 'Interact' : '交互目标';
+  if (s.includes('xp')) return isEn ? 'XP' : '经验提交';
+  if (s.includes('trigger')) return isEn ? 'Trigger' : '触发条件';
+  if (s.includes('optional')) return isEn ? 'Optional' : '可选任务';
+  const stripped = rawType.includes(':') ? rawType.slice(rawType.indexOf(':') + 1) : rawType;
+  return stripped || (isEn ? 'Task' : '任务项');
 }
 
 function normalizeStatus(raw: unknown): QuestStatus {
@@ -1801,7 +1819,7 @@ export default function QuestbookPanel({
               <div class="row" style="justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:nowrap">
                 <div style="flex:1;min-width:0;color:var(--muted)">
                   {descExpanded || activeDescPlain.length <= 100 ? (
-                    <div style="max-height:110px;overflow-y:auto">{renderBqRichText(activeLine.description)}</div>
+                    <div style="max-height:110px;overflow-y:auto">{renderBqRichText(activeLine.description, isEn)}</div>
                   ) : (
                     <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{activeDescPlain}</div>
                   )}
@@ -2264,7 +2282,7 @@ export default function QuestbookPanel({
                 <div
                   style="background:var(--slot-bg);border-top:2px solid var(--slot-lo);border-left:2px solid var(--slot-lo);border-right:1px solid var(--slot-hi);border-bottom:1px solid var(--slot-hi);border-radius:3px;padding:9px 11px;font-size:12.5px;line-height:1.55;max-height:200px;overflow-y:auto"
                 >
-                  {renderBqRichText(detail.description)}
+                  {renderBqRichText(detail.description, isEn)}
                 </div>
               )}
 
@@ -2365,7 +2383,7 @@ export default function QuestbookPanel({
                         <div class="row" style="justify-content:space-between;margin-bottom:6px">
                           <div class="row" style="gap:6px">
                             <strong style="font-size:12.5px">{task.title}</strong>
-                            <span class="badge" style="font-size:10px">{task.type}</span>
+                            <span class="badge" style="font-size:10px">{taskTypeLabel(task.type, isEn)}</span>
                           </div>
                           <span class={`gd-pill ${task.completed ? 'pill-ok' : 'pill-warn'}`} style="font-size:10.5px">
                             {task.completed ? (isEn ? 'Done' : '已完成') : isEn ? 'Pending' : '进行中'}
@@ -2398,7 +2416,9 @@ export default function QuestbookPanel({
                                 {submittingTask === task.taskIndex
                                   ? '…'
                                   : task.completed
-                                    ? '✓ 已勾选'
+                                    ? isEn
+                                      ? '✓ Checked'
+                                      : '✓ 已勾选'
                                     : isEn
                                       ? '✓ Check Complete'
                                       : '✓ 勾选完成'}

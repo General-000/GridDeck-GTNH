@@ -3,12 +3,21 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { socket } from './core/GridDeckSocket';
 import { getPanel, PanelErrorBoundary, PanelProps, registerPanel, RouteHint, RtsFocusTarget } from './core/panelRegistry';
 import { HelloMessage, isProtocolCompatible, NetworkDirectoryItem, ScaleReportMessage, TierPreset } from './core/protocol';
-import { t } from './core/i18n';
+import {
+  labelExtName,
+  labelExtState,
+  labelNetStatus,
+  labelRole,
+  labelScaleLevel,
+  labelTier,
+  t
+} from './core/i18n';
 import {
   applyThemeToDocument,
   DashboardWidgetConfig,
   loadUiPrefs,
   saveUiPrefs,
+  SurfaceStyleId,
   THEME_PRESETS,
   ThemePresetId,
   UiPrefs
@@ -149,7 +158,7 @@ export function App() {
   const [authed, setAuthed] = useState(false);
   const [allowLocal, setAllowLocal] = useState(false);
   const [wsEndpoint, setWsEndpoint] = useState('');
-  const [modVersion, setModVersion] = useState('2.2.0');
+  const [modVersion, setModVersion] = useState('2.3.0');
 
   const [prefs, setPrefs] = useState<UiPrefs>(() => loadUiPrefs());
   const [wsStatus, setWsStatus] = useState<'connecting' | 'open' | 'closed'>('closed');
@@ -252,7 +261,9 @@ export function App() {
             : prev
         );
       } else if (msg.type === 'extension.state') {
-        setToast(`扩展 ${String(msg.id)} 状态变为 ${String(msg.state)}${msg.reason ? `: ${String(msg.reason)}` : ''}`);
+        const extLabel = labelExtName(prefs.lang, String(msg.id));
+        const stLabel = labelExtState(prefs.lang, String(msg.state));
+        setToast(`扩展「${extLabel}」状态变为「${stLabel}」${msg.reason ? `：${String(msg.reason)}` : ''}`);
       } else if (msg.type === 'scale.report') {
         const sr = msg as unknown as ScaleReportMessage;
         setScales((prev) => [sr, ...prev.filter((x) => !(x.ext === sr.ext && x.target === sr.target))]);
@@ -305,7 +316,7 @@ export function App() {
       setEffectiveParams(res.effectiveParams as Record<string, Record<string, unknown>>);
     }
     if (res.clamped) {
-      setToast(`档位已被服主上限钳制为 ${eff}`);
+      setToast(`档位已被服主上限钳制为 ${labelTier(prefs.lang, eff)}`);
     }
   }
 
@@ -618,7 +629,7 @@ export function App() {
               <option value="">{t(prefs.lang, 'noNetwork')}</option>
               {networks.map((n) => (
                 <option key={n.networkId} value={n.networkId}>
-                  {n.name} ({n.status})
+                  {n.name}（{labelNetStatus(prefs.lang, n.status)}）
                 </option>
               ))}
             </select>
@@ -643,7 +654,7 @@ export function App() {
           <div class="gd-topbar-right" ref={quickMenuRef}>
             <span
               class={`gd-conn-pill ${wsStatus === 'open' ? 'ok' : 'warn'}`}
-              title={`${bwText} · Tier ${tierPreset}${activeScale ? ` · ${activeScale.ext}:${activeScale.level}` : ''}`}
+              title={`${bwText} · ${isEn ? 'Tier' : '档位'} ${labelTier(prefs.lang, tierPreset)}${activeScale ? ` · ${labelExtName(prefs.lang, activeScale.ext)}:${labelScaleLevel(prefs.lang, activeScale.level)}` : ''}`}
             >
               <span class="gd-conn-dot" />
               <span>
@@ -657,13 +668,15 @@ export function App() {
 
             <span class={`badge ${hello?.user.role === 'GUEST' ? 'b-warn' : hello?.user.op ? 'b-info' : ''}`}>
               {hello?.user.name || '…'}
-              {hello?.user.op ? ' · OP' : hello?.user.role === 'GUEST' ? ' · GUEST' : ''}
+              {hello?.user.op || hello?.user.role === 'GUEST'
+                ? ` · ${labelRole(prefs.lang, hello?.user.role, hello?.user.op)}`
+                : ''}
             </span>
 
             <button
               type="button"
               class={`btn btn-icon ${quickMenuOpen ? 'active' : ''}`}
-              title={isEn ? 'Quick Preferences (Theme / Lang / Tier)' : '快捷偏好（主题 / 语言 / 带宽档位 / 全屏）'}
+              title={isEn ? 'Quick Preferences (Theme / Font / Surface / Tier)' : '快捷偏好（主题 / 质感 / 字号 / 语言 / 档位）'}
               onClick={() => setQuickMenuOpen((v) => !v)}
             >
               <Icon name="settings" size={14} />
@@ -676,8 +689,8 @@ export function App() {
             {quickMenuOpen && (
               <div class="gd-quick-popover">
                 <div class="gd-quick-row">
-                  <strong style="font-size:12.5px;color:var(--accent)">
-                    {isEn ? 'Quick Controls' : '中枢快捷控制'}
+                  <strong style="color:var(--accent)">
+                    {isEn ? 'Quick Appearance & Controls' : '快捷外观与中枢控制'}
                   </strong>
                   <span class="muted mono-sm" style="font-size:11px">{bwText}</span>
                 </div>
@@ -687,16 +700,78 @@ export function App() {
                 <div class="gd-quick-row">
                   <span class="muted">{isEn ? 'Theme' : '界面主题'}</span>
                   <select
-                    style="padding:3px 7px;font-size:12px;max-width:168px"
+                    style="padding:3px 7px;font-size:0.86rem;max-width:176px"
                     value={prefs.theme}
                     onChange={(e) => setPrefs((p) => ({ ...p, theme: (e.target as HTMLSelectElement).value as ThemePresetId }))}
                   >
-                    {THEME_PRESETS.map((tp) => (
-                      <option key={tp.id} value={tp.id}>
-                        {isEn ? tp.labelEn : tp.labelZh}
-                      </option>
-                    ))}
+                    <optgroup label={isEn ? 'Light / Airy' : '浅色清爽系'}>
+                      {THEME_PRESETS.filter((tp) => tp.category === 'light').map((tp) => (
+                        <option key={tp.id} value={tp.id}>
+                          {isEn ? tp.labelEn : tp.labelZh}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label={isEn ? 'Soft Dark' : '柔灰轻暗系'}>
+                      {THEME_PRESETS.filter((tp) => tp.category === 'soft').map((tp) => (
+                        <option key={tp.id} value={tp.id}>
+                          {isEn ? tp.labelEn : tp.labelZh}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label={isEn ? 'GTNH Industrial Dark' : '经典工业深色系'}>
+                      {THEME_PRESETS.filter((tp) => tp.category === 'dark').map((tp) => (
+                        <option key={tp.id} value={tp.id}>
+                          {isEn ? tp.labelEn : tp.labelZh}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <option value="custom">{isEn ? 'Custom Theme…' : '自定义主题配色…'}</option>
                   </select>
+                </div>
+
+                <div class="gd-quick-row">
+                  <span class="muted">{isEn ? 'Surface' : '界面质感'}</span>
+                  <div class="gd-seg">
+                    {([
+                      ['soft', '轻盈', 'Soft'],
+                      ['industrial', '立体', '3D'],
+                      ['flat', '扁平', 'Flat']
+                    ] as Array<[SurfaceStyleId, string, string]>).map(([id, zh, en]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        class={`gd-seg-btn ${prefs.surfaceStyle === id ? 'active' : ''}`}
+                        onClick={() => setPrefs((p) => ({ ...p, surfaceStyle: id }))}
+                      >
+                        {isEn ? en : zh}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div class="gd-quick-row">
+                  <span class="muted">{isEn ? 'Font Size' : '字体大小'}</span>
+                  <div class="gd-seg">
+                    <button
+                      type="button"
+                      class="gd-seg-btn"
+                      disabled={prefs.fontSize <= 12}
+                      onClick={() => setPrefs((p) => ({ ...p, fontSize: Math.max(12, Math.round((p.fontSize - 0.5) * 2) / 2) }))}
+                    >
+                      A-
+                    </button>
+                    <span class="gd-seg-btn" style="cursor:default;color:var(--text)">
+                      {prefs.fontSize}px
+                    </span>
+                    <button
+                      type="button"
+                      class="gd-seg-btn"
+                      disabled={prefs.fontSize >= 18}
+                      onClick={() => setPrefs((p) => ({ ...p, fontSize: Math.min(18, Math.round((p.fontSize + 0.5) * 2) / 2) }))}
+                    >
+                      A+
+                    </button>
+                  </div>
                 </div>
 
                 <div class="gd-quick-row">
@@ -728,6 +803,7 @@ export function App() {
                         type="button"
                         class={`gd-seg-btn ${tierPreset === tier ? 'active' : ''}`}
                         disabled={idx + 1 > maxRank}
+                        title={labelTier(prefs.lang, tier)}
                         onClick={() => void applyTier(tier)}
                       >
                         {tier}
@@ -736,18 +812,19 @@ export function App() {
                     <button
                       type="button"
                       class={`gd-seg-btn ${tierPreset === 'CUSTOM' ? 'active' : ''}`}
+                      title={isEn ? 'Custom Tier Parameters' : '自定义传输参数'}
                       onClick={() => {
                         setQuickMenuOpen(false);
                         setDrawerOpen(true);
                       }}
                     >
-                      C
+                      {isEn ? 'C' : '自'}
                     </button>
                   </div>
                 </div>
 
                 <div class="gd-quick-row">
-                  <label class="rts-check" style="font-size:12px">
+                  <label class="rts-check" style="font-size:0.86rem">
                     <input
                       type="checkbox"
                       checked={prefs.browsingMode}
@@ -770,7 +847,7 @@ export function App() {
                     style="width:100%"
                     onClick={() => navigate('settings')}
                   >
-                    {isEn ? 'Open Full Settings →' : '打开完整系统设置 →'}
+                    {isEn ? 'Open Full Theme & Font Studio →' : '打开完整主题、配色与字体设置 →'}
                   </button>
                 </div>
               </div>
@@ -796,6 +873,7 @@ export function App() {
 
       {drawerOpen && hello && (
         <CustomTierDrawer
+          lang={prefs.lang}
           extensions={hello.extensions}
           serverLimits={hello.serverLimits}
           currentPreset={tierPreset}

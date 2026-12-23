@@ -238,8 +238,16 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
         const firstErr = Array.isArray(p.results)
           ? (p.results as Array<Record<string, unknown>>).find((r) => !r.ok)
           : null;
+        const actionLabels: Record<string, string> = {
+          move: '编队前往',
+          hover: '悬停/驻车',
+          rth: '返航充电',
+          patrol_set: '启动巡航',
+          patrol_clear: '清空巡航',
+          recall: '远程回收'
+        };
         setBanner(
-          `指令 ${action} 完成：成功 ${okC} 台`
+          `指令「${actionLabels[action] || action}」完成：成功 ${okC} 台`
           + (failC > 0 ? `，失败 ${failC} 台 (${String(firstErr?.message || firstErr?.code || '')})` : '')
         );
         if (action === 'recall') {
@@ -343,7 +351,7 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
           <span class={`badge ${rtsAvailable ? 'b-ok' : 'b-warn'}`}>
             {rtsAvailable ? 'RTS 移动锚点已联动' : '独立运行模式（未启用 RTS）'}
           </span>
-          {settings?.infiniteEnergy && <span class="badge b-warn">OP 无限能源</span>}
+          {settings?.infiniteEnergy && <span class="badge b-warn">管理员无限能源</span>}
         </div>
         <div class="row" style="gap:6px;flex-wrap:wrap">
           <button class={`btn ${classFilter === 'all' ? 'active' : ''}`} onClick={() => setClassFilter('all')}>全部</button>
@@ -356,9 +364,9 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
           <button class="btn" onClick={() => setSelectedIds([])}>清空</button>
           {hello.user.op && (
             <>
-              <button class="btn primary" onClick={() => setSpawnOpen(true)}>+ 投放载具 (OP)</button>
+              <button class="btn primary" onClick={() => setSpawnOpen(true)}>+ 投放载具</button>
               <button class="btn" onClick={() => { setSettingsDraft(settings ? { ...settings } : null); setSettingsOpen(true); }}>
-                OP 配额
+                载具配额
               </button>
             </>
           )}
@@ -381,7 +389,7 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
               <span class={`badge ${droneModeBadgeClass(activeRover.mode)}`}>{droneModeLabel(activeRover.mode, 'ground')}</span>
             </div>
             <div class="muted" style="font-size:12px;line-height:1.6">
-              坐标 <code style="color:var(--text)">D{activeRover.dim} ({activeRover.x.toFixed(1)}, {activeRover.y.toFixed(1)}, {activeRover.z.toFixed(1)})</code> ·
+              坐标 <code style="color:var(--text)">维度 {activeRover.dim} ({activeRover.x.toFixed(1)}, {activeRover.y.toFixed(1)}, {activeRover.z.toFixed(1)})</code> ·
               航向 <code style="color:var(--amber)">{Math.round(activeRover.yaw)}°</code> ·
               状态：{activeRover.statusNote}（松键 0.65s 自动安全制动，自动防悬崖/熔岩/未加载区块）
             </div>
@@ -570,7 +578,7 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
       {filteredDrones.length === 0 ? (
         <div class="card muted" style="padding:36px;text-align:center;line-height:1.8">
           <div style="font-size:15px;color:var(--cyan);font-weight:700;margin-bottom:6px">暂无匹配的已部署载具</div>
-          <div>在游戏中手持 <code>侦察无人机</code> 或 <code>重型履带巡逻/勘探车</code> 右键部署，或由 OP 点击右上角 <strong>+ 投放载具</strong>。</div>
+          <div>在游戏中手持 <code>侦察无人机</code> 或 <code>重型履带巡逻/勘探车</code> 右键部署，或由管理员点击右上角 <strong>+ 投放载具</strong>。</div>
         </div>
       ) : (
         <div class="veh-grid">
@@ -601,7 +609,7 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
                 <div class="rts-kv-list" style="margin-top:4px">
                   <div>
                     <span class="muted">当前位置</span>
-                    <span style="font-family:var(--mono)">D{d.dim} ({d.x.toFixed(1)}, {d.y.toFixed(1)}, {d.z.toFixed(1)})</span>
+                    <span style="font-family:var(--mono)">维度 {d.dim} ({d.x.toFixed(1)}, {d.y.toFixed(1)}, {d.z.toFixed(1)})</span>
                   </div>
                   <div>
                     <span class="muted">基座 / 视野 / 航向</span>
@@ -660,7 +668,7 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
       {spawnOpen && (
         <div class="ae-modal-backdrop" onClick={() => setSpawnOpen(false)}>
           <div class="ae-modal" style="max-width:460px" onClick={(e) => e.stopPropagation()}>
-            <h3 style="margin-top:0;color:var(--cyan)">投放空中 / 陆地载具（OP）</h3>
+            <h3 style="margin-top:0;color:var(--cyan)">投放空中 / 陆地载具（管理员）</h3>
             <div class="field">
               <label>载具类型</label>
               <select value={spawnClass} onChange={(e) => {
@@ -715,7 +723,7 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
       {settingsOpen && settingsDraft && (
         <div class="ae-modal-backdrop" onClick={() => setSettingsOpen(false)}>
           <div class="ae-modal" style="max-width:440px" onClick={(e) => e.stopPropagation()}>
-            <h3 style="margin-top:0;color:var(--cyan)">ext.vehicle 全局配额配置（OP）</h3>
+            <h3 style="margin-top:0;color:var(--cyan)">载具全局配额配置（管理员）</h3>
             <div class="field">
               <label>单玩家载具上限 (1..16)</label>
               <input type="number" min={1} max={16} value={settingsDraft.maxDronesPerPlayer}

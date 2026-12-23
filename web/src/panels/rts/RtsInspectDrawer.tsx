@@ -72,6 +72,41 @@ function kindLabel(kind: string): string {
   }
 }
 
+function blockCategoryLabel(cat: string): string {
+  switch ((cat || '').toLowerCase()) {
+    case 'terrain': return '地形方块';
+    case 'building': return '建筑结构';
+    case 'machine': return 'GT 机器';
+    case 'pipe': return '管道/线缆';
+    case 'ae': return 'AE2 设备';
+    case 'fluid': return '流体';
+    case 'air': return '空气';
+    case 'other': return '其他';
+    default: return cat;
+  }
+}
+
+function facingLabel(facing?: string): string {
+  switch ((facing || '').toLowerCase()) {
+    case 'north': return '北';
+    case 'south': return '南';
+    case 'east': return '东';
+    case 'west': return '西';
+    case 'up': return '上';
+    case 'down': return '下';
+    default: return facing || '—';
+  }
+}
+
+function markerKindLabel(kind: string): string {
+  switch ((kind || '').toLowerCase()) {
+    case 'rally': return '集结点';
+    case 'alert': return '警报点';
+    case 'zone': return '规划区';
+    default: return kind;
+  }
+}
+
 function formatBigEu(raw?: string): string {
   if (!raw || raw === '0') return '0';
   const neg = raw.startsWith('-');
@@ -180,14 +215,14 @@ export function RtsInspectDrawer({
                     <div class="muted" style="font-size:12px">{stripMcFmt(block.enName)}</div>
                   )}
                   <div class="muted" style="font-family:var(--mono);font-size:11.5px;margin-top:3px">
-                    D{block.dim} · ({block.x}, {block.y}, {block.z})
+                    维度 {block.dim} · ({block.x}, {block.y}, {block.z})
                   </div>
                 </div>
               </div>
 
               <div class="rts-kv-list">
                 <div><span class="muted">注册名</span><code>{block.regName}:{block.meta}</code></div>
-                <div><span class="muted">分类</span><span class="badge b-info">{block.category}</span></div>
+                <div><span class="muted">分类</span><span class="badge b-info">{blockCategoryLabel(block.category)}</span></div>
               </div>
 
               {block.machine && (
@@ -217,7 +252,7 @@ export function RtsInspectDrawer({
                         {block.machine.metaTileId >= 0 && (
                           <div><span class="muted">MetaTileID</span><code>#{block.machine.metaTileId}</code></div>
                         )}
-                        <div><span class="muted">朝向 / 消音</span><code>{block.machine.facing} · {block.machine.muffled ? '已消音' : '未消音'}</code></div>
+                        <div><span class="muted">朝向 / 消音</span><code>{facingLabel(block.machine.facing)} · {block.machine.muffled ? '已消音' : '未消音'}</code></div>
                         <div>
                           <span class="muted">EU 储量</span>
                           <code>{formatBigEu(block.machine.storedEU)} / {formatBigEu(block.machine.euCapacity)} EU</code>
@@ -239,7 +274,7 @@ export function RtsInspectDrawer({
                               <div><span class="muted">批处理</span><span class={`badge ${block.machine.batchMode ? 'b-ok' : ''}`}>{block.machine.batchMode ? '开启' : '关闭'}</span></div>
                             )}
                             {block.machine.supportsModeSwitch && (
-                              <div><span class="muted">工作模式</span><code>Mode #{block.machine.machineMode ?? 0}</code></div>
+                              <div><span class="muted">工作模式</span><code>模式 #{block.machine.machineMode ?? 0}</code></div>
                             )}
                           </>
                         )}
@@ -427,7 +462,7 @@ export function RtsInspectDrawer({
                   </div>
                 </div>
                 <div class="row" style="justify-content:space-between;width:100%;font-size:11.5px;margin-top:3px">
-                  <span class="muted">{mk.kind} · D{mk.dim} ({mk.x}, {mk.y}, {mk.z})</span>
+                  <span class="muted">{markerKindLabel(mk.kind)} · 维度 {mk.dim} ({mk.x}, {mk.y}, {mk.z})</span>
                   <span class="muted">{mk.ownerExt === 'rts' ? mk.owner : `ext:${mk.ownerExt}`}</span>
                 </div>
               </div>

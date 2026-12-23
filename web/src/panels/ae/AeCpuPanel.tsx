@@ -149,7 +149,7 @@ export function AeCpuPanel({ bridgeId, canControl, onNotify }: Props) {
                           {cpu.outputName || '正在合成任务'}
                         </div>
                         <div class="muted" style="font-size:12px">
-                          目标 {formatExactCount(cpu.outputAmount || 0, cpu.outputUnit || '')} · 剩余 {cpu.remaining} · 耗时 {cpu.elapsedSec}s
+                          目标 {formatExactCount(cpu.outputAmount || 0, cpu.outputUnit || '')} · 剩余 {cpu.remaining} · 耗时 {cpu.elapsedSec} 秒
                         </div>
                       </div>
                     </div>

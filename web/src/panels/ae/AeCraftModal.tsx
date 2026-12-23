@@ -215,7 +215,7 @@ export function AeCraftModal({ bridgeId, target, supportsIgnoreMissing, onClose,
                   runSimulate(amount, v, liteMode);
                 }}
               />
-              <span>忽略缺料下单（IGNORE_MISSING）</span>
+              <span>忽略缺料下单</span>
             </label>
             <label class="row" style="gap:5px;cursor:pointer;margin-left:10px">
               <input
@@ -227,7 +227,7 @@ export function AeCraftModal({ bridgeId, target, supportsIgnoreMissing, onClose,
                   runSimulate(amount, ignoreMissing, v);
                 }}
               />
-              <span>轻量计算模式（LiteMode）</span>
+              <span>轻量计算模式</span>
             </label>
           </div>
         )}

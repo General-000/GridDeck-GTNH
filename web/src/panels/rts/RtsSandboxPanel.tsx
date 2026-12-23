@@ -150,7 +150,7 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams, rt
     if (rendererRef.current && activeAnchor && activeAnchor.dim === rtsFocusTarget.dim && lastAppliedFocusRef.current !== key) {
       lastAppliedFocusRef.current = key;
       rendererRef.current.focusWorldBlock(rtsFocusTarget.x, rtsFocusTarget.y, rtsFocusTarget.z);
-      setBanner(`🎯 已定位至目标: ${rtsFocusTarget.label || '坐标点'} (D${rtsFocusTarget.dim} ${rtsFocusTarget.x}, ${rtsFocusTarget.y}, ${rtsFocusTarget.z})`);
+      setBanner(`🎯 已定位至目标: ${rtsFocusTarget.label || '坐标点'} (维度 ${rtsFocusTarget.dim} · ${rtsFocusTarget.x}, ${rtsFocusTarget.y}, ${rtsFocusTarget.z})`);
     }
   }, [rtsFocusTarget, anchors, activeAnchor, selectedAnchorId]);
 
@@ -455,7 +455,7 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams, rt
         payload: { droneIds: [droneId], action }
       }, 4000);
       const p = (res.payload || res) as Record<string, unknown>;
-      setBanner(p.ok ? `无人机指令 ${action} 已下发` : `指令失败: ${String(p.message || '')}`);
+      setBanner(p.ok ? `无人机指令「${action === 'hover' ? '悬停/驻车' : '返航'}」已下发` : `指令失败: ${String(p.message || '')}`);
     } catch { /* ignore */ }
   }
 
@@ -706,7 +706,18 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams, rt
       } else {
         const okCount = Number(p.succeeded || 0);
         const failCount = Number(p.failed || 0);
-        setBanner(`指令 ${action} 完成：成功 ${okCount} 台` + (failCount > 0 ? `，失败/跳过 ${failCount} 台` : ''));
+        const actionNames: Record<string, string> = {
+          enable: '软锤启动',
+          disable: '软锤暂停',
+          muffle_on: '开启消音',
+          muffle_off: '取消消音',
+          next_mode: '切换模式',
+          batch_on: '开启批处理',
+          batch_off: '关闭批处理',
+          check_structure: '复查结构',
+          fix_maintenance: '远程修机'
+        };
+        setBanner(`指令「${actionNames[action] || action}」完成：成功 ${okCount} 台` + (failCount > 0 ? `，失败/跳过 ${failCount} 台` : ''));
         void refreshMachinesList();
         if (targets.length === 1) {
           void inspectCoordinates(targets[0].x, targets[0].y, targets[0].z);
@@ -897,7 +908,7 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams, rt
             {anchors.map((a) => (
               <option key={a.anchorId} value={a.anchorId}>
                 {a.kind === 'mobile' ? `[移动 · ${a.ownerExt}] ` : `[T${a.tier}] `}
-                {a.name} · D{a.dim} ({a.x},{a.y},{a.z}) · r={a.radius}
+                {a.name} · 维度 {a.dim} ({a.x},{a.y},{a.z}) · r={a.radius}
                 {a.kind === 'fixed' && !a.loaded ? ' [离线索引]' : ''}
                 {a.hasChunkLoader ? ' ★常驻' : ''}
               </option>
@@ -933,7 +944,7 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams, rt
           </button>
           <button class="btn" onClick={() => rendererRef.current?.resetCamera()}>重置 (R)</button>
           {hello.user.op && (
-            <button class="btn" onClick={openOpSettings}>OP 配置</button>
+            <button class="btn" onClick={openOpSettings}>沙盘配置</button>
           )}
         </div>
 
@@ -966,10 +977,10 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams, rt
             <span class={`badge ${hasAeLink && aeAvailable ? 'b-ok' : ''}`} title="RTS 物流联动模块卡 (meta 5)">
               {hasAeLink && aeAvailable ? '✓ AE联动' : '✕ AE联动'}
             </span>
-            {!requireModules && <span class="badge b-warn">OP免卡模式</span>}
+            {!requireModules && <span class="badge b-warn">免卡解锁模式</span>}
           </div>
 
-          <div class="rts-section-title">Y 轴剖面切层 (D4-A)</div>
+          <div class="rts-section-title">Y 轴剖面切层</div>
           <div class="muted" style="font-family:var(--mono);font-size:12px;margin-bottom:5px">
             Y: {yMin} .. {yMax} {sliceBusy ? '· 扫描中…' : ''}
           </div>
@@ -1298,7 +1309,7 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams, rt
       {settingsOpen && settings && (
         <div class="ae-modal-backdrop" onClick={() => setSettingsOpen(false)}>
           <div class="ae-modal" style="max-width:480px" onClick={(e) => e.stopPropagation()}>
-            <h3 style="margin-top:0;color:var(--cyan)">RTS 沙盘全局配额与模块门禁配置（OP）</h3>
+            <h3 style="margin-top:0;color:var(--cyan)">RTS 沙盘全局配额与模块门禁配置（管理员）</h3>
             <div class="field">
               <label>最大水平圆柱半径 (8..64)</label>
               <input type="number" value={settings.maxRadius}

@@ -61,8 +61,8 @@ const ZH: Record<string, string> = {
   'dash.reset': '重置默认',
   'dash.refresh': '刷新数据',
   // Settings
-  'set.title': '系统设置与偏好',
-  'set.subtitle': '主题预设、中英语言、浏览模式、带宽档位与布局配置导入导出。',
+  'set.title': '系统设置与个性化',
+  'set.subtitle': '多套浅色/柔灰/工业主题、自定义配色、字体字号、轻重质感、带宽档位与布局备份。',
   'wave.planned': '功能建设中（已纳入路线图）',
   'wave.openRts': '前往 3D RTS 沙盘查看现有功能',
   'wave.openDash': '返回仪表盘'
@@ -124,8 +124,8 @@ const EN: Record<string, string> = {
   'dash.addWidget': 'Add Widget',
   'dash.reset': 'Reset Default',
   'dash.refresh': 'Refresh',
-  'set.title': 'Settings & Preferences',
-  'set.subtitle': 'Theme presets, language, browsing mode, tier governor, and JSON layout backup/restore.',
+  'set.title': 'Settings & Personalization',
+  'set.subtitle': 'Light/soft/industrial themes, custom colors, typography, font size, tier governor & JSON backup.',
   'wave.planned': 'Scheduled in Roadmap',
   'wave.openRts': 'Open 3D RTS Sandbox',
   'wave.openDash': 'Back to Dashboard'
@@ -134,4 +134,161 @@ const EN: Record<string, string> = {
 export function t(lang: UiLang | undefined, key: string): string {
   const dict = lang === 'en' ? EN : ZH;
   return dict[key] || ZH[key] || key;
+}
+
+// ---- Centralized Chinese/English Enum & Status Translators ----
+
+const TIER_PARAM_ENUM_ZH: Record<string, string> = {
+  // 3D renderQuality
+  low: '低画质（省性能）',
+  medium: '中画质（均衡推荐）',
+  high: '高画质（精细）',
+  // AE iconPreload
+  viewport: '仅加载可见区域',
+  prefetch1: '预加载相邻页（推荐）',
+  eager: '全量积极预加载',
+  // RTS visualMode
+  textures: '真实方块贴图',
+  tactical: '战术色块视角',
+  // Generic fallbacks
+  off: '关闭',
+  on: '开启',
+  auto: '自动',
+  fast: '极速',
+  balanced: '均衡',
+  rich: '丰富',
+  none: '无',
+  all: '全部',
+  compact: '紧凑',
+  normal: '标准',
+  relaxed: '舒展'
+};
+
+const TIER_PARAM_ENUM_EN: Record<string, string> = {
+  low: 'Low (Performance)',
+  medium: 'Medium (Balanced)',
+  high: 'High (Detailed)',
+  viewport: 'Viewport Only',
+  prefetch1: 'Prefetch Next Page',
+  eager: 'Eager Preload All',
+  textures: 'Real Block Textures',
+  tactical: 'Tactical Color Blocks',
+  off: 'Off',
+  on: 'On',
+  auto: 'Auto',
+  fast: 'Fast',
+  balanced: 'Balanced',
+  rich: 'Rich',
+  none: 'None',
+  all: 'All',
+  compact: 'Compact',
+  normal: 'Normal',
+  relaxed: 'Relaxed'
+};
+
+export function labelTierEnumOption(lang: UiLang | undefined, value: string): string {
+  const key = String(value || '').trim().toLowerCase();
+  const map = lang === 'en' ? TIER_PARAM_ENUM_EN : TIER_PARAM_ENUM_ZH;
+  return map[key] || value;
+}
+
+const EXT_STATE_ZH: Record<string, string> = {
+  ENABLED: '运行中',
+  DISABLED: '已停用',
+  WAITING_DEP: '等待依赖',
+  DEGRADED: '已降级',
+  FAULTED: '异常熔断',
+  REJECTED: '版本不兼容',
+  STARTING: '启动中',
+  STOPPING: '停止中',
+  DISCOVERED: '已发现'
+};
+
+export function labelExtState(lang: UiLang | undefined, state: string): string {
+  if (lang === 'en') return state;
+  return EXT_STATE_ZH[String(state || '').toUpperCase()] || state;
+}
+
+const NET_STATUS_ZH: Record<string, string> = {
+  healthy: '正常',
+  ok: '正常',
+  online: '在线',
+  active: '活跃',
+  running: '运行中',
+  degraded: '降级',
+  warning: '警告',
+  warn: '警告',
+  stale: '陈旧',
+  offline: '离线',
+  down: '断开',
+  error: '异常',
+  unknown: '未知',
+  idle: '空闲',
+  paused: '暂停',
+  stopped: '已停止',
+  busy: '忙碌'
+};
+
+export function labelNetStatus(lang: UiLang | undefined, status: string): string {
+  const s = String(status || '').trim().toLowerCase();
+  if (lang === 'en') return status;
+  return NET_STATUS_ZH[s] || status;
+}
+
+const ROLE_ZH: Record<string, string> = {
+  OP: '管理员',
+  OWNER: '主人',
+  GUEST: '访客'
+};
+
+export function labelRole(lang: UiLang | undefined, role: string | undefined, isOp?: boolean): string {
+  const r = String(role || (isOp ? 'OP' : 'OWNER')).toUpperCase();
+  if (lang === 'en') return r;
+  return ROLE_ZH[r] || r;
+}
+
+const TIER_ZH: Record<string, string> = {
+  L1: 'L1 省流',
+  L2: 'L2 均衡',
+  L3: 'L3 高刷',
+  CUSTOM: '自定义'
+};
+
+export function labelTier(lang: UiLang | undefined, tier: string): string {
+  const k = String(tier || '').toUpperCase();
+  if (lang === 'en') return k === 'CUSTOM' ? 'Custom' : k;
+  return TIER_ZH[k] || tier;
+}
+
+const EXT_NAME_ZH: Record<string, string> = {
+  ae: 'AE2 仓储与合成',
+  gt: '格雷科技电力与机器',
+  rts: '3D 指挥沙盘',
+  vehicle: '载具与无人机编队',
+  recipe: 'NEI 配方库',
+  quest: 'BetterQuesting 任务书',
+  planner: '工业生产计划器',
+  monitor: '监视器绑定',
+  social: '双向聊天与截图',
+  alerts: '多通道实时告警',
+  ai: 'AI 工业指挥官',
+  example: '示例验证扩展'
+};
+
+export function labelExtName(lang: UiLang | undefined, extId: string, fallbackName?: string): string {
+  if (lang === 'en') return fallbackName || extId;
+  return EXT_NAME_ZH[String(extId || '').toLowerCase()] || fallbackName || extId;
+}
+
+const SCALE_LEVEL_ZH: Record<string, string> = {
+  small: '小型',
+  medium: '中型',
+  large: '大型',
+  huge: '超大型'
+};
+
+export function labelScaleLevel(lang: UiLang | undefined, level: string): string {
+  const k = String(level || '').toLowerCase();
+  if (lang === 'en') return k.toUpperCase();
+  return SCALE_LEVEL_ZH[k] || level;
 }

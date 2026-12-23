@@ -624,7 +624,7 @@ export default function AeOrderingPanel({
                           </div>
                         </td>
                         <td class="mono-sm c-cyan" style="white-space:nowrap">
-                          {it.count > 0 ? formatCompactCount(it.count, it.unit) : (it.craftable ? 'Craft' : '0')}
+                          {it.count > 0 ? formatCompactCount(it.count, it.unit) : (it.craftable ? (isEn ? 'Craft' : '可合成') : '0')}
                         </td>
                         <td class={`mono-sm ${(it.flowPerSec || 0) > 0 ? 'c-ok' : (it.flowPerSec || 0) < 0 ? 'c-err' : 'muted'}`} style="white-space:nowrap">
                           {flowTxt || '—'}
@@ -787,7 +787,7 @@ export default function AeOrderingPanel({
                       <div class="row" style="gap:8px;min-width:0;flex:1;flex-wrap:nowrap">
                         <SlotIconBox iconKey={cpu.outputIconKey || ''} name={cpu.outputName || '?'} boxSize={28} iconSize={20} />
                         <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
-                          {cpu.outputName || 'Crafting'}
+                          {cpu.outputName || (isEn ? 'Crafting' : '合成中')}
                         </strong>
                       </div>
                       <span class={`badge ${cpu.suspended ? 'b-warn' : 'b-info'}`}>
@@ -795,7 +795,7 @@ export default function AeOrderingPanel({
                       </span>
                     </div>
                     <div class="muted mono-sm" style="font-size:11.5px;margin-bottom:6px">
-                      {isEn ? 'Target' : '目标'}: {formatExactCount(cpu.outputAmount || 0, cpu.outputUnit || '')} · {isEn ? 'Rem' : '剩'} {cpu.remaining} · {cpu.elapsedSec}s
+                      {isEn ? 'Target' : '目标'}: {formatExactCount(cpu.outputAmount || 0, cpu.outputUnit || '')} · {isEn ? 'Rem' : '剩'} {cpu.remaining} · {cpu.elapsedSec}{isEn ? 's' : ' 秒'}
                     </div>
                     <div class="ae-progress-track">
                       <div class="ae-progress-fill" style={`width:${pct}%`} />

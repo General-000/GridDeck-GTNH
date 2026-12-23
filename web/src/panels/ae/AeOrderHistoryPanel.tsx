@@ -118,7 +118,16 @@ export function AeOrderHistoryPanel({ bridgeId, canCraft, onReorder, onNotify }:
                   </td>
                   <td><code>{formatExactCount(o.amount, o.unit || '')}</code></td>
                   <td>
-                    <span class="badge">{o.requester || 'web'}</span>{' '}
+                    <span class="badge">
+                      {(() => {
+                        const rq = (o.requester || 'web').toLowerCase();
+                        if (rq === 'web') return '网页端';
+                        if (rq === 'ingame' || rq === 'game') return '游戏内';
+                        if (rq === 'ai') return 'AI 助手';
+                        if (rq === 'planner') return '计划器';
+                        return o.requester || '网页端';
+                      })()}
+                    </span>{' '}
                     <span class="muted">{o.player}</span>
                   </td>
                   <td>{o.cpuName || '—'}</td>

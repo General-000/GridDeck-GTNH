@@ -52,12 +52,12 @@ interface CpuAnalyticsData {
 type WindowHours = 1 | 6 | 24 | 168 | 336;
 type JobStatusFilter = 'all' | 'running' | 'completed' | 'cancelled' | 'unknown';
 
-const WINDOWS: Array<{ hours: WindowHours; label: string }> = [
-  { hours: 1, label: '1h' },
-  { hours: 6, label: '6h' },
-  { hours: 24, label: '24h' },
-  { hours: 168, label: '7d' },
-  { hours: 336, label: '14d' }
+const WINDOWS: Array<{ hours: WindowHours; en: string; zh: string }> = [
+  { hours: 1, en: '1h', zh: '1 小时' },
+  { hours: 6, en: '6h', zh: '6 小时' },
+  { hours: 24, en: '24h', zh: '24 小时' },
+  { hours: 168, en: '7d', zh: '7 天' },
+  { hours: 336, en: '14d', zh: '14 天' }
 ];
 
 function asRec(v: unknown): Record<string, unknown> {
@@ -85,11 +85,16 @@ function formatBytes(b: number): string {
   return `${Math.round(b)} B`;
 }
 
-function formatDur(sec: number): string {
-  if (!Number.isFinite(sec) || sec <= 0) return '0s';
-  if (sec >= 3600) return `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`;
-  if (sec >= 60) return `${Math.floor(sec / 60)}m ${Math.round(sec % 60)}s`;
-  return `${sec.toFixed(1)}s`;
+function formatDur(sec: number, isEn = true): string {
+  if (!Number.isFinite(sec) || sec <= 0) return isEn ? '0s' : '0 秒';
+  if (isEn) {
+    if (sec >= 3600) return `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`;
+    if (sec >= 60) return `${Math.floor(sec / 60)}m ${Math.round(sec % 60)}s`;
+    return `${sec.toFixed(1)}s`;
+  }
+  if (sec >= 3600) return `${Math.floor(sec / 3600)}时${Math.floor((sec % 3600) / 60)}分`;
+  if (sec >= 60) return `${Math.floor(sec / 60)}分${Math.round(sec % 60)}秒`;
+  return `${sec.toFixed(1)} 秒`;
 }
 
 function formatTs(ts: number, windowHours: number): string {
@@ -391,11 +396,11 @@ export default function AeCpuAnalyticsPanel({ hello, lang, browsingMode, selecte
       {analytics?.hasUnknown && (
         <div class="card" style="border-color:var(--amber);background:rgba(245,185,66,0.1);padding:10px 14px">
           <div class="row" style="gap:8px">
-            <span class="gd-pill pill-warn">UNKNOWN STATUS</span>
+            <span class="gd-pill pill-warn">{isEn ? 'UNKNOWN STATUS' : '存在未知状态'}</span>
             <span style="color:var(--amber);font-size:13px">
               {isEn
                 ? 'This window contains jobs marked "unknown" (interrupted across server restart or detached CPU). They are strictly excluded from P50/P95 completed metrics and never treated as completed.'
-                : '当前统计窗口内包含标记为「未知 (unknown)」的历史任务（由服务端重启或 CPU 离线中断所致）；系统按保守策略不假定其已完成，且已从 P50/P95 完成耗时中剔除。'}
+                : '当前统计窗口内包含标记为「未知」的历史任务（由服务端重启或 CPU 离线中断所致）；系统按保守策略不假定其已完成，且已从 P50/P95 完成耗时中剔除。'}
             </span>
           </div>
         </div>
@@ -403,7 +408,7 @@ export default function AeCpuAnalyticsPanel({ hello, lang, browsingMode, selecte
       {analytics?.truncated && (
         <div class="card" style="border-color:var(--indigo);background:rgba(96,165,250,0.09);padding:10px 14px">
           <div class="row" style="gap:8px">
-            <span class="badge b-info">TRUNCATED</span>
+            <span class="badge b-info">{isEn ? 'TRUNCATED' : '结果已截断'}</span>
             <span style="font-size:13px">
               {isEn
                 ? 'Result set exceeded query cap and was truncated to the latest records. Narrow the time window for complete details.'
@@ -432,8 +437,8 @@ export default function AeCpuAnalyticsPanel({ hello, lang, browsingMode, selecte
         <div class="gd-kpi-card">
           <div class="gd-kpi-label">{isEn ? 'P50 / P95 Duration' : 'P50 / P95 耗时'}</div>
           <div class="gd-kpi-val c-cyan" style="font-size:17px">
-            {formatDur(sum?.p50DurationSec || 0)}
-            <span class="muted" style="font-size:13px"> / {formatDur(sum?.p95DurationSec || 0)}</span>
+            {formatDur(sum?.p50DurationSec || 0, isEn)}
+            <span class="muted" style="font-size:13px"> / {formatDur(sum?.p95DurationSec || 0, isEn)}</span>
           </div>
         </div>
         <div class="gd-kpi-card">
@@ -451,7 +456,7 @@ export default function AeCpuAnalyticsPanel({ hello, lang, browsingMode, selecte
         <div class="row" style="justify-content:space-between;margin-bottom:10px">
           <div class="row">
             <h3 style="margin:0">{isEn ? 'Live Crafting CPUs' : '实时合成处理器集群'}</h3>
-            <span class="badge b-info">{liveTotalCount} CPUs</span>
+            <span class="badge b-info">{liveTotalCount} {isEn ? 'CPUs' : '台 CPU'}</span>
             <span class={`badge ${liveBusyCount > 0 ? 'b-warn' : 'b-ok'}`}>
               {isEn ? `${liveBusyCount} Busy / ${liveTotalCount - liveBusyCount} Idle` : `忙碌 ${liveBusyCount} / 空闲 ${liveTotalCount - liveBusyCount}`}
             </span>
@@ -517,7 +522,7 @@ export default function AeCpuAnalyticsPanel({ hello, lang, browsingMode, selecte
                             {cpu.outputName || (isEn ? 'Active Job' : '正在合成')}
                           </div>
                           <div class="muted" style="font-size:11.5px">
-                            {formatExactCount(cpu.outputAmount || 0, cpu.outputUnit || '')} · {isEn ? 'Rem' : '剩'} {cpu.remaining} · {formatDur(cpu.elapsedSec)}
+                            {formatExactCount(cpu.outputAmount || 0, cpu.outputUnit || '')} · {isEn ? 'Rem' : '剩'} {cpu.remaining} · {formatDur(cpu.elapsedSec, isEn)}
                           </div>
                         </div>
                       </div>
@@ -563,7 +568,7 @@ export default function AeCpuAnalyticsPanel({ hello, lang, browsingMode, selecte
                 class={`btn btn-xs ${windowHours === w.hours ? 'active' : ''}`}
                 onClick={() => setWindowHours(w.hours)}
               >
-                {w.label}
+                {isEn ? w.en : w.zh}
               </button>
             ))}
           </div>
@@ -573,7 +578,7 @@ export default function AeCpuAnalyticsPanel({ hello, lang, browsingMode, selecte
           <div class="row" style="justify-content:flex-end;margin-bottom:6px;font-size:12px;gap:12px">
             <span class="muted mono-sm">{formatFullTime(series[hoverIdx].ts)}</span>
             <span class="c-cyan mono-sm">
-              {series[hoverIdx].busyCpus} / {series[hoverIdx].totalCpus} CPUs ({series[hoverIdx].busyPct.toFixed(1)}%)
+              {series[hoverIdx].busyCpus} / {series[hoverIdx].totalCpus} {isEn ? 'CPUs' : '台 CPU'} ({series[hoverIdx].busyPct.toFixed(1)}%)
             </span>
           </div>
         )}
@@ -677,7 +682,7 @@ export default function AeCpuAnalyticsPanel({ hello, lang, browsingMode, selecte
                     <td style="font-weight:600">{j.cpuName}</td>
                     <td>{j.outputName}</td>
                     <td class="mono-sm">{j.amount > 0 ? formatExactCount(j.amount) : '—'}</td>
-                    <td class="mono-sm c-cyan">{formatDur(j.durationSec)}</td>
+                    <td class="mono-sm c-cyan">{formatDur(j.durationSec, isEn)}</td>
                     <td class="mono-sm muted">{formatBytes(j.storageBytes)}</td>
                     <td>{renderJobStatusBadge(j.status)}</td>
                   </tr>
@@ -705,7 +710,7 @@ export default function AeCpuAnalyticsPanel({ hello, lang, browsingMode, selecte
               <div class="gd-kpi-mini">
                 <div class="muted" style="font-size:11.5px">{isEn ? 'Capacity & Parallelism' : '存储容量与并行处理器'}</div>
                 <div class="mono-sm" style="margin-top:4px">
-                  {formatBytes(drawerCpu.storageBytes)} · Co-Processors ×{drawerCpu.coProcessors}
+                  {formatBytes(drawerCpu.storageBytes)} · {isEn ? 'Co-Processors' : '并行处理器'} ×{drawerCpu.coProcessors}
                 </div>
               </div>
               <div class="gd-kpi-mini">
@@ -718,7 +723,7 @@ export default function AeCpuAnalyticsPanel({ hello, lang, browsingMode, selecte
                       {' · '}{isEn ? 'Remaining:' : '剩余:'} {drawerCpu.remaining}
                     </div>
                     <div class="muted mono-sm" style="font-size:12px;margin-top:2px">
-                      {isEn ? 'Used Memory:' : '占用字节:'} {formatBytes(drawerCpu.usedBytes)} · {formatDur(drawerCpu.elapsedSec)}
+                      {isEn ? 'Used Memory:' : '占用字节:'} {formatBytes(drawerCpu.usedBytes)} · {formatDur(drawerCpu.elapsedSec, isEn)}
                     </div>
                     {drawerCpu.sourcePlayer && (
                       <div class="muted" style="font-size:12px;margin-top:2px">
@@ -738,7 +743,7 @@ export default function AeCpuAnalyticsPanel({ hello, lang, browsingMode, selecte
                     <div key={j.jobId} class="gd-list-row" style="font-size:12px">
                       <div style="min-width:0">
                         <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{j.outputName}</div>
-                        <div class="muted mono-sm" style="font-size:11px">{formatFullTime(j.startedAt)} · {formatDur(j.durationSec)}</div>
+                        <div class="muted mono-sm" style="font-size:11px">{formatFullTime(j.startedAt)} · {formatDur(j.durationSec, isEn)}</div>
                       </div>
                       {renderJobStatusBadge(j.status)}
                     </div>
@@ -772,7 +777,7 @@ export default function AeCpuAnalyticsPanel({ hello, lang, browsingMode, selecte
               </div>
               <div class="gd-list-row">
                 <span class="muted">{isEn ? 'Duration' : '任务耗时'}</span>
-                <code>{formatDur(drawerJob.durationSec)}</code>
+                <code>{formatDur(drawerJob.durationSec, isEn)}</code>
               </div>
               <div class="gd-list-row">
                 <span class="muted">{isEn ? 'CPU Storage' : 'CPU 存储容量'}</span>
