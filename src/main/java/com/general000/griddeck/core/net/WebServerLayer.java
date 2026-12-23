@@ -1,5 +1,6 @@
 package com.general000.griddeck.core.net;
 
+import java.io.ByteArrayOutputStream;
 import java.net.InetSocketAddress;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
@@ -15,6 +16,8 @@ import com.general000.griddeck.core.session.ClientSession;
 import com.general000.griddeck.core.session.SessionManager;
 
 import io.netty.bootstrap.ServerBootstrap;
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelHandlerContext;
@@ -32,6 +35,7 @@ import io.netty.handler.codec.http.HttpObjectAggregator;
 import io.netty.handler.codec.http.HttpServerCodec;
 import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.CloseWebSocketFrame;
+import io.netty.handler.codec.http.websocketx.ContinuationWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.PingWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.PongWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
@@ -128,9 +132,129 @@ public final class WebServerLayer {
         return serverChannel != null && serverChannel.isActive();
     }
 
+    /**
+     * Reassembles RFC 6455 fragmented WebSocket text and binary frames (needed on Netty 4.0.10.Final where
+     * {@code WebSocketFrameAggregator} does not exist and browsers split payloads &gt; 128 KiB such as Base64 screenshots).
+     */
+    static final class FrameReassembler {
+
+        private final int maxBytes;
+        private StringBuilder textBuf;
+        private ByteArrayOutputStream binaryBuf;
+        private boolean overflowed;
+
+        FrameReassembler(int maxBytes) {
+            this.maxBytes = maxBytes;
+        }
+
+        void reset() {
+            textBuf = null;
+            binaryBuf = null;
+            overflowed = false;
+        }
+
+        /**
+         * Feeds a text frame; returns the complete text payload when {@code isFinalFragment()} is true,
+         * or {@code null} while awaiting continuation frames (or if the payload exceeded {@code maxBytes}).
+         */
+        String onText(TextWebSocketFrame frame) {
+            binaryBuf = null;
+            overflowed = false;
+            String chunk = frame.text();
+            if (frame.isFinalFragment()) {
+                textBuf = null;
+                return chunk.length() <= maxBytes ? chunk : null;
+            }
+            if (chunk.length() > maxBytes) {
+                textBuf = null;
+                overflowed = true;
+                return null;
+            }
+            textBuf = new StringBuilder(Math.min(maxBytes, Math.max(256, chunk.length() * 2)));
+            textBuf.append(chunk);
+            return null;
+        }
+
+        /**
+         * Feeds a binary frame; returns the complete bytes when {@code isFinalFragment()} is true,
+         * or {@code null} while awaiting continuation frames.
+         */
+        byte[] onBinary(BinaryWebSocketFrame frame) {
+            textBuf = null;
+            overflowed = false;
+            ByteBuf content = frame.content();
+            int len = content.readableBytes();
+            if (len > maxBytes) {
+                binaryBuf = null;
+                overflowed = true;
+                return null;
+            }
+            byte[] bytes = new byte[len];
+            content.getBytes(content.readerIndex(), bytes);
+            if (frame.isFinalFragment()) {
+                binaryBuf = null;
+                return bytes;
+            }
+            binaryBuf = new ByteArrayOutputStream(Math.min(maxBytes, Math.max(256, len * 2)));
+            binaryBuf.write(bytes, 0, bytes.length);
+            return null;
+        }
+
+        /**
+         * Feeds a continuation frame into the active text or binary fragment buffer.
+         * Returns a {@link String} (complete text), a {@code byte[]} (complete binary), or {@code null}.
+         */
+        Object onContinuation(ContinuationWebSocketFrame frame) {
+            if (overflowed) {
+                if (frame.isFinalFragment()) {
+                    overflowed = false;
+                }
+                return null;
+            }
+            if (textBuf != null) {
+                String chunk = frame.text();
+                if (textBuf.length() + chunk.length() > maxBytes) {
+                    textBuf = null;
+                    overflowed = !frame.isFinalFragment();
+                    return null;
+                }
+                textBuf.append(chunk);
+                if (frame.isFinalFragment()) {
+                    String completed = textBuf.toString();
+                    textBuf = null;
+                    return completed;
+                }
+                return null;
+            }
+            if (binaryBuf != null) {
+                ByteBuf content = frame.content();
+                int len = content.readableBytes();
+                if (binaryBuf.size() + len > maxBytes) {
+                    binaryBuf = null;
+                    overflowed = !frame.isFinalFragment();
+                    return null;
+                }
+                byte[] bytes = new byte[len];
+                content.getBytes(content.readerIndex(), bytes);
+                binaryBuf.write(bytes, 0, bytes.length);
+                if (frame.isFinalFragment()) {
+                    byte[] completed = binaryBuf.toByteArray();
+                    binaryBuf = null;
+                    return completed;
+                }
+            }
+            return null;
+        }
+
+        boolean wasOverflowed() {
+            return overflowed;
+        }
+    }
+
     private final class ConnectionHandler extends SimpleChannelInboundHandler<Object> {
 
         private WebSocketServerHandshaker handshaker;
+        private final FrameReassembler reassembler = new FrameReassembler(MAX_WS_FRAME_LENGTH);
 
         @Override
         protected void channelRead0(ChannelHandlerContext ctx, Object msg) {
@@ -205,14 +329,39 @@ public final class WebServerLayer {
                 return;
             }
             if (frame instanceof TextWebSocketFrame) {
-                router.onTextFrame(session, ((TextWebSocketFrame) frame).text());
+                TextWebSocketFrame tf = (TextWebSocketFrame) frame;
+                if (tf.isFinalFragment()) {
+                    reassembler.reset();
+                    router.onTextFrame(session, tf.text());
+                } else {
+                    reassembler.onText(tf);
+                }
             } else if (frame instanceof BinaryWebSocketFrame) {
-                router.onBinaryFrame(session, frame.content());
+                BinaryWebSocketFrame bf = (BinaryWebSocketFrame) frame;
+                if (bf.isFinalFragment()) {
+                    reassembler.reset();
+                    router.onBinaryFrame(session, bf.content());
+                } else {
+                    reassembler.onBinary(bf);
+                }
+            } else if (frame instanceof ContinuationWebSocketFrame) {
+                Object completed = reassembler.onContinuation((ContinuationWebSocketFrame) frame);
+                if (completed instanceof String) {
+                    router.onTextFrame(session, (String) completed);
+                } else if (completed instanceof byte[]) {
+                    ByteBuf wrapped = Unpooled.wrappedBuffer((byte[]) completed);
+                    try {
+                        router.onBinaryFrame(session, wrapped);
+                    } finally {
+                        wrapped.release();
+                    }
+                }
             }
         }
 
         @Override
         public void channelInactive(ChannelHandlerContext ctx) throws Exception {
+            reassembler.reset();
             ClientSession s = sessionManager.getByChannel(ctx.channel());
             if (s != null) {
                 sessionManager.removeSession(s);

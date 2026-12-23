@@ -2,6 +2,11 @@
 
 All notable changes to **GridDeck（网格中枢）** are documented in this file.
 
+## [2.1.1] - 2026-12-23 (WebSocket 分片帧重组修复 — 解决大图截图上传超时)
+
+### Fixed
+- **修复 `WebServerLayer` 对 Netty 4.0.10.Final RFC 6455 分片 WebSocket 帧的重组**：浏览器发送超过 128 KiB 的 Base64 截图（如 `ext.social.screenshot.upload`）时会自动拆分为 `TextWebSocketFrame(final=false)` + `ContinuationWebSocketFrame`；新增有界 `FrameReassembler`（上限 4 MiB），完整支持文本与二进制分片重组，彻底解决聊天页上传大图超时（15000ms）的问题，并补充 `WebSocketFragmentationTest` 单元测试。
+
 ## [2.1.0] - 2026-12-23 (全量中文汉化同步 · 实时像素物品图标 · 游戏内级 BetterQuesting 任务书与 NEI 配方体验)
 
 ### Added & Changed
