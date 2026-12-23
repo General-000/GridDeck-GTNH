@@ -170,7 +170,7 @@ export function AeSlotGrid({ items, viewMode, pinnedKeys, iconPreload, canCraft,
                         {pinned && <span class="badge b-warn">★ 置顶</span>}
                         {item.craftable && <span class="badge b-info">+ 可合成</span>}
                       </div>
-                      <div class="muted mono-sm" style="font-size:11px;margin-top:2px">
+                      <div class="muted mono-sm" style="font-size:0.85rem;margin-top:2px">
                         <code>{item.regName}{item.meta ? `:${item.meta}` : ''}</code> · {item.modId}
                       </div>
                     </td>
@@ -213,24 +213,24 @@ export function AeSlotGrid({ items, viewMode, pinnedKeys, iconPreload, canCraft,
           class="ae-tooltip"
           style={`left:${Math.min(hovered.x + 14, window.innerWidth - 300)}px;top:${Math.min(hovered.y + 14, window.innerHeight - 155)}px`}
         >
-          <div style="font-weight:700;color:#fff;font-size:13px">{hovered.item.displayName}</div>
+          <div style="font-weight:700;color:#fff;font-size:0.95rem">{hovered.item.displayName}</div>
           {hovered.item.enName && hovered.item.enName !== hovered.item.displayName && (
-            <div class="muted" style="font-size:11.5px">{hovered.item.enName}</div>
+            <div class="muted" style="font-size:0.85rem">{hovered.item.enName}</div>
           )}
-          <div style="color:var(--cyan);font-size:12px;margin-top:3px;font-family:var(--mono)">
+          <div style="color:var(--cyan);font-size:0.88rem;margin-top:3px;font-family:var(--mono)">
             数量：{formatExactCount(hovered.item.count, hovered.item.unit)}
             {hovered.item.craftable ? ' · 可合成 (+)' : ''}
           </div>
           {Math.abs(hovered.item.flowPerSec) >= 0.05 && (
-            <div style={`font-size:11.5px;font-family:var(--mono);color:${hovered.item.flowPerSec > 0 ? 'var(--green)' : 'var(--red)'}`}>
+            <div style={`font-size:0.85rem;font-family:var(--mono);color:${hovered.item.flowPerSec > 0 ? 'var(--green)' : 'var(--red)'}`}>
               速率：{formatFlow(hovered.item.flowPerSec, hovered.item.unit)}
             </div>
           )}
-          <div class="muted" style="font-size:11px;margin-top:4px;padding-top:4px;border-top:1px solid rgba(255,255,255,0.08)">
+          <div class="muted" style="font-size:0.85rem;margin-top:4px;padding-top:4px;border-top:1px solid rgba(255,255,255,0.08)">
             <span style="color:var(--indigo);font-style:italic">{hovered.item.modId}</span> ·{' '}
             <code>{hovered.item.regName}{hovered.item.meta ? `@${hovered.item.meta}` : ''}</code>
           </div>
-          <div class="muted" style="font-size:10.5px;margin-top:3px">
+          <div class="muted" style="font-size:0.85rem;margin-top:3px">
             {hovered.item.craftable ? '中键快速下单 · 右键操作菜单' : '右键打开操作菜单'}
           </div>
         </div>
@@ -254,14 +254,14 @@ export function AeSlotGrid({ items, viewMode, pinnedKeys, iconPreload, canCraft,
               eager={true}
               size={18}
             />
-            <span style="font-size:12px;font-weight:700;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:170px">
+            <span style="font-size:0.88rem;font-weight:700;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:170px">
               {ctxMenu.item.displayName}
             </span>
           </div>
           <button
             type="button"
             class="gd-nav-item"
-            style="color:var(--text);padding:5px 8px;font-size:12px"
+            style="color:var(--text);padding:5px 8px;font-size:0.88rem"
             onClick={() => { onTogglePin(ctxMenu.item.key); setCtxMenu(null); }}
           >
             {pinnedKeys.has(ctxMenu.item.key) ? '取消置顶' : '置顶 ★'}
@@ -269,7 +269,7 @@ export function AeSlotGrid({ items, viewMode, pinnedKeys, iconPreload, canCraft,
           <button
             type="button"
             class="gd-nav-item"
-            style="color:var(--text);padding:5px 8px;font-size:12px"
+            style="color:var(--text);padding:5px 8px;font-size:0.88rem"
             onClick={() => {
               navigator.clipboard?.writeText(ctxMenu.item.key);
               onNotify(`已复制标识：${ctxMenu.item.key}`);
@@ -282,7 +282,7 @@ export function AeSlotGrid({ items, viewMode, pinnedKeys, iconPreload, canCraft,
             type="button"
             class="gd-nav-item"
             disabled={!ctxMenu.item.craftable || !canCraft}
-            style={`padding:5px 8px;font-size:12px;${!ctxMenu.item.craftable || !canCraft ? 'color:var(--muted);opacity:0.45;cursor:not-allowed' : 'color:var(--accent);font-weight:600'}`}
+            style={`padding:5px 8px;font-size:0.88rem;${!ctxMenu.item.craftable || !canCraft ? 'color:var(--muted);opacity:0.45;cursor:not-allowed' : 'color:var(--accent);font-weight:600'}`}
             onClick={() => {
               const it = ctxMenu.item;
               setCtxMenu(null);
@@ -296,7 +296,7 @@ export function AeSlotGrid({ items, viewMode, pinnedKeys, iconPreload, canCraft,
               type="button"
               class="gd-nav-item"
               disabled={!ctxMenu.item.craftable}
-              style={`padding:5px 8px;font-size:12px;${!ctxMenu.item.craftable ? 'color:var(--muted);opacity:0.45;cursor:not-allowed' : 'color:var(--cyan)'}`}
+              style={`padding:5px 8px;font-size:0.88rem;${!ctxMenu.item.craftable ? 'color:var(--muted);opacity:0.45;cursor:not-allowed' : 'color:var(--cyan)'}`}
               onClick={() => {
                 const it = ctxMenu.item;
                 setCtxMenu(null);

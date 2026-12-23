@@ -655,7 +655,7 @@ function renderInlineMarkdown(text: string): ComponentChildren[] {
       tokens.push(
         <code
           key={`ic-${keyIdx++}`}
-          style="background:#08101e;border:1px solid var(--border);border-radius:4px;padding:1px 5px;font-size:12px;color:var(--cyan)"
+          style="background:#08101e;border:1px solid var(--border);border-radius:4px;padding:1px 5px;font-size:0.88rem;color:var(--cyan)"
         >
           {seg.slice(1, -1)}
         </code>
@@ -813,7 +813,7 @@ function MarkdownView({ text }: { text: string }): VNode {
     );
   }
 
-  return <div style="font-size:13.5px">{blocks}</div>;
+  return <div style="font-size:1rem">{blocks}</div>;
 }
 
 function TpsHealthGauge({ tps, mspt, isEn }: { tps: number; mspt?: number; isEn: boolean }) {
@@ -861,7 +861,7 @@ function TpsHealthGauge({ tps, mspt, isEn }: { tps: number; mspt?: number; isEn:
         </text>
       </svg>
       <div>
-        <div style="font-size:12px;font-weight:700;color:var(--text)">
+        <div style="font-size:0.88rem;font-weight:700;color:var(--text)">
           {clamped >= 19
             ? isEn
               ? 'Server Tick Nominal'
@@ -874,7 +874,7 @@ function TpsHealthGauge({ tps, mspt, isEn }: { tps: number; mspt?: number; isEn:
                 ? 'Severe Tick Bottleneck'
                 : '主线程出现明显卡顿'}
         </div>
-        <div class="muted" style="font-size:11.5px;margin-top:2px;font-family:var(--mono)">
+        <div class="muted" style="font-size:0.85rem;margin-top:2px;font-family:var(--mono)">
           {mspt !== undefined ? `MSPT ${mspt.toFixed(2)} ms / 50.0 ms` : `${(ratio * 100).toFixed(0)}% tick budget`}
         </div>
       </div>
@@ -1920,7 +1920,7 @@ export default function AiAssistantPanel({
             <span class={`badge ${res?.status === 'confirmed' ? 'b-ok' : res?.status === 'cancelled' ? '' : 'b-warn'}`}>
               {actionTypeLabel(conf.actionType, isEn)}
             </span>
-            <strong style="font-size:13.5px;color:var(--text)">{conf.title}</strong>
+            <strong style="font-size:1rem;color:var(--text)">{conf.title}</strong>
           </div>
           <div>
             {res?.status === 'confirmed' ? (
@@ -1937,10 +1937,10 @@ export default function AiAssistantPanel({
           </div>
         </div>
 
-        {conf.summary && <div style="font-size:13px;color:var(--text);margin-bottom:6px;line-height:1.5">{conf.summary}</div>}
+        {conf.summary && <div style="font-size:0.95rem;color:var(--text);margin-bottom:6px;line-height:1.5">{conf.summary}</div>}
 
         {conf.items.length > 0 && (
-          <ul style="margin:4px 0 8px;padding-left:18px;font-size:12.5px;color:var(--text);display:flex;flex-direction:column;gap:3px">
+          <ul style="margin:4px 0 8px;padding-left:18px;font-size:0.92rem;color:var(--text);display:flex;flex-direction:column;gap:3px">
             {conf.items.map((it, idx) => (
               <li key={idx} style="font-family:var(--mono)">
                 {isEn ? it : it.replace(/, DIM (-?\d+)/g, ', 维度 $1')}
@@ -1951,7 +1951,7 @@ export default function AiAssistantPanel({
 
         {res?.resultMessage && (
           <div
-            style={`margin-top:8px;padding:7px 10px;border-radius:7px;font-size:12.5px;border:1px solid ${
+            style={`margin-top:8px;padding:7px 10px;border-radius:7px;font-size:0.92rem;border:1px solid ${
               res.status === 'confirmed'
                 ? 'rgba(34,211,155,0.4)'
                 : res.status === 'error'
@@ -1968,7 +1968,7 @@ export default function AiAssistantPanel({
 
         {!isResolved && (
           <div class="row" style="justify-content:space-between;margin-top:10px;gap:8px">
-            <span class="muted" style="font-size:11.5px">
+            <span class="muted" style="font-size:0.85rem">
               {!canExecuteWrites
                 ? writeDisabledReason
                 : isExpired
@@ -2034,7 +2034,7 @@ export default function AiAssistantPanel({
                   {k.unit && <span class="gd-kpi-unit">{k.unit}</span>}
                 </div>
                 {k.sub && (
-                  <div class="muted" style="font-size:11px;margin-top:2px;font-family:var(--mono)">
+                  <div class="muted" style="font-size:0.85rem;margin-top:2px;font-family:var(--mono)">
                     {k.sub}
                   </div>
                 )}
@@ -2057,11 +2057,11 @@ export default function AiAssistantPanel({
             <span class="gd-live-dot" />
             <Icon name="ai" size={18} />
             <span>{isEn ? 'GridDeck AI Base Commander' : 'GridDeck AI 工业指挥官'}</span>
-            <span class={`gd-pill ${activeModeMeta.pillCls}`} style="font-size:11px">
+            <span class={`gd-pill ${activeModeMeta.pillCls}`} style="font-size:0.85rem">
               {activeModeMeta.label}
             </span>
           </div>
-          <div class="muted" style="font-size:12.5px">
+          <div class="muted" style="font-size:0.92rem">
             {activeModeMeta.sub}
             {' · '}
             {isEn
@@ -2157,7 +2157,7 @@ export default function AiAssistantPanel({
         >
           <Icon name="chat" size={14} />
           <span>{isEn ? 'Chat & Commands' : '对话与指令'}</span>
-          {messages.length > 0 && <span class="badge" style="font-size:10.5px">{messages.length}</span>}
+          {messages.length > 0 && <span class="badge" style="font-size:0.85rem">{messages.length}</span>}
         </button>
         <button
           type="button"
@@ -2170,7 +2170,7 @@ export default function AiAssistantPanel({
           <Icon name="activity" size={14} />
           <span>{isEn ? 'Base Ops Briefing' : '基地运维简报'}</span>
           {briefing?.focusTargets?.length ? (
-            <span class="badge b-info" style="font-size:10.5px">
+            <span class="badge b-info" style="font-size:0.85rem">
               {briefing.focusTargets.length}
             </span>
           ) : null}
@@ -2183,7 +2183,7 @@ export default function AiAssistantPanel({
           >
             <Icon name="settings" size={14} />
             <span>{isEn ? 'Shared Model Config (Admin)' : '共享模型配置（管理员）'}</span>
-            <span class={`badge ${serverConfig.sharedEnabled && serverConfig.sharedConfiguredCount > 0 ? 'b-ok' : ''}`} style="font-size:10.5px">
+            <span class={`badge ${serverConfig.sharedEnabled && serverConfig.sharedConfiguredCount > 0 ? 'b-ok' : ''}`} style="font-size:0.85rem">
               {serverConfig.profiles.length}/{MAX_SERVER_PROFILES}
             </span>
           </button>
@@ -2196,7 +2196,7 @@ export default function AiAssistantPanel({
           class="card"
           style="border-color:var(--cyan);padding:9px 14px;display:flex;justify-content:space-between;align-items:center;gap:10px"
         >
-          <span style="font-size:13px">{notice}</span>
+          <span style="font-size:0.95rem">{notice}</span>
           <button type="button" class="btn btn-xs" onClick={() => setNotice('')}>
             ✕
           </button>
@@ -2207,7 +2207,7 @@ export default function AiAssistantPanel({
           class="card"
           style="border-color:var(--red);color:var(--red);padding:9px 14px;display:flex;justify-content:space-between;align-items:center;gap:10px"
         >
-          <span style="font-size:13px">{err}</span>
+          <span style="font-size:0.95rem">{err}</span>
           <button type="button" class="btn btn-xs" onClick={() => setErr('')}>
             ✕
           </button>
@@ -2220,7 +2220,7 @@ export default function AiAssistantPanel({
           {/* Quick Action Chips Strip */}
           <div class="card" style="margin-bottom:0;padding:10px 14px">
             <div class="row" style="gap:7px">
-              <span class="muted" style="font-size:12px;font-weight:600">
+              <span class="muted" style="font-size:0.88rem;font-weight:600">
                 {isEn ? 'Quick Actions:' : '快捷指挥：'}
               </span>
               <button
@@ -2292,7 +2292,7 @@ export default function AiAssistantPanel({
               <div class="row" style="justify-content:space-between">
                 <div class="row" style="gap:8px">
                   <span class="badge b-info">{isEn ? 'BROWSER LOCAL ONLY' : '仅存浏览器本地'}</span>
-                  <strong style="font-size:13.5px">
+                  <strong style="font-size:1rem">
                     {isEn ? 'Browser Personal Direct LLM Config' : '浏览器个人直连模型配置'}
                   </strong>
                   <span class="muted mono-sm">
@@ -2312,7 +2312,7 @@ export default function AiAssistantPanel({
                 <div style="margin-top:12px;display:flex;flex-direction:column;gap:10px">
                   <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px">
                     <div class="field" style="margin-bottom:0">
-                      <label class="muted" style="font-size:12px">
+                      <label class="muted" style="font-size:0.88rem">
                         {isEn ? 'Protocol' : '接口协议'}
                       </label>
                       <select
@@ -2326,7 +2326,7 @@ export default function AiAssistantPanel({
                     </div>
 
                     <div class="field" style="margin-bottom:0">
-                      <label class="muted" style="font-size:12px">
+                      <label class="muted" style="font-size:0.88rem">
                         {isEn ? 'Endpoint Base URL (HTTPS or localhost)' : 'API Base URL（仅 HTTPS 或本机回环）'}
                       </label>
                       <input
@@ -2338,7 +2338,7 @@ export default function AiAssistantPanel({
                     </div>
 
                     <div class="field" style="margin-bottom:0">
-                      <label class="muted" style="font-size:12px">
+                      <label class="muted" style="font-size:0.88rem">
                         {isEn ? 'Model ID' : '模型名称'}
                       </label>
                       <input
@@ -2350,7 +2350,7 @@ export default function AiAssistantPanel({
                     </div>
 
                     <div class="field" style="margin-bottom:0">
-                      <label class="muted" style="font-size:12px">
+                      <label class="muted" style="font-size:0.88rem">
                         {isEn ? 'Personal API Key (localStorage only)' : '个人 API Key（仅存本机，不上传服务端）'}
                       </label>
                       <div class="row" style="gap:4px;flex-wrap:nowrap">
@@ -2380,13 +2380,13 @@ export default function AiAssistantPanel({
                   </div>
 
                   {!personalUrlValidation.ok && (
-                    <div style="font-size:12px;color:var(--red)">
+                    <div style="font-size:0.88rem;color:var(--red)">
                       ⚠ {isEn ? personalUrlValidation.reasonEn : personalUrlValidation.reasonZh}
                     </div>
                   )}
 
                   <div class="row" style="justify-content:space-between">
-                    <span class="muted" style="font-size:11.5px">
+                    <span class="muted" style="font-size:0.85rem">
                       {isEn
                         ? 'Auto-saved to browser localStorage. Each prompt first fetches read-only live base context via ext.ai.briefing, then queries your endpoint directly.'
                         : '修改已自动保存在当前浏览器本地存储。每次提问前会自动获取只读基地实时简报作为上下文，随后由浏览器直接请求你填写的端点。'}
@@ -2421,7 +2421,7 @@ export default function AiAssistantPanel({
                   <div style="display:inline-flex;align-items:center;justify-content:center;width:46px;height:46px;border-radius:12px;background:rgba(24,224,232,0.12);border:1px solid rgba(24,224,232,0.4);color:var(--cyan);margin-bottom:10px">
                     <Icon name="ai" size={24} />
                   </div>
-                  <div style="font-size:15.5px;font-weight:700;margin-bottom:6px">
+                  <div style="font-size:1.11rem;font-weight:700;margin-bottom:6px">
                     {isEn ? 'Ready for GTNH 2.9.0 Base Command' : 'GridDeck AI 工业指挥官已就绪'}
                   </div>
                   <div class="muted" style="line-height:1.6;margin-bottom:14px">
@@ -2452,7 +2452,7 @@ export default function AiAssistantPanel({
                         key={idx}
                         type="button"
                         class="gd-list-row"
-                        style="cursor:pointer;text-align:left;color:var(--text);font-size:12.5px"
+                        style="cursor:pointer;text-align:left;color:var(--text);font-size:0.92rem"
                         onClick={() => void submitChatPrompt(isEn ? ex.en : ex.zh)}
                       >
                         <span>💬 {isEn ? ex.en : ex.zh}</span>
@@ -2493,7 +2493,7 @@ export default function AiAssistantPanel({
                         {/* Message Meta Header */}
                         <div class="row" style="justify-content:space-between;gap:8px;margin-bottom:6px">
                           <div class="row" style="gap:6px">
-                            <span style={`font-size:12px;font-weight:700;color:${isUser ? 'var(--cyan)' : isBrief ? 'var(--green)' : 'var(--indigo)'}`}>
+                            <span style={`font-size:0.88rem;font-weight:700;color:${isUser ? 'var(--cyan)' : isBrief ? 'var(--green)' : 'var(--indigo)'}`}>
                               {isUser
                                 ? hello?.user?.name || (isEn ? 'You' : '指挥官')
                                 : isBrief
@@ -2505,7 +2505,7 @@ export default function AiAssistantPanel({
                                     : 'AI 工业指挥官'}
                             </span>
                             {!isUser && msg.providerUsed && (
-                              <span class="badge" style="font-size:10.5px;font-family:var(--mono)">
+                              <span class="badge" style="font-size:0.85rem;font-family:var(--mono)">
                                 {msg.providerUsed}
                                 {msg.modelUsed && msg.modelUsed !== msg.providerUsed ? ` / ${msg.modelUsed}` : ''}
                               </span>
@@ -2513,14 +2513,14 @@ export default function AiAssistantPanel({
                             {msg.usedFallback && (
                               <span
                                 class="badge b-warn"
-                                style="font-size:10.5px"
+                                style="font-size:0.85rem"
                                 title={isEn ? 'Upstream LLM unavailable — seamlessly fell back to local industrial lexicon' : '云端模型不可用，已自动无缝回退本地工业词典'}
                               >
                                 {isEn ? 'Fallback' : '已回退本地'}
                               </span>
                             )}
                           </div>
-                          <span class="muted" style="font-size:11px;font-family:var(--mono)">
+                          <span class="muted" style="font-size:0.85rem;font-family:var(--mono)">
                             {formatClock(msg.ts)}
                           </span>
                         </div>
@@ -2531,7 +2531,7 @@ export default function AiAssistantPanel({
                             <button
                               type="button"
                               class="btn btn-xs"
-                              style="font-size:11px;padding:2px 7px;color:var(--muted)"
+                              style="font-size:0.85rem;padding:2px 7px;color:var(--muted)"
                               onClick={() =>
                                 setExpandedTraceIds((prev) => ({
                                   ...prev,
@@ -2548,7 +2548,7 @@ export default function AiAssistantPanel({
                                   <span
                                     key={ti}
                                     class="badge b-info"
-                                    style="font-size:10.5px;font-family:var(--mono);font-weight:500"
+                                    style="font-size:0.85rem;font-family:var(--mono);font-weight:500"
                                   >
                                     {tr}
                                   </span>
@@ -2563,7 +2563,7 @@ export default function AiAssistantPanel({
 
                         {/* Message Body */}
                         {isUser ? (
-                          <div style="font-size:13.5px;white-space:pre-wrap;word-break:break-word;line-height:1.55">
+                          <div style="font-size:1rem;white-space:pre-wrap;word-break:break-word;line-height:1.55">
                             {msg.content}
                           </div>
                         ) : (
@@ -2573,7 +2573,7 @@ export default function AiAssistantPanel({
                         {/* CORS / Network recovery helper for Personal Direct Mode */}
                         {msg.corsHint && (
                           <div class="row" style="gap:6px;margin-top:9px;padding-top:8px;border-top:1px dashed var(--border)">
-                            <span class="muted" style="font-size:12px">
+                            <span class="muted" style="font-size:0.88rem">
                               {isEn ? 'Quick Recovery:' : '快速切换：'}
                             </span>
                             <button
@@ -2617,7 +2617,7 @@ export default function AiAssistantPanel({
               {sending && (
                 <div style="display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:9px;background:#0a1220;border:1px solid var(--border);width:fit-content">
                   <span class="gd-live-dot" style="background:var(--cyan);box-shadow:0 0 8px var(--cyan)" />
-                  <span class="muted" style="font-size:12.5px">
+                  <span class="muted" style="font-size:0.92rem">
                     {mode === 'personal'
                       ? isEn
                         ? 'Fetching live briefing & calling browser direct LLM…'
@@ -2702,7 +2702,7 @@ export default function AiAssistantPanel({
                 <h3 style="margin:0 0 3px">
                   {isEn ? 'Live Base Operational Briefing' : '基地实时运维简报'}
                 </h3>
-                <div class="muted" style="font-size:12px;font-family:var(--mono)">
+                <div class="muted" style="font-size:0.88rem;font-family:var(--mono)">
                   {briefing?.generatedAt
                     ? `${isEn ? 'Generated at' : '生成时间'} ${new Date(briefing.generatedAt).toLocaleString()}`
                     : isEn
@@ -2784,7 +2784,7 @@ export default function AiAssistantPanel({
                 <h3 style="margin:0 0 3px">
                   {isEn ? 'Server-Shared AI & Security Policy (Admin)' : '服务端共享 AI 与密钥安全策略（管理员专属）'}
                 </h3>
-                <div class="muted" style="font-size:12px">
+                <div class="muted" style="font-size:0.88rem">
                   {isEn
                     ? 'API keys are encrypted in AES-256-GCM SecretVault and never echoed back in plaintext.'
                     : '所有云端 API Key 均经 Core SecretVault (AES-256-GCM) 加密落盘，前端永不回传明文，仅展示末位脱敏掩码。'}
@@ -2802,7 +2802,7 @@ export default function AiAssistantPanel({
 
             {browsingMode && (
               <div
-                style="margin-bottom:10px;padding:8px 12px;border-radius:8px;border:1px solid rgba(245,185,66,0.45);background:rgba(245,185,66,0.1);color:var(--amber);font-size:12.5px"
+                style="margin-bottom:10px;padding:8px 12px;border-radius:8px;border:1px solid rgba(245,185,66,0.45);background:rgba(245,185,66,0.1);color:var(--amber);font-size:0.92rem"
               >
                 {isEn
                   ? 'Browsing Mode is active — disable it in the top bar before saving or testing shared AI profiles.'
@@ -2822,10 +2822,10 @@ export default function AiAssistantPanel({
                   onChange={(e) => setCfgSharedEnabled((e.target as HTMLInputElement).checked)}
                 />
                 <div>
-                  <div style="font-size:13px;font-weight:600">
+                  <div style="font-size:0.95rem;font-weight:600">
                     {isEn ? 'Enable Server-Shared AI' : '启用服务端共享 AI'}
                   </div>
-                  <div class="muted" style="font-size:11.5px">
+                  <div class="muted" style="font-size:0.85rem">
                     {isEn ? 'Allow players to use ordered failover profiles' : '允许在线玩家共享下方的多模型故障切换通道'}
                   </div>
                 </div>
@@ -2842,17 +2842,17 @@ export default function AiAssistantPanel({
                   onChange={(e) => setCfgAllowBrowserDirect((e.target as HTMLInputElement).checked)}
                 />
                 <div>
-                  <div style="font-size:13px;font-weight:600">
+                  <div style="font-size:0.95rem;font-weight:600">
                     {isEn ? 'Allow Browser Personal Direct' : '允许玩家浏览器个人直连'}
                   </div>
-                  <div class="muted" style="font-size:11.5px">
+                  <div class="muted" style="font-size:0.85rem">
                     {isEn ? 'Keys remain strictly in player browser localStorage' : '玩家自带 Key 仅存浏览器本地，不经过 MC 服务端'}
                   </div>
                 </div>
               </label>
 
               <div class="field" style="margin-bottom:0">
-                <label class="muted" style="font-size:12px">
+                <label class="muted" style="font-size:0.88rem">
                   {isEn ? 'Max Conversation History Turns' : '会话保留最大轮次'}
                 </label>
                 <input
@@ -2867,7 +2867,7 @@ export default function AiAssistantPanel({
             </div>
 
             <div class="field" style="margin-bottom:0">
-              <label class="muted" style="font-size:12px">
+              <label class="muted" style="font-size:0.88rem">
                 {isEn ? 'Additional System Prompt (Optional)' : '全局附加系统提示词（可选）'}
               </label>
               <textarea
@@ -2892,7 +2892,7 @@ export default function AiAssistantPanel({
                 <h3 style="margin:0 0 2px">
                   {isEn ? 'Ordered Failover Model Profiles' : '多模型故障切换列表（按优先级从高到低依次尝试）'}
                 </h3>
-                <div class="muted" style="font-size:12px">
+                <div class="muted" style="font-size:0.88rem">
                   {isEn
                     ? `Up to ${MAX_SERVER_PROFILES} profiles. Supports OpenAI-compatible, Gemini & Anthropic (HTTPS or loopback only).`
                     : `最多配置 ${MAX_SERVER_PROFILES} 个节点；支持 OpenAI 兼容 / Gemini / Anthropic，仅允许 HTTPS 或本机回环。`}
@@ -2931,7 +2931,7 @@ export default function AiAssistantPanel({
                           <span class="badge b-info" style="font-family:var(--mono)">
                             P{prof.priority}
                           </span>
-                          <strong style="font-size:13.5px">{prof.name || `#${idx + 1}`}</strong>
+                          <strong style="font-size:1rem">{prof.name || `#${idx + 1}`}</strong>
                           {prof.apiKeyConfigured && !prof.clearApiKey ? (
                             <span class="badge b-ok" style="font-family:var(--mono)">
                               🔐 {prof.apiKeyMasked || '****'}
@@ -2948,7 +2948,7 @@ export default function AiAssistantPanel({
                             </span>
                           )}
                           {prof.isNew && (
-                            <span class="badge" style="font-size:10.5px">
+                            <span class="badge" style="font-size:0.85rem">
                               {isEn ? 'Unsaved' : '未保存'}
                             </span>
                           )}
@@ -3005,7 +3005,7 @@ export default function AiAssistantPanel({
 
                       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:9px">
                         <div class="field" style="margin-bottom:0">
-                          <label class="muted" style="font-size:11.5px">
+                          <label class="muted" style="font-size:0.85rem">
                             {isEn ? 'Profile Name *' : '节点名称 *'}
                           </label>
                           <input
@@ -3017,7 +3017,7 @@ export default function AiAssistantPanel({
                         </div>
 
                         <div class="field" style="margin-bottom:0">
-                          <label class="muted" style="font-size:11.5px">
+                          <label class="muted" style="font-size:0.85rem">
                             {isEn ? 'Protocol' : '接口协议'}
                           </label>
                           <select
@@ -3034,7 +3034,7 @@ export default function AiAssistantPanel({
                         </div>
 
                         <div class="field" style="margin-bottom:0">
-                          <label class="muted" style="font-size:11.5px">
+                          <label class="muted" style="font-size:0.85rem">
                             {isEn ? 'Base URL' : 'API 接口地址'}
                           </label>
                           <input
@@ -3049,7 +3049,7 @@ export default function AiAssistantPanel({
                         </div>
 
                         <div class="field" style="margin-bottom:0">
-                          <label class="muted" style="font-size:11.5px">
+                          <label class="muted" style="font-size:0.85rem">
                             {isEn ? 'Model ID *' : '模型名称 *'}
                           </label>
                           <input
@@ -3062,7 +3062,7 @@ export default function AiAssistantPanel({
                         </div>
 
                         <div class="field" style="margin-bottom:0">
-                          <label class="muted" style="font-size:11.5px">
+                          <label class="muted" style="font-size:0.85rem">
                             {isEn ? 'Priority / Timeout (s)' : '优先级 / 超时(秒)'}
                           </label>
                           <div class="row" style="gap:6px;flex-wrap:nowrap">
@@ -3096,7 +3096,7 @@ export default function AiAssistantPanel({
                         </div>
 
                         <div class="field" style="margin-bottom:0">
-                          <label class="muted" style="font-size:11.5px">
+                          <label class="muted" style="font-size:0.85rem">
                             {isEn ? 'Update API Key (write-only)' : '更新 API Key（仅写入，不回显）'}
                           </label>
                           <input
@@ -3122,14 +3122,14 @@ export default function AiAssistantPanel({
                       </div>
 
                       {!urlCheck.ok && (
-                        <div style="margin-top:6px;font-size:12px;color:var(--red)">
+                        <div style="margin-top:6px;font-size:0.88rem;color:var(--red)">
                           ⚠ {isEn ? urlCheck.reasonEn : urlCheck.reasonZh}
                         </div>
                       )}
 
                       <div class="row" style="justify-content:space-between;margin-top:9px">
                         <div class="row" style="gap:14px">
-                          <label class="row" style="gap:6px;cursor:pointer;font-size:12.5px">
+                          <label class="row" style="gap:6px;cursor:pointer;font-size:0.92rem">
                             <input
                               type="checkbox"
                               checked={prof.enabled}
@@ -3142,7 +3142,7 @@ export default function AiAssistantPanel({
                           </label>
 
                           {prof.apiKeyConfigured && (
-                            <label class="row" style="gap:6px;cursor:pointer;font-size:12.5px;color:var(--amber)">
+                            <label class="row" style="gap:6px;cursor:pointer;font-size:0.92rem;color:var(--amber)">
                               <input
                                 type="checkbox"
                                 checked={prof.clearApiKey}
@@ -3161,7 +3161,7 @@ export default function AiAssistantPanel({
                         </div>
 
                         {testRes && (
-                          <span class={`gd-pill ${testRes.ok ? 'pill-ok' : 'pill-err'}`} style="font-size:11.5px">
+                          <span class={`gd-pill ${testRes.ok ? 'pill-ok' : 'pill-err'}`} style="font-size:0.85rem">
                             {testRes.ok ? (isEn ? '✅ OK' : '✅ 连通正常') : isEn ? '✕ FAIL' : '✕ 连接失败'}
                             {testRes.latencyMs > 0 ? ` · ${testRes.latencyMs}ms` : ''}
                             {testRes.message ? ` · ${testRes.message}` : ''}

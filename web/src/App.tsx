@@ -137,6 +137,7 @@ const NAV_ITEMS: NavItemDef[] = [
 ];
 
 const TIER_ORDER: TierPreset[] = ['L1', 'L2', 'L3'];
+const UI_BUNDLE_VERSION = '2.3.1';
 
 function PixelGdEmblem() {
   return (
@@ -158,7 +159,8 @@ export function App() {
   const [authed, setAuthed] = useState(false);
   const [allowLocal, setAllowLocal] = useState(false);
   const [wsEndpoint, setWsEndpoint] = useState('');
-  const [modVersion, setModVersion] = useState('2.3.0');
+  const [modVersion, setModVersion] = useState(UI_BUNDLE_VERSION);
+  const [staleBundleVer, setStaleBundleVer] = useState<string>('');
 
   const [prefs, setPrefs] = useState<UiPrefs>(() => loadUiPrefs());
   const [wsStatus, setWsStatus] = useState<'connecting' | 'open' | 'closed'>('closed');
@@ -208,7 +210,22 @@ export function App() {
       const data = await resp.json();
       setAllowLocal(Boolean(data.allowLocalNoAuth));
       setWsEndpoint(data.wsEndpoint || '');
-      if (data.modVersion) setModVersion(data.modVersion);
+      if (data.modVersion) {
+        setModVersion(data.modVersion);
+        if (data.modVersion !== UI_BUNDLE_VERSION) {
+          setStaleBundleVer(String(data.modVersion));
+          try {
+            const key = 'gd_auto_reloaded_ver';
+            if (sessionStorage.getItem(key) !== String(data.modVersion)) {
+              sessionStorage.setItem(key, String(data.modVersion));
+              window.location.reload();
+              return;
+            }
+          } catch {
+            // ignore storage restrictions
+          }
+        }
+      }
       setAuthed(Boolean(data.authenticated));
     } finally {
       setBooted(true);
@@ -243,6 +260,12 @@ export function App() {
           return;
         }
         setHello(h);
+        if (h.modVersion) {
+          setModVersion(h.modVersion);
+          if (h.modVersion !== UI_BUNDLE_VERSION) {
+            setStaleBundleVer(h.modVersion);
+          }
+        }
         setEffectiveParams(h.effectiveParams || {});
         if (Array.isArray(h.networks)) {
           setNetworks(h.networks);
@@ -577,7 +600,7 @@ export function App() {
                     style={hasActiveChild && isGroupCollapsed ? 'color:var(--accent)' : ''}
                   >
                     <span>{t(prefs.lang, sec.i18nKey)}</span>
-                    <span style="font-size:10px;opacity:0.75">{isGroupCollapsed ? '▸' : '▾'}</span>
+                    <span style="font-size:0.85rem;opacity:0.75">{isGroupCollapsed ? '▸' : '▾'}</span>
                   </button>
                 )}
                 {!isGroupCollapsed &&
@@ -692,7 +715,7 @@ export function App() {
                   <strong style="color:var(--accent)">
                     {isEn ? 'Quick Appearance & Controls' : '快捷外观与中枢控制'}
                   </strong>
-                  <span class="muted mono-sm" style="font-size:11px">{bwText}</span>
+                  <span class="muted mono-sm" style="font-size:0.85rem">{bwText}</span>
                 </div>
 
                 <div class="gd-quick-divider" />
@@ -755,8 +778,8 @@ export function App() {
                     <button
                       type="button"
                       class="gd-seg-btn"
-                      disabled={prefs.fontSize <= 12}
-                      onClick={() => setPrefs((p) => ({ ...p, fontSize: Math.max(12, Math.round((p.fontSize - 0.5) * 2) / 2) }))}
+                      disabled={prefs.fontSize <= 12.5}
+                      onClick={() => setPrefs((p) => ({ ...p, fontSize: Math.max(12.5, Math.round((p.fontSize - 0.5) * 2) / 2) }))}
                     >
                       A-
                     </button>
@@ -766,8 +789,8 @@ export function App() {
                     <button
                       type="button"
                       class="gd-seg-btn"
-                      disabled={prefs.fontSize >= 18}
-                      onClick={() => setPrefs((p) => ({ ...p, fontSize: Math.min(18, Math.round((p.fontSize + 0.5) * 2) / 2) }))}
+                      disabled={prefs.fontSize >= 20}
+                      onClick={() => setPrefs((p) => ({ ...p, fontSize: Math.min(20, Math.round((p.fontSize + 0.5) * 2) / 2) }))}
                     >
                       A+
                     </button>
@@ -856,6 +879,21 @@ export function App() {
         </header>
 
         <main class={`gd-content ${isWideView ? 'content-wide' : ''}`}>
+          {staleBundleVer && (
+            <div
+              class="card"
+              style="border-color:var(--cyan);border-left:3px solid var(--cyan);padding:9px 13px;display:flex;justify-content:space-between;align-items:center;gap:10px"
+            >
+              <span>
+                {isEn
+                  ? `Server upgraded to v${staleBundleVer} (browser cached v${UI_BUNDLE_VERSION}). Refresh to load latest UI.`
+                  : `检测到服务端已升级至 v${staleBundleVer}（当前标签页缓存为 v${UI_BUNDLE_VERSION}），请刷新加载新版界面。`}
+              </span>
+              <button type="button" class="btn primary btn-xs" onClick={() => window.location.reload()}>
+                {isEn ? 'Refresh Now' : '立即刷新'}
+              </button>
+            </div>
+          )}
           {toast && (
             <div
               class="card"

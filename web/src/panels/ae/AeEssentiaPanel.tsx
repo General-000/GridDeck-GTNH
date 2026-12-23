@@ -81,7 +81,7 @@ function AspectGlyph({ colorHex, tag, iconKey, primal }: { colorHex: string; tag
         />
       ) : (
         <span
-          style={`position:relative;z-index:1;font-family:var(--mono);font-size:15px;font-weight:800;color:${colorHex};text-shadow:0 0 8px ${colorHex}aa`}
+          style={`position:relative;z-index:1;font-family:var(--mono);font-size:1.07rem;font-weight:800;color:${colorHex};text-shadow:0 0 8px ${colorHex}aa`}
         >
           {abbr}
         </span>
@@ -211,7 +211,7 @@ export default function AeEssentiaPanel({ lang, selectedNetworkId, onSelectNetwo
             <Icon name="essentia" size={18} />
             <span>{isEn ? 'Thaumic Energistics Essentia Vault' : '神秘能源源质库'}</span>
           </div>
-          <div class="muted" style="font-size:12.5px">
+          <div class="muted" style="font-size:0.92rem">
             {isEn
               ? 'Real Thaumcraft 4 Aspect color signatures, Primal / Compound taxonomy, and live AE2 Essentia storage.'
               : '实时读取 Thaumic Energistics 源质网络与 Thaumcraft 4 真实要素 RGB 色环、本源/复合配方分类。'}
@@ -252,7 +252,7 @@ export default function AeEssentiaPanel({ lang, selectedNetworkId, onSelectNetwo
         <div class="gd-kpi-card">
           <div class="gd-kpi-label">{isEn ? 'Total Essentia' : '源质总量'}</div>
           <div class="gd-kpi-big c-cyan">{formatCompactCount(totalAmount)}</div>
-          <div class="muted mono-sm" style="font-size:11.5px;margin-top:4px">{formatExactCount(totalAmount)}</div>
+          <div class="muted mono-sm" style="font-size:0.85rem;margin-top:4px">{formatExactCount(totalAmount)}</div>
         </div>
         <div class="gd-kpi-card">
           <div class="gd-kpi-label">{isEn ? 'Aspect Types' : '已存储要素种类'}</div>
@@ -313,36 +313,36 @@ export default function AeEssentiaPanel({ lang, selectedNetworkId, onSelectNetwo
                 <AspectGlyph colorHex={asp.colorHex} tag={asp.tag} iconKey={asp.iconKey} primal={asp.primal} />
                 <div style="flex:1;min-width:0">
                   <div class="row" style="justify-content:space-between;gap:4px;flex-wrap:nowrap">
-                    <strong style="font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                    <strong style="font-size:1.04rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
                       {asp.localizedName}
                     </strong>
                     <span
                       class="badge"
-                      style={`font-size:10px;border-color:${asp.colorHex}66;color:${asp.colorHex};background:${asp.colorHex}18;flex-shrink:0`}
+                      style={`font-size:0.85rem;border-color:${asp.colorHex}66;color:${asp.colorHex};background:${asp.colorHex}18;flex-shrink:0`}
                     >
                       {asp.primal ? (isEn ? 'Primal' : '本源') : (isEn ? 'Compound' : '复合')}
                     </span>
                   </div>
-                  <div class="muted mono-sm" style="font-size:11.5px;margin-top:2px">
+                  <div class="muted mono-sm" style="font-size:0.85rem;margin-top:2px">
                     {asp.tag}
                   </div>
                   <div
                     class="mono-sm"
-                    style="font-size:18px;font-weight:700;color:var(--text);margin-top:4px"
+                    style="font-size:1.29rem;font-weight:700;color:var(--text);margin-top:4px"
                     title={formatExactCount(asp.amount)}
                   >
                     {formatCompactCount(asp.amount)}
-                    <span class="muted" style="font-size:11px;margin-left:5px">({formatExactCount(asp.amount)})</span>
+                    <span class="muted" style="font-size:0.85rem;margin-left:5px">({formatExactCount(asp.amount)})</span>
                   </div>
                 </div>
               </div>
 
-              <div class="row" style="justify-content:space-between;padding-top:7px;border-top:1px solid var(--border);font-size:11.5px">
+              <div class="row" style="justify-content:space-between;padding-top:7px;border-top:1px solid var(--border);font-size:0.85rem">
                 {asp.components.length > 0 ? (
                   <div class="row" style="gap:4px">
                     <span class="muted">{isEn ? 'Recipe:' : '构成:'}</span>
                     {asp.components.map((c, idx) => (
-                      <span key={`${c}-${idx}`} class="badge" style="font-size:10.5px;padding:1px 6px">
+                      <span key={`${c}-${idx}`} class="badge" style="font-size:0.85rem;padding:1px 6px">
                         {c}
                       </span>
                     ))}
@@ -350,7 +350,7 @@ export default function AeEssentiaPanel({ lang, selectedNetworkId, onSelectNetwo
                 ) : (
                   <span class="muted">{isEn ? 'Primal Element' : '基础本源元素'}</span>
                 )}
-                <span class="mono-sm muted" style="font-size:10.5px">{asp.colorHex}</span>
+                <span class="mono-sm muted" style="font-size:0.85rem">{asp.colorHex}</span>
               </div>
             </div>
           ))}

@@ -488,10 +488,10 @@ export default function SettingsPanel({
               </label>
               <div class="gd-seg">
                 {[
-                  { s: 12.5, zh: '小', en: 'S' },
-                  { s: 13.5, zh: '标准', en: 'M' },
-                  { s: 15, zh: '偏大', en: 'L' },
-                  { s: 16.5, zh: '大号', en: 'XL' }
+                  { s: 13, zh: '小', en: 'S' },
+                  { s: 14, zh: '标准', en: 'M' },
+                  { s: 16, zh: '偏大', en: 'L' },
+                  { s: 18, zh: '大号', en: 'XL' }
                 ].map((q) => (
                   <button
                     key={q.s}
@@ -507,12 +507,12 @@ export default function SettingsPanel({
             <input
               type="range"
               class="gd-range"
-              min={12}
-              max={18}
+              min={12.5}
+              max={20}
               step={0.5}
               value={prefs.fontSize}
               onInput={(e) =>
-                onUpdatePrefs({ ...prefs, fontSize: parseFloat((e.target as HTMLInputElement).value) || 13.5 })
+                onUpdatePrefs({ ...prefs, fontSize: parseFloat((e.target as HTMLInputElement).value) || 14 })
               }
             />
           </div>

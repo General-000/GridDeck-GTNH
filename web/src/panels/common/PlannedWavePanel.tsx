@@ -149,7 +149,7 @@ export function PlannedWavePanel({ navId, lang, onNavigate }: PanelProps & { nav
           </div>
           <div style="display:flex;flex-direction:column;gap:4px">
             {info.verifiedApis.map((api) => (
-              <code key={api} style="font-size:12px;color:var(--cyan)">• {api}</code>
+              <code key={api} style="font-size:0.88rem;color:var(--cyan)">• {api}</code>
             ))}
           </div>
         </div>

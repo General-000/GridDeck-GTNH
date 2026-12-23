@@ -158,7 +158,7 @@ function RecursiveTreeNode({
       >
         <button
           class="btn btn-xs"
-          style="padding:1px 6px;font-size:11px;min-width:22px"
+          style="padding:1px 6px;font-size:0.85rem;min-width:22px"
           disabled={!hasChildren}
           onClick={() => setOpen((v) => !v)}
         >
@@ -449,7 +449,7 @@ export default function AeOrderingPanel({
               CPU {busyCpus.length}/{cpus.length}
             </span>
           </div>
-          <div class="muted" style="font-size:12px">
+          <div class="muted" style="font-size:0.88rem">
             {isEn
               ? 'Order by pattern or storage item, inspect recursive shortage trees, monitor active CPUs, and one-click reorder from history.'
               : '集成按样板/按物品下单、递归材料缺口树展开、实时进行中 CPU 进度与历史订单一键「再次下单」。'}
@@ -472,7 +472,7 @@ export default function AeOrderingPanel({
           </select>
 
           <select
-            style="max-width:240px;min-width:140px;padding:4px 8px;font-size:12px"
+            style="max-width:240px;min-width:140px;padding:4px 8px;font-size:0.88rem"
             value={preferredCpu}
             onChange={(e) => setPreferredCpu(Number((e.target as HTMLSelectElement).value))}
             title={isEn ? 'Preferred Target Crafting CPU' : '首选目标合成处理器'}
@@ -542,7 +542,7 @@ export default function AeOrderingPanel({
                     type="button"
                     title={isEn ? 'Clear search' : '清空搜索'}
                     onClick={() => setQuery('')}
-                    style="position:absolute;right:5px;top:50%;transform:translateY(-50%);border:none;background:transparent;color:var(--muted);cursor:pointer;font-size:12px;padding:2px 4px"
+                    style="position:absolute;right:5px;top:50%;transform:translateY(-50%);border:none;background:transparent;color:var(--muted);cursor:pointer;font-size:0.88rem;padding:2px 4px"
                   >
                     ✕
                   </button>
@@ -560,7 +560,7 @@ export default function AeOrderingPanel({
                 </button>
               </div>
             </div>
-            <span class="muted" style="font-size:11.5px">
+            <span class="muted" style="font-size:0.85rem">
               {preferredCpu >= 0
                 ? `${isEn ? 'Preferred CPU:' : '偏好 CPU：'} ${cpus.find((c) => c.index === preferredCpu)?.name || `#${preferredCpu}`}`
                 : (isEn ? 'Middle-click any craftable row to order immediately' : '提示：支持单键下单或中键快速弹出合成计划')}
@@ -609,15 +609,15 @@ export default function AeOrderingPanel({
                                   {it.displayName}
                                 </strong>
                                 {it.stackType === 'fluid' && (
-                                  <span class="badge b-info" style="font-size:10px">{isEn ? 'Fluid' : '流体'}</span>
+                                  <span class="badge b-info" style="font-size:0.85rem">{isEn ? 'Fluid' : '流体'}</span>
                                 )}
                                 {it.craftable && (
-                                  <span class={`badge ${isCraftOnly ? 'b-info' : 'b-ok'}`} style="font-size:10px">
+                                  <span class={`badge ${isCraftOnly ? 'b-info' : 'b-ok'}`} style="font-size:0.85rem">
                                     {isCraftOnly ? (isEn ? 'Craft' : '按需合成') : (isEn ? 'Craftable' : '可合成')}
                                   </span>
                                 )}
                               </div>
-                              <div class="muted mono-sm" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                              <div class="muted mono-sm" style="font-size:0.85rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
                                 {it.key}
                               </div>
                             </div>
@@ -640,7 +640,7 @@ export default function AeOrderingPanel({
                               </button>
                             </div>
                           ) : (
-                            <span class="badge" style="font-size:10.5px;opacity:0.75">
+                            <span class="badge" style="font-size:0.85rem;opacity:0.75">
                               {isEn ? 'Stock Only' : '仅库存'}
                             </span>
                           )}
@@ -729,7 +729,7 @@ export default function AeOrderingPanel({
 
           {shortages.length > 0 && (
             <div class="gd-kpi-mini" style="border-color:rgba(239,100,97,0.5);border-left:3px solid var(--red);margin-bottom:10px">
-              <div style="font-size:12.5px;font-weight:700;color:var(--red);margin-bottom:6px">
+              <div style="font-size:0.92rem;font-weight:700;color:var(--red);margin-bottom:6px">
                 {isEn ? `Base Material Shortages (${shortages.length})` : `底层原材料缺口汇总（共 ${shortages.length} 种）`}
               </div>
               <div class="row" style="gap:6px">
@@ -794,7 +794,7 @@ export default function AeOrderingPanel({
                         {cpu.name} · {cpu.suspended ? (isEn ? 'Paused' : '已暂停') : `${pct}%`}
                       </span>
                     </div>
-                    <div class="muted mono-sm" style="font-size:11.5px;margin-bottom:6px">
+                    <div class="muted mono-sm" style="font-size:0.85rem;margin-bottom:6px">
                       {isEn ? 'Target' : '目标'}: {formatExactCount(cpu.outputAmount || 0, cpu.outputUnit || '')} · {isEn ? 'Rem' : '剩'} {cpu.remaining} · {cpu.elapsedSec}{isEn ? 's' : ' 秒'}
                     </div>
                     <div class="ae-progress-track">
@@ -835,7 +835,7 @@ export default function AeOrderingPanel({
                 <tbody>
                   {orders.map((o) => (
                     <tr key={o.id}>
-                      <td class="muted mono-sm" style="font-size:11px;white-space:nowrap">{formatTime(o.ts)}</td>
+                      <td class="muted mono-sm" style="font-size:0.85rem;white-space:nowrap">{formatTime(o.ts)}</td>
                       <td>
                         <div class="row" style="gap:6px;flex-wrap:nowrap;min-width:0">
                           <SlotIconBox iconKey={o.iconKey} name={o.displayName || o.key} stackType={o.stackType} boxSize={24} iconSize={18} />

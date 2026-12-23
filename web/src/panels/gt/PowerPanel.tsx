@@ -443,7 +443,7 @@ export default function PowerPanel({ lang, browsingMode, selectedNetworkId, onFo
             <Icon name="power" size={18} />
             <span>{isEn ? 'GT5U & AE2 Power Grid Monitor' : '电力监控中心（GT5U 无线电网 · LSC · AE2）'}</span>
           </div>
-          <div class="muted" style="font-size:12.5px">
+          <div class="muted" style="font-size:0.92rem">
             {isEn
               ? 'Real-time GT5U Wireless EU, Lapotronic Supercapacitor (LSC), Battery Buffers & AE2 Grid Power (3s polling).'
               : '实时监控 GT5U 无线 EU、兰波顿超级电容 (LSC) 吞吐、电池箱储能与 AE2 电网功耗（每 3 秒自动刷新）。'}
@@ -473,21 +473,21 @@ export default function PowerPanel({ lang, browsingMode, selectedNetworkId, onFo
           <div class="row" style="gap:10px">
             <span class="gd-pill pill-warn">{isEn ? 'POWER ALERT' : '电力告警'}</span>
             {alertLscLow && (
-              <span style="color:var(--amber);font-size:13px">
+              <span style="color:var(--amber);font-size:0.95rem">
                 {isEn
                   ? `LSC fill ${snap!.lscFillPct.toFixed(1)}% below target ${thresholds.minLscFillPct}%`
                   : `LSC 总储电率 ${snap!.lscFillPct.toFixed(1)}% 低于告警阈值 ${thresholds.minLscFillPct}%`}
               </span>
             )}
             {alertNetNeg && (
-              <span style="color:var(--red);font-size:13px">
+              <span style="color:var(--red);font-size:0.95rem">
                 {isEn
                   ? `LSC net power ${formatNumRate(netLscEut, 'EU/t', true)} below ${thresholds.minNetEut} EU/t`
                   : `LSC 净功率 ${formatNumRate(netLscEut, 'EU/t', true)} 低于阈值 ${thresholds.minNetEut} EU/t`}
               </span>
             )}
             {alertWirelessLow && (
-              <span style="color:var(--amber);font-size:13px">
+              <span style="color:var(--amber);font-size:0.95rem">
                 {isEn
                   ? `Wireless EU below 10^${thresholds.minWirelessEuExp} EU target`
                   : `无线 EU 储量低于 10^${thresholds.minWirelessEuExp} EU 警戒线`}
@@ -505,7 +505,7 @@ export default function PowerPanel({ lang, browsingMode, selectedNetworkId, onFo
             <button class="btn btn-xs" onClick={() => setShowThresholdCfg(false)}>✕</button>
           </div>
           <div class="row" style="gap:16px">
-            <label class="row" style="font-size:13px">
+            <label class="row" style="font-size:0.95rem">
               <span class="muted">{isEn ? 'Min LSC Fill %' : 'LSC 最低储电 %'}</span>
               <input
                 type="number"
@@ -516,7 +516,7 @@ export default function PowerPanel({ lang, browsingMode, selectedNetworkId, onFo
                 onInput={(e) => setThresholds((p) => ({ ...p, minLscFillPct: Math.max(0, Math.min(100, Number((e.target as HTMLInputElement).value) || 0)) }))}
               />
             </label>
-            <label class="row" style="font-size:13px">
+            <label class="row" style="font-size:0.95rem">
               <span class="muted">{isEn ? 'Min Net EU/t' : 'LSC 最低净功率 EU/t'}</span>
               <input
                 type="number"
@@ -525,7 +525,7 @@ export default function PowerPanel({ lang, browsingMode, selectedNetworkId, onFo
                 onInput={(e) => setThresholds((p) => ({ ...p, minNetEut: Number((e.target as HTMLInputElement).value) || 0 }))}
               />
             </label>
-            <label class="row" style="font-size:13px">
+            <label class="row" style="font-size:0.95rem">
               <span class="muted">{isEn ? 'Min Wireless EU (10^N, 0=off)' : '无线 EU 警戒量级 (10^N, 0=关闭)'}</span>
               <input
                 type="number"
@@ -553,10 +553,10 @@ export default function PowerPanel({ lang, browsingMode, selectedNetworkId, onFo
               {snap?.wirelessAvailable ? (isEn ? 'ACTIVE' : '已接入') : (isEn ? 'IDLE' : '未启用')}
             </span>
           </div>
-          <div class="gd-kpi-big c-cyan" style="font-size:22px">
+          <div class="gd-kpi-big c-cyan" style="font-size:1.57rem">
             {formatBigEu(snap?.wirelessEu ?? '0', 'EU')}
           </div>
-          <div class="row" style="justify-content:space-between;margin-top:6px;font-size:12px">
+          <div class="row" style="justify-content:space-between;margin-top:6px;font-size:0.88rem">
             <span class={((snap?.wirelessDeltaEut || 0) >= 0) ? 'c-ok mono-sm' : 'c-err mono-sm'}>
               Δ {formatNumRate(snap?.wirelessDeltaEut || 0, 'EU/t', true)}
             </span>
@@ -577,10 +577,10 @@ export default function PowerPanel({ lang, browsingMode, selectedNetworkId, onFo
               {(snap?.lscFillPct || 0).toFixed(1)}%
             </span>
           </div>
-          <div class="gd-kpi-big" style="font-size:20px">
+          <div class="gd-kpi-big" style="font-size:1.43rem">
             {formatBigEu(snap?.lscTotalStored ?? '0', 'EU')}
           </div>
-          <div class="muted mono-sm" style="font-size:11.5px;margin:4px 0 6px">
+          <div class="muted mono-sm" style="font-size:0.85rem;margin:4px 0 6px">
             / {formatBigEu(snap?.lscTotalCapacity ?? '0', 'EU')} ({snap?.lscCount || 0} LSC)
           </div>
           <div class="ae-progress-track">
@@ -602,10 +602,10 @@ export default function PowerPanel({ lang, browsingMode, selectedNetworkId, onFo
               {netLscEut >= 0 ? (isEn ? 'SURPLUS' : '盈余') : (isEn ? 'DEFICIT' : '亏电')}
             </span>
           </div>
-          <div class={`gd-kpi-big ${netLscEut >= 0 ? 'c-ok' : 'c-err'}`} style="font-size:21px">
+          <div class={`gd-kpi-big ${netLscEut >= 0 ? 'c-ok' : 'c-err'}`} style="font-size:1.5rem">
             {formatNumRate(netLscEut, 'EU/t', true)}
           </div>
-          <div class="row" style="justify-content:space-between;margin-top:6px;font-size:12px">
+          <div class="row" style="justify-content:space-between;margin-top:6px;font-size:0.88rem">
             <span class="c-cyan mono-sm">↓ {formatNumRate(snap?.lscInputEut || 0, 'EU/t')}</span>
             <span class="c-warn mono-sm">↑ {formatNumRate(snap?.lscOutputEut || 0, 'EU/t')}</span>
           </div>
@@ -619,10 +619,10 @@ export default function PowerPanel({ lang, browsingMode, selectedNetworkId, onFo
               {snap?.aeAvailable ? 'ME' : isEn ? 'N/A' : '未接入'}
             </span>
           </div>
-          <div class="gd-kpi-big" style="font-size:21px;color:var(--indigo)">
+          <div class="gd-kpi-big" style="font-size:1.5rem;color:var(--indigo)">
             {formatNumRate(snap?.aeAvgPowerUsage || 0, 'AE/t')}
           </div>
-          <div class="muted mono-sm" style="font-size:12px;margin-top:6px">
+          <div class="muted mono-sm" style="font-size:0.88rem;margin-top:6px">
             {isEn ? 'Stored: ' : '储量: '}{formatNumRate(snap?.aeStoredPower || 0, 'AE')}
             {snap && snap.aeMaxStoredPower > 0 ? ` / ${formatNumRate(snap.aeMaxStoredPower, 'AE')}` : ''}
           </div>
@@ -650,7 +650,7 @@ export default function PowerPanel({ lang, browsingMode, selectedNetworkId, onFo
         </div>
 
         {/* Legend & Hover readout */}
-        <div class="row" style="justify-content:space-between;margin-bottom:8px;font-size:12.5px">
+        <div class="row" style="justify-content:space-between;margin-bottom:8px;font-size:0.92rem">
           <div class="row" style="gap:14px">
             <span class="row" style="gap:5px">
               <span style={`display:inline-block;width:12px;height:3px;border-radius:2px;background:${chartSeries.primaryColor}`} />
@@ -679,7 +679,7 @@ export default function PowerPanel({ lang, browsingMode, selectedNetworkId, onFo
               )}
             </div>
           ) : (
-            <span class="muted" style="font-size:12px">{isEn ? 'Hover chart to inspect samples' : '鼠标悬停图表查看采样明细'}</span>
+            <span class="muted" style="font-size:0.88rem">{isEn ? 'Hover chart to inspect samples' : '鼠标悬停图表查看采样明细'}</span>
           )}
         </div>
 
@@ -806,7 +806,7 @@ export default function PowerPanel({ lang, browsingMode, selectedNetworkId, onFo
             <h3 style="margin:0">{isEn ? 'Lapotronic Supercapacitor (LSC) Controllers' : 'LSC 兰波顿超级电容阵列'}</h3>
             <span class="badge b-info">{snap?.lscControllers.length || 0}</span>
           </div>
-          <span class="muted" style="font-size:12px">
+          <span class="muted" style="font-size:0.88rem">
             {isEn ? 'Only scans loaded chunks (zero implicit chunk loading)' : '仅扫描已加载区块内的 LSC 控制器（零隐式加载）'}
           </span>
         </div>
@@ -836,11 +836,11 @@ export default function PowerPanel({ lang, browsingMode, selectedNetworkId, onFo
                     <tr key={c.id}>
                       <td>
                         <div style="font-weight:600">{c.name}</div>
-                        {c.owner && <div class="muted" style="font-size:11.5px">{c.owner}</div>}
+                        {c.owner && <div class="muted" style="font-size:0.85rem">{c.owner}</div>}
                       </td>
                       <td class="mono-sm muted">{isEn ? `Dim ${c.dim}` : `维度 ${c.dim}`} ({c.x}, {c.y}, {c.z})</td>
                       <td style="min-width:190px">
-                        <div class="row" style="justify-content:space-between;font-size:12px;margin-bottom:3px">
+                        <div class="row" style="justify-content:space-between;font-size:0.88rem;margin-bottom:3px">
                           <span class="mono-sm">{formatBigEu(c.stored)} / {formatBigEu(c.capacity)}</span>
                           <span class={`gd-pill ${low ? 'pill-warn' : 'pill-ok'}`}>{c.fillPct.toFixed(1)}%</span>
                         </div>
@@ -908,7 +908,7 @@ export default function PowerPanel({ lang, browsingMode, selectedNetworkId, onFo
                     <td>{b.tier ? <span class="badge b-info">{b.tier}</span> : <span class="muted">—</span>}</td>
                     <td class="mono-sm muted">{isEn ? `Dim ${b.dim}` : `维度 ${b.dim}`} ({b.x}, {b.y}, {b.z})</td>
                     <td style="min-width:190px">
-                      <div class="row" style="justify-content:space-between;font-size:12px;margin-bottom:3px">
+                      <div class="row" style="justify-content:space-between;font-size:0.88rem;margin-bottom:3px">
                         <span class="mono-sm">{formatBigEu(b.stored)} / {formatBigEu(b.capacity)}</span>
                         <span class="mono-sm c-cyan">{b.fillPct.toFixed(1)}%</span>
                       </div>

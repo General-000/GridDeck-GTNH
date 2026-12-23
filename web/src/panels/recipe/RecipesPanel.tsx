@@ -1339,7 +1339,7 @@ export default function RecipesPanel({
               )}
             </div>
             {rec.shapeless && (
-              <span class="badge b-info" style="font-size:10px;padding:1px 6px">
+              <span class="badge b-info" style="font-size:0.85rem;padding:1px 6px">
                 {isEn ? 'Shapeless' : '无序合成'}
               </span>
             )}
@@ -1347,7 +1347,7 @@ export default function RecipesPanel({
 
           <div class="nei-process-center" style="min-width:86px">
             <NeiProgressArrow activeColor="var(--cyan)" />
-            <span class="muted" style="font-size:11px">
+            <span class="muted" style="font-size:0.85rem">
               {isEn ? '3×3 Craft' : '3×3 合成'}
             </span>
           </div>
@@ -1395,7 +1395,7 @@ export default function RecipesPanel({
 
           <div class="nei-process-center" style="min-width:92px">
             <NeiProgressArrow activeColor="var(--gt-mv)" />
-            <span class="mono-sm" style="font-size:11px;color:var(--gt-mv)">
+            <span class="mono-sm" style="font-size:0.85rem;color:var(--gt-mv)">
               {(dur / 20).toFixed(1)}s
             </span>
           </div>
@@ -1447,7 +1447,7 @@ export default function RecipesPanel({
           )}
           {fluidInputs.length > 0 && (
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-              <span class="muted" style="font-size:10.5px;color:var(--cyan)">
+              <span class="muted" style="font-size:0.85rem;color:var(--cyan)">
                 {isEn ? 'Fluid In' : '流体输入'}
               </span>
               <div class="nei-slot-group">
@@ -1465,7 +1465,7 @@ export default function RecipesPanel({
               </div>
             </div>
           )}
-          {rec.inputs.length === 0 && <span class="muted" style="font-size:12px">—</span>}
+          {rec.inputs.length === 0 && <span class="muted" style="font-size:0.88rem">—</span>}
         </div>
 
         {/* CENTER: NEI Progress Arrow + Voltage Tier + Duration + Total EU + Furnace Heat */}
@@ -1475,38 +1475,38 @@ export default function RecipesPanel({
             {tier ? (
               <span
                 class="badge"
-                style={`color:${tier.color};border-color:${tier.border};background:${tier.bg};border-radius:3px;font-family:var(--mono);font-size:11px;padding:1px 6px`}
+                style={`color:${tier.color};border-color:${tier.border};background:${tier.bg};border-radius:3px;font-family:var(--mono);font-size:0.85rem;padding:1px 6px`}
               >
                 {tier.name} · {formatCompactCount(rec.eut)} EU/t
                 {rec.amps && rec.amps > 1 ? ` ×${rec.amps}A` : ''}
               </span>
             ) : (
-              <span class="badge" style="border-radius:3px;font-family:var(--mono);font-size:10.5px;padding:1px 6px">
+              <span class="badge" style="border-radius:3px;font-family:var(--mono);font-size:0.85rem;padding:1px 6px">
                 0 EU/t
               </span>
             )}
           </div>
-          <div class="muted mono-sm" style="font-size:11px">
+          <div class="muted mono-sm" style="font-size:0.85rem">
             ⏱ {formatDuration(rec.durationTicks, isEn)} ({rec.durationTicks}t)
           </div>
           {totalEu > 0 && (
-            <div class="muted mono-sm" style="font-size:10.5px">
+            <div class="muted mono-sm" style="font-size:0.85rem">
               ∑ {formatCompactCount(totalEu)} EU
             </div>
           )}
           {isBlast && rec.special > 0 ? (
             <span
               class="badge"
-              style="color:var(--gt-mv);border-color:rgba(245,158,11,0.58);background:rgba(245,158,11,0.14);border-radius:3px;font-family:var(--mono);font-size:10.5px;padding:1px 6px"
+              style="color:var(--gt-mv);border-color:rgba(245,158,11,0.58);background:rgba(245,158,11,0.14);border-radius:3px;font-family:var(--mono);font-size:0.85rem;padding:1px 6px"
             >
               🔥 炉温 {rec.special} K
             </span>
           ) : rec.specialText ? (
-            <span class="badge b-warn" style="font-size:10.5px;padding:1px 6px">
+            <span class="badge b-warn" style="font-size:0.85rem;padding:1px 6px">
               {rec.specialText}
             </span>
           ) : rec.special > 0 ? (
-            <span class="badge b-warn" style="font-family:var(--mono);font-size:10.5px;padding:1px 6px">
+            <span class="badge b-warn" style="font-family:var(--mono);font-size:0.85rem;padding:1px 6px">
               {isEn ? `Special ${rec.special}` : `特殊值 ${rec.special}`}
             </span>
           ) : null}
@@ -1532,7 +1532,7 @@ export default function RecipesPanel({
           )}
           {fluidOutputs.length > 0 && (
             <div style="display:flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap">
-              <span class="muted" style="font-size:10.5px;color:var(--cyan)">
+              <span class="muted" style="font-size:0.85rem;color:var(--cyan)">
                 {isEn ? 'Fluid Out' : '流体输出'}
               </span>
               <div class="nei-slot-group" style="justify-content:flex-end">
@@ -1551,7 +1551,7 @@ export default function RecipesPanel({
               </div>
             </div>
           )}
-          {rec.outputs.length === 0 && <span class="muted" style="font-size:12px">—</span>}
+          {rec.outputs.length === 0 && <span class="muted" style="font-size:0.88rem">—</span>}
         </div>
       </div>
     );
@@ -1567,7 +1567,7 @@ export default function RecipesPanel({
             <Icon name="recipes" size={18} />
             <span>{isEn ? 'GTNH 2.9.0 NEI Recipe Explorer' : 'GTNH 2.9.0 NEI 配方与用途查询'}</span>
           </div>
-          <div class="muted" style="font-size:12.5px">
+          <div class="muted" style="font-size:0.92rem">
             {isEn
               ? 'Left-click or press R for recipes, right-click or press U for uses, Backspace to go back. Live 32×32 pixel icons, 3×3 crafting grid, GT5U machine view & AE2 integration.'
               : '左键/R 查合成，右键/U 查用途，Backspace 返回上一级；支持实时像素图标、3×3 工作台、GT5U 机器槽位、中文/拼音检索与 AE 样板直导。'}
@@ -1617,10 +1617,10 @@ export default function RecipesPanel({
       <div class="gd-recipes-kpi-grid">
         <div class="gd-kpi-card" style="border-left:3px solid var(--cyan)">
           <div class="gd-kpi-label">{isEn ? 'Server Recipe Index' : '服务端配方索引'}</div>
-          <div class="gd-kpi-big c-cyan" style="font-size:20px">
+          <div class="gd-kpi-big c-cyan" style="font-size:1.43rem">
             {formatExactCount(serverMeta?.totalRecipes || 0)}
           </div>
-          <div class="muted mono-sm" style="font-size:11px;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+          <div class="muted mono-sm" style="font-size:0.85rem;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
             {serverMeta?.totalChunks || 0} {isEn ? 'chunks' : '分块'}
             {serverMeta?.diskSizeBytes ? ` · ${formatBytes(serverMeta.diskSizeBytes)}` : ''}
             {serverMeta?.building && <span class="badge b-warn" style="margin-left:5px">{isEn ? 'Building' : '构建中'}</span>}
@@ -1630,7 +1630,7 @@ export default function RecipesPanel({
         <div class="gd-kpi-card" style={`border-left:3px solid ${hasLocalIndex ? 'var(--green)' : 'var(--amber)'}`}>
           <div class="gd-kpi-label">{isEn ? 'Browser IndexedDB Cache' : '浏览器 IndexedDB 缓存'}</div>
           <div class="row" style="justify-content:space-between;align-items:baseline;gap:4px">
-            <span class={`gd-kpi-big ${hasLocalIndex ? 'c-ok' : 'c-warn'}`} style="font-size:20px">
+            <span class={`gd-kpi-big ${hasLocalIndex ? 'c-ok' : 'c-warn'}`} style="font-size:1.43rem">
               {formatExactCount(localCount)}
             </span>
             {hasLocalIndex && (
@@ -1639,7 +1639,7 @@ export default function RecipesPanel({
               </button>
             )}
           </div>
-          <div class="muted mono-sm" style="font-size:11px;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+          <div class="muted mono-sm" style="font-size:0.85rem;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
             {localMeta?.syncedAt ? `${formatTime(localMeta.syncedAt)}` : isEn ? 'Not synced yet' : '尚未同步到本地'}
           </div>
         </div>
@@ -1655,7 +1655,7 @@ export default function RecipesPanel({
               <span class="badge b-info">{isEn ? 'SERVER LIVE' : '服务端在线'}</span>
             )}
           </div>
-          <div class="muted mono-sm" style="font-size:10.5px;margin-top:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+          <div class="muted mono-sm" style="font-size:0.85rem;margin-top:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
             {isEn ? 'SRV' : '服务端'}: {serverMeta?.revision || '—'} · {isEn ? 'LOC' : '本地'}: {localMeta?.revision || '—'}
           </div>
         </div>
@@ -1663,10 +1663,10 @@ export default function RecipesPanel({
         <div class="gd-kpi-card" style={`border-left:3px solid ${activeFocus ? 'var(--accent)' : 'var(--gt-zpm)'}`}>
           <div class="gd-kpi-label">{isEn ? 'Query Matches' : '当前匹配与耗时'}</div>
           <div class="row" style="gap:6px;align-items:baseline">
-            <span class="gd-kpi-big" style="font-size:20px">
+            <span class="gd-kpi-big" style="font-size:1.43rem">
               {formatExactCount(totalMatches)}
             </span>
-            <span class="muted mono-sm" style="font-size:11.5px">
+            <span class="muted mono-sm" style="font-size:0.85rem">
               ({searchMs} ms)
             </span>
           </div>
@@ -1747,7 +1747,7 @@ export default function RecipesPanel({
               const isCur = absIdx === historyIdx;
               return (
                 <div key={`${absIdx}-${item.mode}-${item.label}`} style="display:inline-flex;align-items:center;gap:4px;max-width:100%;min-width:0">
-                  {relIdx > 0 && <span class="muted" style="font-size:11px">→</span>}
+                  {relIdx > 0 && <span class="muted" style="font-size:0.85rem">→</span>}
                   <button
                     type="button"
                     class={`nei-crumb ${isCur ? 'active' : ''}`}
@@ -1757,7 +1757,7 @@ export default function RecipesPanel({
                     }}
                   >
                     <span
-                      style={`font-family:var(--mono);font-weight:800;font-size:10px;padding:0 4px;border-radius:3px;border:1px solid ${
+                      style={`font-family:var(--mono);font-weight:800;font-size:0.85rem;padding:0 4px;border-radius:3px;border:1px solid ${
                         item.mode === 'output'
                           ? 'rgba(56,189,248,0.45)'
                           : item.mode === 'input'
@@ -1785,7 +1785,7 @@ export default function RecipesPanel({
 
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex-shrink:0">
             {activeFocus && focusAeStock && (
-              <span class={`badge ${focusAeStock.count > 0 ? 'b-ok' : 'b-warn'}`} style="font-family:var(--mono);font-size:11px">
+              <span class={`badge ${focusAeStock.count > 0 ? 'b-ok' : 'b-warn'}`} style="font-family:var(--mono);font-size:0.85rem">
                 AE: {formatCompactCount(focusAeStock.count, focusAeStock.unit)}
                 {focusAeStock.craftable ? ' · 可合成' : ''}
               </span>
@@ -1911,16 +1911,16 @@ export default function RecipesPanel({
           <div style="border-top:1px solid var(--border);padding-top:9px">
             <div class="row" style="justify-content:space-between;margin-bottom:7px;gap:6px">
               <div class="row" style="gap:6px;min-width:0">
-                <span class="badge b-info" style="font-size:11px">
+                <span class="badge b-info" style="font-size:0.85rem">
                   {activeFocus.mode === 'output'
                   ? isEn ? 'R · Crafting Machines' : 'R 合成来源机器'
                   : isEn ? 'U · Usage Machines' : 'U 消耗用途机器'}
                 </span>
-                <strong style="font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                <strong style="font-size:0.95rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
                   {activeFocus.label}
                 </strong>
               </div>
-              <span class="muted" style="font-size:11.5px">
+              <span class="muted" style="font-size:0.85rem">
                 {isEn ? 'Click machine tab to filter' : '点击机器页签切换分类（仿游戏内 NEI 顶栏）'}
               </span>
             </div>
@@ -1942,7 +1942,7 @@ export default function RecipesPanel({
                   >
                     {ct.iconKey && <GameIcon iconKey={ct.iconKey} label={ct.label} size={15} />}
                     <span>{ct.label}</span>
-                    <span class="muted mono-sm" style="font-size:10.5px">
+                    <span class="muted mono-sm" style="font-size:0.85rem">
                       ({ct.count})
                     </span>
                   </button>
@@ -1978,7 +1978,7 @@ export default function RecipesPanel({
               <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px">
                 <input
                   type="text"
-                  style="width:165px;max-width:100%;padding:4px 8px;font-size:12px"
+                  style="width:165px;max-width:100%;padding:4px 8px;font-size:0.88rem"
                   placeholder={isEn ? 'Filter machines…' : '筛选机器名称/拼音…'}
                   value={catFilterText}
                   onInput={(e) => setCatFilterText((e.target as HTMLInputElement).value)}
@@ -2000,7 +2000,7 @@ export default function RecipesPanel({
 
             <div style="display:flex;flex-wrap:wrap;gap:5px">
               {visibleCategories.length === 0 ? (
-                <span class="muted" style="font-size:12px">
+                <span class="muted" style="font-size:0.88rem">
                   {isEn ? 'No machine categories loaded yet.' : '暂无机器分类，请刷新或等待服务端索引就绪。'}
                 </span>
               ) : (
@@ -2016,7 +2016,7 @@ export default function RecipesPanel({
                       {cat.iconKey && <GameIcon iconKey={cat.iconKey} label={cat.name} size={15} />}
                       <span>{cat.name}</span>
                       {cat.count > 0 && (
-                        <span class="muted mono-sm" style="font-size:10.5px">
+                        <span class="muted mono-sm" style="font-size:0.85rem">
                           {formatCompactCount(cat.count)}
                         </span>
                       )}
@@ -2071,13 +2071,13 @@ export default function RecipesPanel({
                     {tier && (
                       <span
                         class="badge"
-                        style={`color:${tier.color};border-color:${tier.border};background:${tier.bg};border-radius:3px;font-family:var(--mono);font-size:10.5px`}
+                        style={`color:${tier.color};border-color:${tier.border};background:${tier.bg};border-radius:3px;font-family:var(--mono);font-size:0.85rem`}
                       >
                         {tier.name} · {formatCompactCount(rec.eut)} EU/t
                       </span>
                     )}
                     {rec.durationTicks > 0 && (
-                      <span class="muted mono-sm" style="font-size:11px">
+                      <span class="muted mono-sm" style="font-size:0.85rem">
                         {(rec.durationTicks / 20).toFixed(1)}s
                       </span>
                     )}
@@ -2098,10 +2098,10 @@ export default function RecipesPanel({
                       />
                     ))}
                     {rec.inputs.length > 6 && (
-                      <span class="muted mono-sm" style="font-size:11px">+{rec.inputs.length - 6}</span>
+                      <span class="muted mono-sm" style="font-size:0.85rem">+{rec.inputs.length - 6}</span>
                     )}
                   </div>
-                  <span style="color:var(--accent);font-weight:800;font-size:16px">➜</span>
+                  <span style="color:var(--accent);font-weight:800;font-size:1.14rem">➜</span>
                   <div class="nei-slot-group">
                     {rec.outputs.slice(0, 3).map((s, idx) => (
                       <NeiSlot
@@ -2119,7 +2119,7 @@ export default function RecipesPanel({
                 </div>
 
                 <div class="row" style="justify-content:space-between;border-top:1px dashed var(--border);padding-top:7px;gap:6px">
-                  <span class="muted" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0">
+                  <span class="muted" style="font-size:0.85rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0">
                     {rec.outputs[0]?.name || rec.id}
                   </span>
                   <button
@@ -2150,18 +2150,18 @@ export default function RecipesPanel({
                 {/* Recipe Header */}
                 <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;border-bottom:1px solid var(--border);padding-bottom:7px">
                   <div style="display:flex;align-items:center;gap:7px;min-width:0;flex:1">
-                    <span class="badge b-info" style="font-size:11.5px">
+                    <span class="badge b-info" style="font-size:0.85rem">
                       {catTitle}
                     </span>
                     {primaryOut && (
-                      <strong style="font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                      <strong style="font-size:0.95rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
                         {primaryOut.name}
                         {primaryOut.amount > 1 ? ` ×${formatCompactCount(primaryOut.amount, primaryOut.unit)}` : ''}
                       </strong>
                     )}
                   </div>
                   {primaryOut?.enName && primaryOut.enName !== primaryOut.name && (
-                    <span class="muted" style="font-size:11px;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                    <span class="muted" style="font-size:0.85rem;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
                       {primaryOut.enName}
                     </span>
                   )}
@@ -2246,7 +2246,7 @@ export default function RecipesPanel({
                           size={28}
                           isFluid={grp.primary.fluid}
                         />
-                        <strong style="font-size:13.5px">{grp.primary.name}</strong>
+                        <strong style="font-size:1rem">{grp.primary.name}</strong>
                       </>
                     ) : (
                       <strong>{isEn ? 'Unnamed Output' : '未命名产物'}</strong>
@@ -2255,7 +2255,7 @@ export default function RecipesPanel({
                       {grp.recipes.length} {isEn ? 'routes' : '种配方路线'}
                     </span>
                   </div>
-                  <span class="muted" style="font-size:12px">
+                  <span class="muted" style="font-size:0.88rem">
                     {expanded ? (isEn ? 'Collapse' : '点击折叠') : isEn ? 'Expand' : '点击展开'}
                   </span>
                 </div>
@@ -2272,12 +2272,12 @@ export default function RecipesPanel({
                             {tier && (
                               <span
                                 class="badge"
-                                style={`color:${tier.color};border-color:${tier.border};background:${tier.bg};border-radius:3px;font-family:var(--mono);font-size:11px`}
+                                style={`color:${tier.color};border-color:${tier.border};background:${tier.bg};border-radius:3px;font-family:var(--mono);font-size:0.85rem`}
                               >
                                 {tier.name} {formatCompactCount(rec.eut)} EU/t
                               </span>
                             )}
-                            <span class="muted mono-sm" style="font-size:11px">
+                            <span class="muted mono-sm" style="font-size:0.85rem">
                               {formatDuration(rec.durationTicks, isEn)}
                             </span>
                           </div>
@@ -2328,14 +2328,14 @@ export default function RecipesPanel({
       {/* Pagination Bar */}
       {totalMatches > 0 && (
         <div class="card" style="padding:10px 14px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px">
-          <div class="muted mono-sm" style="font-size:12.5px">
+          <div class="muted mono-sm" style="font-size:0.92rem">
             {isEn
               ? `Showing ${page * pageSize + 1}–${Math.min(totalMatches, (page + 1) * pageSize)} of ${formatExactCount(totalMatches)}`
               : `显示第 ${page * pageSize + 1}–${Math.min(totalMatches, (page + 1) * pageSize)} 条，共 ${formatExactCount(totalMatches)} 条`}
           </div>
           <div class="row" style="gap:6px">
             <select
-              style="padding:4px 8px;font-size:12px"
+              style="padding:4px 8px;font-size:0.88rem"
               value={pageSize}
               onChange={(e) => setPageSize(Number((e.target as HTMLSelectElement).value) || 24)}
             >
@@ -2347,7 +2347,7 @@ export default function RecipesPanel({
             <button class="btn btn-xs" disabled={page <= 0} onClick={() => setPage((p) => Math.max(0, p - 1))}>
               {isEn ? 'Prev' : '上一页'}
             </button>
-            <span class="mono-sm" style="font-size:12.5px">
+            <span class="mono-sm" style="font-size:0.92rem">
               {page + 1} / {totalPages}
             </span>
             <button
@@ -2375,16 +2375,16 @@ export default function RecipesPanel({
               isFluid={hoveredSlot.stack.fluid}
             />
             <div style="min-width:0">
-              <div style="font-weight:700;color:#fff;font-size:13px;word-break:break-word">
+              <div style="font-weight:700;color:#fff;font-size:0.95rem;word-break:break-word">
                 {hoveredSlot.stack.name}
               </div>
               {hoveredSlot.stack.enName && hoveredSlot.stack.enName !== hoveredSlot.stack.name && (
-                <div class="muted" style="font-size:11px">{hoveredSlot.stack.enName}</div>
+                <div class="muted" style="font-size:0.85rem">{hoveredSlot.stack.enName}</div>
               )}
             </div>
           </div>
 
-          <div style="font-size:12px;color:var(--cyan);font-family:var(--mono)">
+          <div style="font-size:0.88rem;color:var(--cyan);font-family:var(--mono)">
             {hoveredSlot.stack.catalyst || (!hoveredSlot.stack.fluid && hoveredSlot.stack.amount === 0)
               ? isEn
                 ? 'Not Consumed (Circuit / Mold / Catalyst)'
@@ -2393,17 +2393,17 @@ export default function RecipesPanel({
           </div>
 
           {formatChancePct(hoveredSlot.stack.chance) && (
-            <div style="font-size:11.5px;color:var(--amber);margin-top:2px">
+            <div style="font-size:0.85rem;color:var(--amber);margin-top:2px">
               {isEn ? 'Output Chance: ' : '产出概率：'}
               {formatChancePct(hoveredSlot.stack.chance)}
             </div>
           )}
 
-          <div class="muted mono-sm" style="font-size:10.5px;margin-top:3px;word-break:break-all">
+          <div class="muted mono-sm" style="font-size:0.85rem;margin-top:3px;word-break:break-all">
             {hoveredSlot.stack.key}
           </div>
 
-          <div style="font-size:11px;color:var(--accent);margin-top:5px;padding-top:4px;border-top:1px solid var(--border)">
+          <div style="font-size:0.85rem;color:var(--accent);margin-top:5px;padding-top:4px;border-top:1px solid var(--border)">
             {isEn ? 'Left-click / R: Recipes · Right-click / U: Uses' : '左键 / R 查合成 · 右键 / U 查用途'}
           </div>
         </div>

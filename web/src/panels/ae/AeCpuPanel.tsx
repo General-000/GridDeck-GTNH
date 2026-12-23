@@ -126,7 +126,7 @@ export function AeCpuPanel({ bridgeId, canControl, onNotify }: Props) {
                   )}
                 </div>
 
-                <div class="muted" style="font-size:12px;margin-bottom:8px">
+                <div class="muted" style="font-size:0.88rem;margin-bottom:8px">
                   存储 {formatBytes(cpu.storageBytes)}
                   {cpu.busy && cpu.usedBytes > 0 ? ` (已用 ${formatBytes(cpu.usedBytes)})` : ''}
                   {' · '}并行处理 ×{cpu.coProcessors}
@@ -148,7 +148,7 @@ export function AeCpuPanel({ bridgeId, canControl, onNotify }: Props) {
                         <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
                           {cpu.outputName || '正在合成任务'}
                         </div>
-                        <div class="muted" style="font-size:12px">
+                        <div class="muted" style="font-size:0.88rem">
                           目标 {formatExactCount(cpu.outputAmount || 0, cpu.outputUnit || '')} · 剩余 {cpu.remaining} · 耗时 {cpu.elapsedSec} 秒
                         </div>
                       </div>
@@ -176,7 +176,7 @@ export function AeCpuPanel({ bridgeId, canControl, onNotify }: Props) {
                     )}
                   </>
                 ) : (
-                  <div class="muted" style="font-size:12.5px;padding:12px 0">待命中，随时可接收远程合成订单</div>
+                  <div class="muted" style="font-size:0.92rem;padding:12px 0">待命中，随时可接收远程合成订单</div>
                 )}
               </div>
             );

@@ -245,7 +245,7 @@ export default function LinkScannerPanel({ hello, lang, browsingMode, onFocusInR
             <Icon name="scanner" size={18} />
             <span>{isEn ? 'Grid Link Scanner & Bookmarks' : '网格链接扫描器与坐标书签'}</span>
           </div>
-          <div class="muted" style="font-size:12.5px">
+          <div class="muted" style="font-size:0.92rem">
             {isEn
               ? 'Manage blocks & machines bookmarked in-game or manually, with instant 3D RTS focus and OP teleport.'
               : '集中管理游戏内扫描收藏的关键机器、LSC 电容与 AE 节点坐标，支持一键 3D RTS 沙盘定位与管理员传送。'}
@@ -266,7 +266,7 @@ export default function LinkScannerPanel({ hello, lang, browsingMode, onFocusInR
       {/* In-Game Item Tip */}
       <div class="card" style="border-color:rgba(24,224,232,0.32);background:rgba(24,224,232,0.05);padding:10px 14px">
         <div class="row" style="justify-content:space-between">
-          <div style="font-size:13px">
+          <div style="font-size:0.95rem">
             <span class="badge b-info" style="margin-right:8px">griddeck:link_scanner</span>
             {isEn ? (
               <span>
@@ -296,7 +296,7 @@ export default function LinkScannerPanel({ hello, lang, browsingMode, onFocusInR
           <h3 style="margin:0 0 10px">{isEn ? 'Add Coordinate Bookmark' : '手动添加坐标点'}</h3>
           <div class="row" style="gap:10px;align-items:flex-end">
             <div class="field" style="margin:0;flex:1;min-width:170px">
-              <label class="muted" style="font-size:12px">{isEn ? 'Alias' : '别名'}</label>
+              <label class="muted" style="font-size:0.88rem">{isEn ? 'Alias' : '别名'}</label>
               <input
                 type="text"
                 placeholder={isEn ? 'e.g. Main EBF Line' : '例如：主基地高炉产线'}
@@ -305,7 +305,7 @@ export default function LinkScannerPanel({ hello, lang, browsingMode, onFocusInR
               />
             </div>
             <div class="field" style="margin:0;width:130px">
-              <label class="muted" style="font-size:12px">{isEn ? 'Category' : '分类'}</label>
+              <label class="muted" style="font-size:0.88rem">{isEn ? 'Category' : '分类'}</label>
               <select
                 value={addCategory}
                 onChange={(e) => setAddCategory((e.target as HTMLSelectElement).value as Exclude<ScannerCategory, 'all'>)}
@@ -317,19 +317,19 @@ export default function LinkScannerPanel({ hello, lang, browsingMode, onFocusInR
               </select>
             </div>
             <div class="field" style="margin:0;width:74px">
-              <label class="muted" style="font-size:12px">{isEn ? 'Dim' : '维度'}</label>
+              <label class="muted" style="font-size:0.88rem">{isEn ? 'Dim' : '维度'}</label>
               <input type="number" value={addDim} onInput={(e) => setAddDim(Number((e.target as HTMLInputElement).value))} />
             </div>
             <div class="field" style="margin:0;width:86px">
-              <label class="muted" style="font-size:12px">X</label>
+              <label class="muted" style="font-size:0.88rem">X</label>
               <input type="number" value={addX} onInput={(e) => setAddX(Number((e.target as HTMLInputElement).value))} />
             </div>
             <div class="field" style="margin:0;width:76px">
-              <label class="muted" style="font-size:12px">Y</label>
+              <label class="muted" style="font-size:0.88rem">Y</label>
               <input type="number" value={addY} onInput={(e) => setAddY(Number((e.target as HTMLInputElement).value))} />
             </div>
             <div class="field" style="margin:0;width:86px">
-              <label class="muted" style="font-size:12px">Z</label>
+              <label class="muted" style="font-size:0.88rem">Z</label>
               <input type="number" value={addZ} onInput={(e) => setAddZ(Number((e.target as HTMLInputElement).value))} />
             </div>
             <button class="btn primary" type="submit" disabled={submittingAdd}>
@@ -351,7 +351,7 @@ export default function LinkScannerPanel({ hello, lang, browsingMode, onFocusInR
                 onClick={() => setCategory(cat.id)}
               >
                 <span>{isEn ? cat.en : cat.zh}</span>
-                <span class="muted" style="font-size:11.5px">({count})</span>
+                <span class="muted" style="font-size:0.85rem">({count})</span>
               </button>
             );
           })}
@@ -387,7 +387,7 @@ export default function LinkScannerPanel({ hello, lang, browsingMode, onFocusInR
                       <div class="row" style="gap:5px">
                         <input
                           type="text"
-                          style="flex:1;padding:4px 8px;font-size:13px"
+                          style="flex:1;padding:4px 8px;font-size:0.95rem"
                           value={renameText}
                           onInput={(e) => setRenameText((e.target as HTMLInputElement).value)}
                           onKeyDown={(e) => {
@@ -399,18 +399,18 @@ export default function LinkScannerPanel({ hello, lang, browsingMode, onFocusInR
                         <button class="btn btn-xs" onClick={() => setRenamingId(null)}>✕</button>
                       </div>
                     ) : (
-                      <div style="font-weight:700;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                      <div style="font-weight:700;font-size:1.07rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
                         {bm.alias}
                       </div>
                     )}
                     {bm.blockName && (
-                      <div class="muted" style="font-size:12px;margin-top:2px">{bm.blockName}</div>
+                      <div class="muted" style="font-size:0.88rem;margin-top:2px">{bm.blockName}</div>
                     )}
                   </div>
                   <span class={catBadgeClass(bm.category)}>{catLabel(bm.category)}</span>
                 </div>
 
-                <div class="row" style="justify-content:space-between;font-size:12px">
+                <div class="row" style="justify-content:space-between;font-size:0.88rem">
                   <code class="c-cyan">{isEn ? `Dim ${bm.dim}` : `维度 ${bm.dim}`} ({bm.x}, {bm.y}, {bm.z})</code>
                   <div class="row" style="gap:5px">
                     <span class={`gd-pill ${bm.loaded ? 'pill-ok' : 'pill-warn'}`}>
@@ -420,7 +420,7 @@ export default function LinkScannerPanel({ hello, lang, browsingMode, onFocusInR
                   </div>
                 </div>
 
-                <div class="row" style="justify-content:space-between;font-size:11.5px;color:var(--muted)">
+                <div class="row" style="justify-content:space-between;font-size:0.85rem;color:var(--muted)">
                   <span>{bm.owner ? `${isEn ? 'Owner' : '标记人'}: ${bm.owner}` : ''}</span>
                   <span>{bm.statusText ? labelNetStatus(lang, bm.statusText) : ''}</span>
                 </div>

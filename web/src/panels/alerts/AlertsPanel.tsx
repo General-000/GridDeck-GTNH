@@ -1057,7 +1057,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
             <Icon name="alerts" size={18} />
             <span>{isEn ? 'Real-Time Alert Engine' : '实时多通道告警中心'}</span>
           </div>
-          <div class="muted" style="font-size:12.5px">
+          <div class="muted" style="font-size:0.92rem">
             {isEn
               ? 'Multi-source vanilla GTNH telemetry rules (TPS/MSPT, GT5U LSC/Machines, AE2 Power, Vehicles), persistent history, and encrypted Webhook delivery.'
               : '多源指标规则评估（TPS/MSPT、GT5U LSC/故障机器、AE2 功耗、载具电量）、持久化告警历史与 AES-256-GCM 加密 Webhook 投递。'}
@@ -1131,7 +1131,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
                   ? 'NOT SET'
                   : '未配置'}
           </div>
-          <div class="muted mono-sm" style="font-size:11px;margin-top:2px">
+          <div class="muted mono-sm" style="font-size:0.85rem;margin-top:2px">
             {webhookTemplateLabel(channels.webhookTemplate, isEn)} · ≥ {severityMeta(channels.minWebhookSeverity, isEn).label}
           </div>
         </div>
@@ -1156,22 +1156,22 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
           <Icon name="activity" size={14} />
           <span>{isEn ? 'Alert History' : '告警历史'}</span>
           {unackedCount > 0 ? (
-            <span class="badge b-err" style="font-size:10.5px;padding:1px 6px">{unackedCount}</span>
+            <span class="badge b-err" style="font-size:0.85rem;padding:1px 6px">{unackedCount}</span>
           ) : (
-            <span class="badge" style="font-size:10.5px;padding:1px 6px">{historyTotal}</span>
+            <span class="badge" style="font-size:0.85rem;padding:1px 6px">{historyTotal}</span>
           )}
         </button>
 
         <button class={`gd-tab ${tab === 'rules' ? 'active' : ''}`} onClick={() => setTab('rules')}>
           <Icon name="settings" size={14} />
           <span>{isEn ? 'Rule Editor' : '规则编辑器'}</span>
-          <span class="badge" style="font-size:10.5px;padding:1px 6px">{rules.length}</span>
+          <span class="badge" style="font-size:0.85rem;padding:1px 6px">{rules.length}</span>
         </button>
 
         <button class={`gd-tab ${tab === 'channels' ? 'active' : ''}`} onClick={() => setTab('channels')}>
           <Icon name="alerts" size={14} />
           <span>{isEn ? 'Notification Channels' : '通知通道'}</span>
-          <span class="badge b-info" style="font-size:10.5px;padding:1px 6px">{activeChannelCount}</span>
+          <span class="badge b-info" style="font-size:0.85rem;padding:1px 6px">{activeChannelCount}</span>
         </button>
       </div>
 
@@ -1224,7 +1224,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
 
                 {isOp && confirmClearHistory && (
                   <div class="row" style="gap:4px">
-                    <span style="font-size:12px;color:var(--red)">
+                    <span style="font-size:0.88rem;color:var(--red)">
                       {isEn ? 'Clear all?' : '确认清空？'}
                     </span>
                     <button class="btn btn-xs danger" onClick={() => void handleClearHistory()}>
@@ -1246,7 +1246,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
                 value={searchQuery}
                 onInput={(e) => setSearchQuery((e.target as HTMLInputElement).value)}
               />
-              <label class="row" style="gap:6px;cursor:pointer;user-select:none;font-size:13px">
+              <label class="row" style="gap:6px;cursor:pointer;user-select:none;font-size:0.95rem">
                 <input
                   type="checkbox"
                   checked={onlyUnacked}
@@ -1283,16 +1283,16 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
                     <div class="row" style="justify-content:space-between;gap:8px;margin-bottom:6px">
                       <div class="row" style="gap:7px">
                         <span class={`badge ${sm.badgeCls}`}>{sm.label}</span>
-                        <span style="font-weight:700;font-size:14px">{item.title}</span>
+                        <span style="font-weight:700;font-size:1rem">{item.title}</span>
                         {item.ruleName && (
-                          <span class="badge" style="font-size:11px">
+                          <span class="badge" style="font-size:0.85rem">
                             {item.ruleName}
                           </span>
                         )}
                       </div>
 
                       <div class="row" style="gap:8px">
-                        <span class="muted mono-sm" style="font-size:11.5px">
+                        <span class="muted mono-sm" style="font-size:0.85rem">
                           {formatDateTime(item.ts)}
                         </span>
                         {item.acked ? (
@@ -1317,7 +1317,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
                     </div>
 
                     {item.message && (
-                      <div style="font-size:13.5px;line-height:1.45;margin-bottom:7px;white-space:pre-wrap;word-break:break-word">
+                      <div style="font-size:1rem;line-height:1.45;margin-bottom:7px;white-space:pre-wrap;word-break:break-word">
                         {item.message}
                       </div>
                     )}
@@ -1325,7 +1325,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
                     <div class="row" style="justify-content:space-between;gap:8px">
                       <div class="row" style="gap:6px">
                         {hasComparison && (
-                          <span class="gd-pill pill-warn" style="font-size:11.5px">
+                          <span class="gd-pill pill-warn" style="font-size:0.85rem">
                             {isEn ? 'Value' : '观测值'}: {formatMetricVal(item.value)}
                             {displayUnit ? ` ${displayUnit}` : ''}
                             {item.threshold !== undefined && (
@@ -1340,7 +1340,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
                           </span>
                         )}
                         {item.metric && (
-                          <span class="muted mono-sm" style="font-size:11px" title={item.metric}>
+                          <span class="muted mono-sm" style="font-size:0.85rem" title={item.metric}>
                             {(() => {
                               const m = metricById.get(item.metric);
                               return m ? (isEn ? m.labelEn : m.labelZh) : item.metric;
@@ -1351,11 +1351,11 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
 
                       {item.channels.length > 0 && (
                         <div class="row" style="gap:5px">
-                          <span class="muted" style="font-size:11.5px">
+                          <span class="muted" style="font-size:0.85rem">
                             {isEn ? 'Delivered:' : '已投递:'}
                           </span>
                           {item.channels.map((ch) => (
-                            <span key={ch} class="badge b-info" style="font-size:10.5px">
+                            <span key={ch} class="badge b-info" style="font-size:0.85rem">
                               {channelBadgeLabel(ch, isEn)}
                             </span>
                           ))}
@@ -1418,7 +1418,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
                             {rule.enabled ? (isEn ? 'ON' : '启用') : isEn ? 'OFF' : '停用'}
                           </button>
                           <span class={`badge ${sm.badgeCls}`}>{sm.label}</span>
-                          <span style="font-weight:700;font-size:13.5px">{rule.name}</span>
+                          <span style="font-weight:700;font-size:1rem">{rule.name}</span>
                         </div>
 
                         <div class="row" style="gap:5px">
@@ -1473,12 +1473,12 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
 
                       <div class="row" style="justify-content:space-between;gap:8px">
                         <div class="row" style="gap:6px">
-                          <span class="gd-pill pill-ok" style="font-size:11.5px" title={rule.metric}>
+                          <span class="gd-pill pill-ok" style="font-size:0.85rem" title={rule.metric}>
                             {meta ? (isEn ? meta.labelEn : meta.labelZh) : rule.metric} {operatorSymbol(rule.operator)} {rule.threshold}
                             {unit ? ` ${unit}` : ''}
                           </span>
                         </div>
-                        <div class="muted mono-sm" style="font-size:11.5px">
+                        <div class="muted mono-sm" style="font-size:0.85rem">
                           {isEn ? `Cooldown ${rule.cooldownSec}s` : `冷却 ${rule.cooldownSec} 秒`} ·{' '}
                           {isEn ? `Fired ${rule.triggerCount}x` : `累计触发 ${rule.triggerCount} 次`}
                           {rule.lastTriggeredAt > 0 && ` · ${formatDateTime(rule.lastTriggeredAt).slice(11)}`}
@@ -1517,14 +1517,14 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
             {!canEdit && (
               <div
                 class="muted"
-                style="font-size:12px;margin-bottom:10px;padding:7px 10px;border-radius:7px;background:rgba(245,185,66,0.08);border:1px solid rgba(245,185,66,0.3);color:var(--amber)"
+                style="font-size:0.88rem;margin-bottom:10px;padding:7px 10px;border-radius:7px;background:rgba(245,185,66,0.08);border:1px solid rgba(245,185,66,0.3);color:var(--amber)"
               >
                 {disabledReason}
               </div>
             )}
 
             <div class="field">
-              <label class="muted" style="font-size:12px">{isEn ? 'Rule Name *' : '规则名称 *'}</label>
+              <label class="muted" style="font-size:0.88rem">{isEn ? 'Rule Name *' : '规则名称 *'}</label>
               <input
                 type="text"
                 disabled={!canEdit}
@@ -1535,7 +1535,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
             </div>
 
             <div class="field">
-              <label class="muted" style="font-size:12px">{isEn ? 'Telemetry Metric' : '监控指标数据源'}</label>
+              <label class="muted" style="font-size:0.88rem">{isEn ? 'Telemetry Metric' : '监控指标数据源'}</label>
               <select
                 disabled={!canEdit}
                 value={formMetric}
@@ -1549,13 +1549,13 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
               </select>
               {selectedFormMetricMeta?.source && (
                 <div class="row" style="gap:6px;margin-top:2px">
-                  <span class="muted mono-sm" style="font-size:11px">
+                  <span class="muted mono-sm" style="font-size:0.85rem">
                     {isEn ? 'Source' : '数据源'}: {selectedFormMetricMeta.source}
                   </span>
                   {selectedFormMetricMeta.available !== undefined && (
                     <span
                       class={`badge ${selectedFormMetricMeta.available ? 'b-ok' : 'b-warn'}`}
-                      style="font-size:10px;padding:0px 5px"
+                      style="font-size:0.85rem;padding:0px 5px"
                     >
                       {selectedFormMetricMeta.available
                         ? isEn
@@ -1572,7 +1572,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
 
             <div style="display:grid;grid-template-columns:138px 1fr;gap:8px;margin-bottom:12px">
               <div class="field" style="margin-bottom:0">
-                <label class="muted" style="font-size:12px">{isEn ? 'Operator' : '比较符'}</label>
+                <label class="muted" style="font-size:0.88rem">{isEn ? 'Operator' : '比较符'}</label>
                 <select
                   disabled={!canEdit}
                   value={formOperator}
@@ -1586,7 +1586,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
                 </select>
               </div>
               <div class="field" style="margin-bottom:0">
-                <label class="muted" style="font-size:12px">
+                <label class="muted" style="font-size:0.88rem">
                   {isEn ? 'Threshold' : '触发阈值'}
                   {selectedFormMetricMeta?.unit ? ` (${selectedFormMetricMeta.unit})` : ''}
                 </label>
@@ -1602,7 +1602,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
 
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px">
               <div class="field" style="margin-bottom:0">
-                <label class="muted" style="font-size:12px">{isEn ? 'Severity' : '严重级别'}</label>
+                <label class="muted" style="font-size:0.88rem">{isEn ? 'Severity' : '严重级别'}</label>
                 <select
                   disabled={!canEdit}
                   value={formSeverity}
@@ -1614,7 +1614,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
                 </select>
               </div>
               <div class="field" style="margin-bottom:0">
-                <label class="muted" style="font-size:12px">{isEn ? 'Cooldown (sec)' : '冷却防抖 (秒)'}</label>
+                <label class="muted" style="font-size:0.88rem">{isEn ? 'Cooldown (sec)' : '冷却防抖 (秒)'}</label>
                 <input
                   type="number"
                   min={0}
@@ -1626,7 +1626,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
               </div>
             </div>
 
-            <label class="row" style="gap:7px;cursor:pointer;margin-bottom:14px;font-size:13px">
+            <label class="row" style="gap:7px;cursor:pointer;margin-bottom:14px;font-size:0.95rem">
               <input
                 type="checkbox"
                 disabled={!canEdit}
@@ -1666,7 +1666,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
           {!canEdit && (
             <div
               class="card"
-              style="margin-bottom:0;border-color:rgba(245,185,66,0.4);color:var(--amber);padding:10px 14px;font-size:13px"
+              style="margin-bottom:0;border-color:rgba(245,185,66,0.4);color:var(--amber);padding:10px 14px;font-size:0.95rem"
             >
               {disabledReason}
             </div>
@@ -1683,7 +1683,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
               </span>
             </div>
 
-            <label class="row" style="gap:8px;cursor:pointer;margin-bottom:10px;font-size:13.5px">
+            <label class="row" style="gap:8px;cursor:pointer;margin-bottom:10px;font-size:1rem">
               <input
                 type="checkbox"
                 disabled={!canEdit}
@@ -1699,7 +1699,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
               </span>
             </label>
 
-            <label class="row" style="gap:8px;cursor:pointer;margin-bottom:10px;font-size:13px">
+            <label class="row" style="gap:8px;cursor:pointer;margin-bottom:10px;font-size:0.95rem">
               <input
                 type="checkbox"
                 disabled={!canEdit}
@@ -1719,7 +1719,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
               style="background:#0a1220;border:1px solid var(--border);border-radius:9px;padding:12px 14px"
             >
               <div class="row" style="justify-content:space-between;margin-bottom:8px">
-                <div style="font-weight:600;font-size:13px">
+                <div style="font-weight:600;font-size:0.95rem">
                   {isEn ? 'This Browser Desktop Popup (Local Preference)' : '本机浏览器桌面弹窗偏好（本地存储）'}
                 </div>
                 <span
@@ -1746,7 +1746,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
               </div>
 
               <div class="row" style="justify-content:space-between;gap:10px">
-                <label class="row" style="gap:7px;cursor:pointer;font-size:13px">
+                <label class="row" style="gap:7px;cursor:pointer;font-size:0.95rem">
                   <input
                     type="checkbox"
                     checked={browserOptIn}
@@ -1790,7 +1790,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
               </span>
             </div>
 
-            <label class="row" style="gap:8px;cursor:pointer;margin-bottom:8px;font-size:13.5px">
+            <label class="row" style="gap:8px;cursor:pointer;margin-bottom:8px;font-size:1rem">
               <input
                 type="checkbox"
                 disabled={!canEdit}
@@ -1805,7 +1805,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
                   : '告警触发时同步广播至游戏内聊天栏与网页聊天频道'}
               </span>
             </label>
-            <div class="muted" style="font-size:12.5px">
+            <div class="muted" style="font-size:0.92rem">
               {isEn
                 ? 'Routes through Core ContractBus contract social.broadcast.v1 (integrating with ext.social without cross-extension coupling), with safe server-thread chat fallback.'
                 : '通过 Core ContractBus 公开契约 social.broadcast.v1 与 ext.social 联动（零跨扩展直接耦合），若未启用社交扩展则安全回退主线程游戏内广播。'}
@@ -1835,7 +1835,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
 
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-bottom:12px">
               <div class="field" style="margin-bottom:0">
-                <label class="muted" style="font-size:12px">{isEn ? 'Webhook Delivery' : '通道开关'}</label>
+                <label class="muted" style="font-size:0.88rem">{isEn ? 'Webhook Delivery' : '通道开关'}</label>
                 <label
                   class="row"
                   style="gap:7px;cursor:pointer;padding:7px 10px;border:1px solid var(--border);border-radius:7px;background:#0b1220"
@@ -1853,7 +1853,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
               </div>
 
               <div class="field" style="margin-bottom:0">
-                <label class="muted" style="font-size:12px">{isEn ? 'Payload Template' : '请求体模板'}</label>
+                <label class="muted" style="font-size:0.88rem">{isEn ? 'Payload Template' : '请求体模板'}</label>
                 <select
                   disabled={!canEdit}
                   value={channels.webhookTemplate}
@@ -1872,7 +1872,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
               </div>
 
               <div class="field" style="margin-bottom:0">
-                <label class="muted" style="font-size:12px">{isEn ? 'Minimum Severity' : '最低推送级别'}</label>
+                <label class="muted" style="font-size:0.88rem">{isEn ? 'Minimum Severity' : '最低推送级别'}</label>
                 <select
                   disabled={!canEdit}
                   value={channels.minWebhookSeverity}
@@ -1893,7 +1893,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
             {channels.webhookConfigured && (
               <div class="gd-list-row" style="margin-bottom:12px">
                 <div style="min-width:0">
-                  <div class="muted" style="font-size:11.5px">
+                  <div class="muted" style="font-size:0.85rem">
                     {isEn
                       ? 'Stored Masked Webhook (plaintext is never returned to browser):'
                       : '当前已加密保存的脱敏地址（服务端永不回传明文）：'}
@@ -1917,13 +1917,13 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
 
             <div class="field" style="margin-bottom:12px">
               <div class="row" style="justify-content:space-between">
-                <label class="muted" style="font-size:12px">
+                <label class="muted" style="font-size:0.88rem">
                   {isEn
                     ? 'Set / Replace Webhook URL (Admin Only)'
                     : '设置 / 更新 Webhook URL（仅管理员可编辑）'}
                 </label>
                 {!isOp && (
-                  <span class="badge b-warn" style="font-size:10.5px">
+                  <span class="badge b-warn" style="font-size:0.85rem">
                     {isEn ? 'Admin Required' : '需要管理员权限'}
                   </span>
                 )}
@@ -1946,7 +1946,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
                 value={webhookUrlInput}
                 onInput={(e) => setWebhookUrlInput((e.target as HTMLInputElement).value)}
               />
-              <span class="muted" style="font-size:11.5px">
+              <span class="muted" style="font-size:0.85rem">
                 {isEn
                   ? 'Enforces https:// or loopback http://127.0.0.1 / localhost; dispatched asynchronously with a 5s timeout (never blocks MC server tick).'
                   : '强制校验 https:// 或本机回环地址，纯 Java 异步 POST 且 5 秒超时保护，绝不阻塞 MC 主线程。'}
@@ -1980,7 +1980,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
             <div class="row" style="justify-content:space-between;gap:10px;margin-bottom:6px">
               <div class="row" style="gap:8px">
                 <span class="badge b-info">{isEn ? 'CORE SPI RESERVED' : '核心 SPI 预留位'}</span>
-                <strong style="font-size:14px">
+                <strong style="font-size:1rem">
                   {isEn ? 'QQ Group Bot Integration' : 'QQ 群机器人通道说明'}
                 </strong>
               </div>
@@ -1994,7 +1994,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
                 </button>
               )}
             </div>
-            <div class="muted" style="font-size:12.5px;line-height:1.5">
+            <div class="muted" style="font-size:0.92rem;line-height:1.5">
               {isEn
                 ? 'QQ Group Bot remains strictly in the Core Admin Console reserved SPI slot and is never silently faked inside ext.alerts. To route alerts to external messaging services today, configure the encrypted HTTP Webhook channel above.'
                 : 'QQ 群机器人严格保留在 Core 管理控制台的专属 SPI 扩展槽位中，本告警引擎绝不伪造未接入的 QQ 通道。如需推送至外部 IM，请使用上方 AES-256-GCM 加密的通用 HTTP Webhook（支持 Discord / 飞书 / 钉钉 / 通用 JSON）。'}

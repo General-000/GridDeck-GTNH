@@ -381,7 +381,7 @@ export default function GtMachinesPanel({ hello, lang, browsingMode, onFocusInRt
             <Icon name="gt" size={18} />
             <span>{isEn ? 'GT5U Machine Monitor' : 'GT 机器全局监控台'}</span>
           </div>
-          <div class="muted" style="font-size:12.5px">
+          <div class="muted" style="font-size:0.92rem">
             {isEn
               ? 'Live GT5U multiblock & singleblock telemetry, 6-tool maintenance alerts, remote start/stop & 3D RTS focus.'
               : '实时监测已加载区块内 GT5U 单/多方块进度、EU/t、6 项维护告警、仓室物料与远程启停（每 4 秒刷新）。'}
@@ -449,7 +449,7 @@ export default function GtMachinesPanel({ hello, lang, browsingMode, onFocusInRt
               onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
               onCompositionEnd={(e) => setQuery((e.target as HTMLInputElement).value)}
             />
-            <label class="row" style="gap:5px;font-size:13px;cursor:pointer">
+            <label class="row" style="gap:5px;font-size:0.95rem;cursor:pointer">
               <input
                 type="checkbox"
                 checked={onlyMulti}
@@ -519,12 +519,12 @@ export default function GtMachinesPanel({ hello, lang, browsingMode, onFocusInRt
                             <div style="min-width:0">
                               <div class="row" style="gap:6px">
                                 <strong style="white-space:nowrap">{m.name}</strong>
-                                {m.multiblock && <span class="badge b-info" style="font-size:10.5px">{isEn ? 'Multi' : '多方块'}</span>}
+                                {m.multiblock && <span class="badge b-info" style="font-size:0.85rem">{isEn ? 'Multi' : '多方块'}</span>}
                                 {m.multiblock && !m.structureValid && (
-                                  <span class="badge b-err" style="font-size:10.5px">{isEn ? 'Incomplete' : '结构不完整'}</span>
+                                  <span class="badge b-err" style="font-size:0.85rem">{isEn ? 'Incomplete' : '结构不完整'}</span>
                                 )}
                               </div>
-                              <div class="muted mono-sm" style="font-size:11.5px">
+                              <div class="muted mono-sm" style="font-size:0.85rem">
                                 {isEn ? `Dim ${m.dim}` : `维度 ${m.dim}`} ({m.x}, {m.y}, {m.z}){m.owner ? ` · ${m.owner}` : ''}
                               </div>
                             </div>
@@ -532,7 +532,7 @@ export default function GtMachinesPanel({ hello, lang, browsingMode, onFocusInRt
                         </td>
                         <td>{statusBadge(m.status)}</td>
                         <td>
-                          <div class="row" style="justify-content:space-between;font-size:11.5px;margin-bottom:3px">
+                          <div class="row" style="justify-content:space-between;font-size:0.85rem;margin-bottom:3px">
                             <span class="mono-sm">{m.progressPct}%</span>
                             <span class="muted mono-sm">{m.maxProgress > 0 ? `${m.progress}/${m.maxProgress}t` : '—'}</span>
                           </div>
@@ -551,7 +551,7 @@ export default function GtMachinesPanel({ hello, lang, browsingMode, onFocusInRt
                               {m.maintMissing.map((mk) => {
                                 const tool = MAINT_TOOLS.find((t) => t.key === mk);
                                 return (
-                                  <span key={mk} class="badge b-warn" style="font-size:11px">
+                                  <span key={mk} class="badge b-warn" style="font-size:0.85rem">
                                     {tool ? `${tool.icon} ${isEn ? tool.en : tool.zh}` : mk}
                                   </span>
                                 );
@@ -589,7 +589,7 @@ export default function GtMachinesPanel({ hello, lang, browsingMode, onFocusInRt
                       {isOpen && (
                         <tr key={`${m.id}-detail`}>
                           <td colSpan={7} style="background:#08101e;padding:12px 16px">
-                            <div class="row" style="gap:16px;margin-bottom:10px;font-size:12.5px">
+                            <div class="row" style="gap:16px;margin-bottom:10px;font-size:0.92rem">
                               <span>
                                 <span class="muted">{isEn ? 'Buffer EU: ' : '内部缓存: '}</span>
                                 <code class="c-cyan">{m.storedEu} / {m.euCapacity} EU</code>
@@ -610,11 +610,11 @@ export default function GtMachinesPanel({ hello, lang, browsingMode, onFocusInRt
                             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px">
                               {/* Inputs */}
                               <div class="gd-kpi-mini">
-                                <div class="muted" style="font-size:11.5px;margin-bottom:6px">
+                                <div class="muted" style="font-size:0.85rem;margin-bottom:6px">
                                   {isEn ? 'Inputs (Items & Fluids)' : '输入仓（物品 / 流体）'}
                                 </div>
                                 {m.inputItems.length === 0 && m.inputFluids.length === 0 ? (
-                                  <div class="muted" style="font-size:12px">—</div>
+                                  <div class="muted" style="font-size:0.88rem">—</div>
                                 ) : (
                                   <div class="row" style="gap:5px">
                                     {m.inputItems.map((st, idx) => (
@@ -633,11 +633,11 @@ export default function GtMachinesPanel({ hello, lang, browsingMode, onFocusInRt
 
                               {/* Outputs */}
                               <div class="gd-kpi-mini">
-                                <div class="muted" style="font-size:11.5px;margin-bottom:6px">
+                                <div class="muted" style="font-size:0.85rem;margin-bottom:6px">
                                   {isEn ? 'Outputs (Items & Fluids)' : '输出仓（物品 / 流体）'}
                                 </div>
                                 {m.outputItems.length === 0 && m.outputFluids.length === 0 ? (
-                                  <div class="muted" style="font-size:12px">—</div>
+                                  <div class="muted" style="font-size:0.88rem">—</div>
                                 ) : (
                                   <div class="row" style="gap:5px">
                                     {m.outputItems.map((st, idx) => (

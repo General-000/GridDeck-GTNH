@@ -172,7 +172,7 @@ export function AeInterfacePanel({
           )}
         </div>
         <div class="row">
-          <label class="row" style="gap:4px;font-size:12.5px;cursor:pointer">
+          <label class="row" style="gap:4px;font-size:0.92rem;cursor:pointer">
             <input type="checkbox" checked={showEmpty} onChange={(e) => setShowEmpty((e.target as HTMLInputElement).checked)} />
             <span>显示空接口</span>
           </label>
@@ -188,7 +188,7 @@ export function AeInterfacePanel({
         </div>
       </div>
 
-      <div class="muted" style="font-size:12.5px;margin-bottom:10px">
+      <div class="muted" style="font-size:0.92rem;margin-bottom:10px">
         提示：样板上<strong>左键 / 中键</strong>直接弹出下单框，<strong>右键</strong>打开操作菜单（查看材料树 / 载入样板终端编辑 / 移出或洗白回 ME）。
       </div>
 
@@ -203,7 +203,7 @@ export function AeInterfacePanel({
               <div class="row" style="justify-content:space-between;margin-bottom:8px">
                 <div class="row">
                   <strong>{g.name}</strong>
-                  <span class="muted" style="font-size:12px">({g.x}, {g.y}, {g.z} | 维度 {g.dim})</span>
+                  <span class="muted" style="font-size:0.88rem">({g.x}, {g.y}, {g.z} | 维度 {g.dim})</span>
                 </div>
                 <div class="row">
                   <span class="badge">优先级 {g.priority}</span>
@@ -213,7 +213,7 @@ export function AeInterfacePanel({
               </div>
 
               {g.patterns.length === 0 ? (
-                <div class="muted" style="font-size:12px;padding:6px 0">暂无样板（可在「样板终端」编码后一键直塞此接口）</div>
+                <div class="muted" style="font-size:0.88rem;padding:6px 0">暂无样板（可在「样板终端」编码后一键直塞此接口）</div>
               ) : (
                 <div class="ae-slot-grid">
                   {g.patterns.map((pat) => {
@@ -274,13 +274,13 @@ export function AeInterfacePanel({
           style={`left:${Math.min(hovered.x + 14, window.innerWidth - 300)}px;top:${Math.min(hovered.y + 14, window.innerHeight - 200)}px;max-width:300px`}
         >
           <div style="font-weight:700;color:#fff">{hovered.pattern.outputs[0]?.displayName}</div>
-          <div class="muted" style="font-size:11.5px;margin-bottom:4px">
+          <div class="muted" style="font-size:0.85rem;margin-bottom:4px">
             {hovered.group} · {hovered.pattern.craftable ? '工作台合成' : '机器处理'} · 槽位 #{hovered.pattern.slot}
           </div>
-          <div style="font-size:12px;color:var(--cyan);margin-bottom:3px">
+          <div style="font-size:0.88rem;color:var(--cyan);margin-bottom:3px">
             产物：{hovered.pattern.outputs.map((o) => `${o.displayName}×${o.count}`).join('，')}
           </div>
-          <div style="font-size:11.5px;color:var(--muted)">
+          <div style="font-size:0.85rem;color:var(--muted)">
             原料：{hovered.pattern.inputs.slice(0, 6).map((i) => `${i.displayName}×${i.count}`).join('，')}
             {hovered.pattern.inputs.length > 6 ? ` 等 ${hovered.pattern.inputs.length} 项` : ''}
           </div>

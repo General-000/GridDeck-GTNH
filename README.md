@@ -36,7 +36,7 @@
 - **安装方式**：**双端单包 JAR**（服务端与客户端均放入同一份 JAR，零额外前置 Mod）
 
 ### 三步启用
-1. 前往 [**Releases**](https://github.com/General-000/GridDeck-GTNH/releases/latest) 下载最新的 `griddeck-2.3.0.jar`（Beta 测试版）。
+1. 前往 [**Releases**](https://github.com/General-000/GridDeck-GTNH/releases/latest) 下载最新的 `griddeck-2.3.1.jar`（Beta 测试版）。
 2. 将 JAR 放入服务端与客户端的 `mods/` 目录并启动游戏（默认监听 `http://127.0.0.1:8090`，可在 `config/griddeck.cfg` 修改绑定地址与端口）。
 3. 在游戏内（或服务端控制台）输入 `/gd code`（控制台使用 `/gd code <玩家名>`）获取 6 位一次性登录码，浏览器打开 **`http://127.0.0.1:8090`** 即可登录；也可使用 `/gd passwd <密码>` 或 `/gd token` 长期访问。
 

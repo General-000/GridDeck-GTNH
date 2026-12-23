@@ -897,7 +897,7 @@ export default function DashboardPanel({
             </div>
             <div class="gd-kpi-mini">
               <div class="gd-kpi-label">{isEn ? 'Uptime' : '运行时长'}</div>
-              <div class="gd-kpi-val" style="font-size:17px">
+              <div class="gd-kpi-val" style="font-size:1.21rem">
                 {fmtUptime(vitals?.uptimeSeconds ?? 0, isEn)}
               </div>
             </div>
@@ -940,7 +940,7 @@ export default function DashboardPanel({
                     <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
                       {n.name}
                     </div>
-                    <div class="muted mono-sm" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                    <div class="muted mono-sm" style="font-size:0.85rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
                       {n.sourceExt ? `${isEn ? n.sourceExt.toUpperCase() : labelExtName(lang, n.sourceExt)} · ` : ''}
                       {n.networkId}
                     </div>
@@ -977,16 +977,16 @@ export default function DashboardPanel({
           <div class="gd-kpi-grid gd-kpi-2">
             <div class="gd-kpi-mini">
               <div class="gd-kpi-label">{gtHasWireless ? (isEn ? 'Wireless EU' : '无线电网 EU') : isEn ? 'LSC Stored' : 'LSC 储电'}</div>
-              <div class="gd-kpi-val" style="font-size:16px;color:var(--gt-hv)">
+              <div class="gd-kpi-val" style="font-size:1.14rem;color:var(--gt-hv)">
                 {gtHasWireless ? formatBigEu(gtSummary.wirelessEu, 'EU') : formatBigEu(gtSummary.lscTotalStored, 'EU')}
               </div>
-              <div class="mono-sm" style={`font-size:10.5px;margin-top:2px;color:${(gtHasWireless ? gtSummary.wirelessDeltaEut : netLscEut) >= 0 ? 'var(--green)' : 'var(--red)'}`}>
+              <div class="mono-sm" style={`font-size:0.85rem;margin-top:2px;color:${(gtHasWireless ? gtSummary.wirelessDeltaEut : netLscEut) >= 0 ? 'var(--green)' : 'var(--red)'}`}>
                 {formatNumRate(gtHasWireless ? gtSummary.wirelessDeltaEut : netLscEut, 'EU/t', true)}
               </div>
             </div>
             <div class="gd-kpi-mini">
               <div class="gd-kpi-label">{isEn ? 'LSC Charge' : 'LSC 储电率'}</div>
-              <div class={`gd-kpi-val ${gtSummary.lscFillPct < 20 && gtSummary.lscCount > 0 ? 'c-err' : 'c-accent'}`} style="font-size:16px">
+              <div class={`gd-kpi-val ${gtSummary.lscFillPct < 20 && gtSummary.lscCount > 0 ? 'c-err' : 'c-accent'}`} style="font-size:1.14rem">
                 {gtSummary.lscCount > 0 ? `${gtSummary.lscFillPct.toFixed(1)}%` : '—'}
               </div>
               <div class="ae-progress-track" style="height:5px;margin-top:5px">
@@ -1094,7 +1094,7 @@ export default function DashboardPanel({
             <div style="display:flex;flex-direction:column;gap:4px;margin-top:8px">
               {aeSummary.activeJobs.slice(0, 2).map((job, idx) => (
                 <div key={`${job.cpuName}-${idx}`} class="gd-list-row" style="padding:5px 8px">
-                  <span style="font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">
+                  <span style="font-size:0.88rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">
                     {job.outputName}
                   </span>
                   <span class={`badge ${job.suspended ? 'b-warn' : 'b-info'}`}>
@@ -1165,17 +1165,17 @@ export default function DashboardPanel({
                     onClick={() => onNavigate?.('alerts')}
                   >
                     <div style="min-width:0;overflow:hidden;flex:1">
-                      <div style="font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                      <div style="font-size:0.88rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
                         {a.title}
                       </div>
                       {a.message && (
-                        <div class="muted" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                        <div class="muted" style="font-size:0.85rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
                           {a.message}
                         </div>
                       )}
                     </div>
                     <div style="display:flex;flex-direction:column;align-items:flex-end;gap:2px;flex-shrink:0">
-                      <span class={`badge ${sevCls}`} style="font-size:10px;padding:1px 5px">
+                      <span class={`badge ${sevCls}`} style="font-size:0.85rem;padding:1px 5px">
                         {isEn
                           ? a.severity.toUpperCase()
                           : a.severity === 'error'
@@ -1184,7 +1184,7 @@ export default function DashboardPanel({
                               ? '警告'
                               : '提示'}
                       </span>
-                      <span class="muted mono-sm" style="font-size:10px">
+                      <span class="muted mono-sm" style="font-size:0.85rem">
                         {fmtClock(a.ts)}
                       </span>
                     </div>
@@ -1285,7 +1285,7 @@ export default function DashboardPanel({
           onInput={(e) => updateNote(w.id, (e.target as HTMLTextAreaElement).value)}
         />
         {browsingMode && (
-          <div class="muted" style="font-size:11px;margin-top:4px">
+          <div class="muted" style="font-size:0.85rem;margin-top:4px">
             {isEn ? 'Read-only in Browsing Mode' : '浏览模式下便签仅可读'}
           </div>
         )}
@@ -1303,7 +1303,7 @@ export default function DashboardPanel({
             <span>{t(lang, 'dash.title')}</span>
             <span class="gd-live-dot" title={isEn ? 'Live 6s Telemetry' : '6 秒实时遥测'} />
             {lastUpdatedAt > 0 && (
-              <span class="badge" style="font-size:10.5px">
+              <span class="badge" style="font-size:0.85rem">
                 {fmtClock(lastUpdatedAt)}
               </span>
             )}
@@ -1368,7 +1368,7 @@ export default function DashboardPanel({
                   <Icon name={item.icon} size={13} />
                 </span>
                 <span>+ {isEn ? item.labelEn : item.labelZh}</span>
-                <span class="muted mono-sm" style="font-size:10.5px">
+                <span class="muted mono-sm" style="font-size:0.85rem">
                   {item.defaultSpan}x
                 </span>
               </button>
@@ -1418,7 +1418,7 @@ export default function DashboardPanel({
           <div class="gd-gauge-hdr">
             <span>{isEn ? 'AE2 Storage & Craft' : 'AE2 存储与合成'}</span>
             {activeExtIds.has('ae') ? (
-              <span class="badge b-info" style="font-size:10px;padding:1px 5px">
+              <span class="badge b-info" style="font-size:0.85rem;padding:1px 5px">
                 {aeSummary.busyCpus}/{aeSummary.totalCpus} CPU
               </span>
             ) : (
@@ -1434,7 +1434,7 @@ export default function DashboardPanel({
                 <span class="gd-kpi-unit">{isEn ? 'items/fluids' : '物品/流体'}</span>
               </>
             ) : (
-              <span class="muted" style="font-size:15px">
+              <span class="muted" style="font-size:1.07rem">
                 {isEn ? 'Disabled' : '未启用'}
               </span>
             )}
@@ -1464,7 +1464,7 @@ export default function DashboardPanel({
             {activeExtIds.has('gt') && gtSummary.machinesIssue > 0 ? (
               <span
                 class="badge b-err"
-                style="font-size:10px;padding:1px 5px;cursor:pointer"
+                style="font-size:0.85rem;padding:1px 5px;cursor:pointer"
                 title={isEn ? 'Inspect problem machines' : '查看异常机器'}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -1505,7 +1505,7 @@ export default function DashboardPanel({
           <div class="gd-gauge-hdr">
             <span>{isEn ? 'BetterQuesting' : 'BetterQuesting 任务'}</span>
             {questSummary.unclaimed > 0 ? (
-              <span class="badge b-warn" style="font-size:10px;padding:1px 5px">
+              <span class="badge b-warn" style="font-size:0.85rem;padding:1px 5px">
                 {isEn ? `Claim ${questSummary.unclaimed}` : `待领奖 ${questSummary.unclaimed}`}
               </span>
             ) : (
@@ -1516,7 +1516,7 @@ export default function DashboardPanel({
           </div>
           <div class="gd-gauge-main">
             {!activeExtIds.has('quest') ? (
-              <span class="muted" style="font-size:15px">
+              <span class="muted" style="font-size:1.07rem">
                 {isEn ? 'Disabled' : '未启用'}
               </span>
             ) : questSummary.loaded ? (
@@ -1555,7 +1555,7 @@ export default function DashboardPanel({
           <div class="gd-gauge-hdr">
             <span>{isEn ? 'NEI Recipe Index' : 'NEI 配方索引库'}</span>
             {recipeSummary.building ? (
-              <span class="badge b-warn" style="font-size:10px;padding:1px 5px">
+              <span class="badge b-warn" style="font-size:0.85rem;padding:1px 5px">
                 {isEn ? 'Indexing' : '构建中'}
               </span>
             ) : (
@@ -1566,7 +1566,7 @@ export default function DashboardPanel({
           </div>
           <div class="gd-gauge-main">
             {!activeExtIds.has('recipe') ? (
-              <span class="muted" style="font-size:15px">
+              <span class="muted" style="font-size:1.07rem">
                 {isEn ? 'Disabled' : '未启用'}
               </span>
             ) : recipeSummary.loaded ? (
@@ -1613,7 +1613,7 @@ export default function DashboardPanel({
           <div class="gd-gauge-hdr">
             <span>{isEn ? 'Alerts & Players' : '告警 & 在线玩家'}</span>
             {alertsSummary.unackedCount > 0 ? (
-              <span class="badge b-err" style="font-size:10px;padding:1px 5px">
+              <span class="badge b-err" style="font-size:0.85rem;padding:1px 5px">
                 {alertsSummary.unackedCount} {isEn ? 'Alert' : '未确认'}
               </span>
             ) : (
@@ -1674,10 +1674,10 @@ export default function DashboardPanel({
                 <Icon name={item.icon} size={16} />
               </div>
               <div style="min-width:0;overflow:hidden;flex:1">
-                <div style="font-size:12.8px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                <div style="font-size:0.92rem;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
                   {isEn ? item.labelEn : item.labelZh}
                 </div>
-                <div class={isEn ? 'mono-sm' : ''} style="font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                <div class={isEn ? 'mono-sm' : ''} style="font-size:0.85rem;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
                   {enabled ? (isEn ? item.subEn : item.subZh) : isEn ? 'Offline' : '未启用'}
                 </div>
               </div>
@@ -1726,11 +1726,11 @@ export default function DashboardPanel({
                       <Icon name={def.icon} size={15} />
                     </span>
                   )}
-                  <h3 style="margin:0;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                  <h3 style="margin:0;font-size:1rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
                     {title}
                   </h3>
                   {w.locked && (
-                    <span class="badge" style="font-size:10px">
+                    <span class="badge" style="font-size:0.85rem">
                       {isEn ? 'Locked' : '已锁定'}
                     </span>
                   )}

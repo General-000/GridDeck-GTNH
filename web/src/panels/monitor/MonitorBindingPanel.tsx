@@ -710,7 +710,7 @@ export default function MonitorBindingPanel({
             <Icon name="monitors" size={18} />
             <span>{isEn ? 'Telemetry Monitor Bindings' : '遥测监视器绑定中心'}</span>
           </div>
-          <div class="muted" style="font-size:12.5px">
+          <div class="muted" style="font-size:0.92rem">
             {isEn
               ? 'Bind AE2 inventory/power and GT5U Wireless EU / LSC telemetry slots with read-only 6-chart SVG previews (strictly capped at 240 points).'
               : '纯网页遥测槽位绑定：接入 AE2 物品/流体/功耗与 GT5U 无线 EU/LSC 指标，提供数值/进度/折线/柱状/饼图/表格 6 种只读预览（严格上限 240 点）。'}
@@ -796,18 +796,18 @@ export default function MonitorBindingPanel({
                       onClick={() => setSelectedId(b.id)}
                     >
                       <div style="min-width:0;flex:1">
-                        <div style="font-weight:700;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                        <div style="font-weight:700;font-size:0.95rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
                           {b.name}
                         </div>
                         <div class="row" style="gap:5px;margin-top:4px">
-                          <span class="badge b-info" style="font-size:10.5px">{sourceLabel(b.sourceType, isEn)}</span>
-                          <span class="badge" style="font-size:10.5px">{chartLabel(b.chartType, isEn)}</span>
+                          <span class="badge b-info" style="font-size:0.85rem">{sourceLabel(b.sourceType, isEn)}</span>
+                          <span class="badge" style="font-size:0.85rem">{chartLabel(b.chartType, isEn)}</span>
                           {b.lastFormatted && (
-                            <span class="mono-sm c-cyan" style="font-size:11px">{b.lastFormatted}</span>
+                            <span class="mono-sm c-cyan" style="font-size:0.85rem">{b.lastFormatted}</span>
                           )}
                         </div>
                         {b.targetKey && (
-                          <div class="muted mono-sm" style="font-size:10.5px;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                          <div class="muted mono-sm" style="font-size:0.85rem;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
                             {b.targetKey}
                           </div>
                         )}
@@ -850,7 +850,7 @@ export default function MonitorBindingPanel({
             </div>
 
             <div class="field">
-              <label class="muted" style="font-size:12px">{isEn ? 'Slot Name' : '监视器名称'}</label>
+              <label class="muted" style="font-size:0.88rem">{isEn ? 'Slot Name' : '监视器名称'}</label>
               <input
                 type="text"
                 disabled={!canEdit}
@@ -862,7 +862,7 @@ export default function MonitorBindingPanel({
 
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
               <div class="field">
-                <label class="muted" style="font-size:12px">{isEn ? 'Telemetry Source' : '数据源类型'}</label>
+                <label class="muted" style="font-size:0.88rem">{isEn ? 'Telemetry Source' : '数据源类型'}</label>
                 <select
                   disabled={!canEdit}
                   value={formSourceType}
@@ -877,7 +877,7 @@ export default function MonitorBindingPanel({
               </div>
 
               <div class="field">
-                <label class="muted" style="font-size:12px">{isEn ? 'Chart Style' : '图表类型'}</label>
+                <label class="muted" style="font-size:0.88rem">{isEn ? 'Chart Style' : '图表类型'}</label>
                 <select
                   disabled={!canEdit}
                   value={formChartType}
@@ -894,7 +894,7 @@ export default function MonitorBindingPanel({
 
             {/* Target Key + Inline AE Catalog Search */}
             <div class="field">
-              <label class="muted" style="font-size:12px">
+              <label class="muted" style="font-size:0.88rem">
                 {formSourceMeta.needsKey
                   ? isEn
                     ? 'Target Item / Fluid Key *'
@@ -907,13 +907,13 @@ export default function MonitorBindingPanel({
                 <div style="margin-bottom:5px">
                   <input
                     type="text"
-                    style="width:100%;font-size:12px;padding:5px 8px"
+                    style="width:100%;font-size:0.88rem;padding:5px 8px"
                     placeholder={isEn ? 'Search AE2 catalog to pick key…' : '搜索 AE2 目录自动填入 Key…'}
                     value={catQuery}
                     onInput={(e) => setCatQuery((e.target as HTMLInputElement).value)}
                     onCompositionEnd={(e) => setCatQuery((e.target as HTMLInputElement).value)}
                   />
-                  {searchingCat && <div class="muted" style="font-size:11px;margin-top:3px">{isEn ? 'Searching…' : '检索中…'}</div>}
+                  {searchingCat && <div class="muted" style="font-size:0.85rem;margin-top:3px">{isEn ? 'Searching…' : '检索中…'}</div>}
                   {catResults.length > 0 && (
                     <div class="row" style="gap:4px;margin-top:5px;max-height:110px;overflow-y:auto">
                       {catResults.map((it) => (
@@ -952,7 +952,7 @@ export default function MonitorBindingPanel({
 
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
               <div class="field">
-                <label class="muted" style="font-size:12px">{isEn ? 'Unit' : '显示单位'}</label>
+                <label class="muted" style="font-size:0.88rem">{isEn ? 'Unit' : '显示单位'}</label>
                 <input
                   type="text"
                   disabled={!canEdit}
@@ -961,7 +961,7 @@ export default function MonitorBindingPanel({
                 />
               </div>
               <div class="field">
-                <label class="muted" style="font-size:12px">{isEn ? 'Target Value' : '目标参考值'}</label>
+                <label class="muted" style="font-size:0.88rem">{isEn ? 'Target Value' : '目标参考值'}</label>
                 <input
                   type="number"
                   min={0}
@@ -1000,7 +1000,7 @@ export default function MonitorBindingPanel({
                 </span>
               </div>
               {preview && (
-                <div class="muted" style="font-size:12px;margin-top:3px">
+                <div class="muted" style="font-size:0.88rem;margin-top:3px">
                   {sourceLabel(preview.sourceType, isEn)}
                   {selectedBinding?.targetKey ? ` · ${selectedBinding.targetKey}` : ''}
                   {` · ${isEn ? 'Updated' : '更新于'} ${formatClock(preview.updatedAt)}`}
@@ -1038,7 +1038,7 @@ export default function MonitorBindingPanel({
           ) : (
             <div>
               {preview.note && (
-                <div class="muted" style="font-size:12px;margin-bottom:8px">
+                <div class="muted" style="font-size:0.88rem;margin-bottom:8px">
                   {preview.note}
                 </div>
               )}
@@ -1050,23 +1050,23 @@ export default function MonitorBindingPanel({
                 >
                   <div class="row" style="justify-content:space-between;align-items:baseline">
                     <div>
-                      <div class="muted" style="font-size:12.5px;margin-bottom:6px">
+                      <div class="muted" style="font-size:0.92rem;margin-bottom:6px">
                         {sourceLabel(preview.sourceType, isEn)}
                       </div>
-                      <div class="gd-kpi-big c-cyan" style="font-size:38px;line-height:1.1">
+                      <div class="gd-kpi-big c-cyan" style="font-size:2.71rem;line-height:1.1">
                         {preview.formattedValue || formatMetric(preview.currentValue, preview.unit)}
                       </div>
                     </div>
                     <div style="text-align:right">
                       <span
                         class={`gd-pill ${preview.delta > 0 ? 'pill-ok' : preview.delta < 0 ? 'pill-err' : 'pill-warn'}`}
-                        style="font-size:14px;padding:4px 10px"
+                        style="font-size:1rem;padding:4px 10px"
                       >
                         Δ {formatMetric(preview.delta, preview.unit, true)}
                         {Math.abs(preview.deltaPct) >= 0.05 ? ` (${preview.deltaPct > 0 ? '+' : ''}${preview.deltaPct.toFixed(1)}%)` : ''}
                       </span>
                       {preview.targetValue > 0 && (
-                        <div class="muted mono-sm" style="font-size:12px;margin-top:6px">
+                        <div class="muted mono-sm" style="font-size:0.88rem;margin-top:6px">
                           {isEn ? 'Target: ' : '目标值：'}{formatMetric(preview.targetValue, preview.unit)}
                         </div>
                       )}
@@ -1150,7 +1150,7 @@ export default function MonitorBindingPanel({
                     <div style="display:flex;flex-direction:column;gap:10px">
                       <div class="row" style="justify-content:space-between">
                         <span class="muted">{isEn ? 'Current Value' : '当前读数'}</span>
-                        <strong class="mono-sm c-cyan" style="font-size:17px">
+                        <strong class="mono-sm c-cyan" style="font-size:1.21rem">
                           {preview.formattedValue || formatMetric(preview.currentValue, preview.unit)}
                         </strong>
                       </div>
@@ -1175,7 +1175,7 @@ export default function MonitorBindingPanel({
               {/* 3. LINE TREND CHART */}
               {activeChartType === 'line' && (
                 <div>
-                  <div class="row" style="justify-content:space-between;margin-bottom:6px;font-size:12px">
+                  <div class="row" style="justify-content:space-between;margin-bottom:6px;font-size:0.88rem">
                     <span class="mono-sm c-cyan">
                       {isEn ? 'Latest: ' : '最新：'}
                       {preview.formattedValue || formatMetric(preview.currentValue, preview.unit)}
@@ -1314,7 +1314,7 @@ export default function MonitorBindingPanel({
               {/* 4. VERTICAL BAR CHART */}
               {activeChartType === 'bar' && (
                 <div>
-                  <div class="row" style="justify-content:space-between;margin-bottom:6px;font-size:12px">
+                  <div class="row" style="justify-content:space-between;margin-bottom:6px;font-size:0.88rem">
                     <span class="mono-sm c-cyan">
                       {isEn ? 'Latest: ' : '最新：'}
                       {preview.formattedValue || formatMetric(preview.currentValue, preview.unit)}
@@ -1458,7 +1458,7 @@ export default function MonitorBindingPanel({
                         <div key={idx} class="gd-list-row" style="padding:7px 10px">
                           <div class="row" style="gap:8px">
                             <span style={`width:11px;height:11px;border-radius:3px;background:${a.color};display:inline-block`} />
-                            <span style="font-size:13px;font-weight:600">{a.label}</span>
+                            <span style="font-size:0.95rem;font-weight:600">{a.label}</span>
                           </div>
                           <div class="row" style="gap:10px">
                             <span class="mono-sm">

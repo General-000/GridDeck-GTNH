@@ -169,7 +169,7 @@ export function AeCraftModal({ bridgeId, target, supportsIgnoreMissing, onClose,
             <GameIcon iconKey={target.iconKey} label={target.displayName} size={36} isFluid={target.stackType === 'fluid'} />
             <div>
               <h3 style="margin:0;color:var(--cyan)">下单合成：{target.displayName}</h3>
-              <div class="muted" style="font-size:12px">
+              <div class="muted" style="font-size:0.88rem">
                 {target.enName && target.enName !== target.displayName ? `${target.enName} · ` : ''}
                 <code>{target.key}</code>
               </div>
@@ -204,7 +204,7 @@ export function AeCraftModal({ bridgeId, target, supportsIgnoreMissing, onClose,
         </div>
 
         {supportsIgnoreMissing && (
-          <div class="row" style="margin-bottom:10px;font-size:13px">
+          <div class="row" style="margin-bottom:10px;font-size:0.95rem">
             <label class="row" style="gap:5px;cursor:pointer">
               <input
                 type="checkbox"

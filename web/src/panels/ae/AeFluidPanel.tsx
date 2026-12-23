@@ -357,7 +357,7 @@ export default function AeFluidPanel({
             <Icon name="fluids" size={18} />
             <span>{isEn ? 'AE2 Fluid Storage & Trend Analytics' : 'AE2 流体库存与钉选趋势监控'}</span>
           </div>
-          <div class="muted" style="font-size:12.5px">
+          <div class="muted" style="font-size:0.92rem">
             {isEn
               ? 'Dedicated AE2 / AE2FC fluid volume overview, pinned fluid trend lines, live flow rates, and fast ordering.'
               : '独立流体储量总览、钉选流体多线变化趋势图、实时流速监测与一键下单入口。'}
@@ -396,8 +396,8 @@ export default function AeFluidPanel({
       <div class="gd-kpi-grid gd-kpi-4" style="margin-bottom:14px">
         <div class="gd-kpi-card">
           <div class="gd-kpi-label">{isEn ? 'Total Fluid Volume' : '流体总储量'}</div>
-          <div class="gd-kpi-big c-cyan" style="font-size:22px">{formatFluidVol(totalVolumeMb)}</div>
-          <div class="muted mono-sm" style="font-size:11.5px;margin-top:4px">{formatExactCount(totalVolumeMb, 'mB')}</div>
+          <div class="gd-kpi-big c-cyan" style="font-size:1.57rem">{formatFluidVol(totalVolumeMb)}</div>
+          <div class="muted mono-sm" style="font-size:0.85rem;margin-top:4px">{formatExactCount(totalVolumeMb, 'mB')}</div>
         </div>
         <div class="gd-kpi-card">
           <div class="gd-kpi-label">{isEn ? 'Fluid Types' : '流体种类数'}</div>
@@ -467,7 +467,7 @@ export default function AeFluidPanel({
         ) : (
           <>
             {hoverIdx !== null && chartGeom.refPoints[hoverIdx] && (
-              <div class="row" style="gap:12px;margin-bottom:6px;font-size:12px">
+              <div class="row" style="gap:12px;margin-bottom:6px;font-size:0.88rem">
                 <span class="muted mono-sm">{formatClock(chartGeom.refPoints[hoverIdx].ts)}</span>
                 {chartGeom.lines.map((ln) => {
                   const pt = ln.points[Math.min(hoverIdx, ln.points.length - 1)];
@@ -550,7 +550,7 @@ export default function AeFluidPanel({
             <span class="badge">{filtered.length} / {fluids.length}</span>
           </div>
           <div class="row" style="gap:8px">
-            <label class="row" style="gap:5px;font-size:13px;cursor:pointer">
+            <label class="row" style="gap:5px;font-size:0.95rem;cursor:pointer">
               <input type="checkbox" checked={onlyPinned} onChange={(e) => setOnlyPinned((e.target as HTMLInputElement).checked)} />
               <span>{isEn ? 'Pinned Only' : '仅看已钉选'}</span>
             </label>
@@ -609,7 +609,7 @@ export default function AeFluidPanel({
                           <FluidIcon iconKey={fl.iconKey} name={fl.displayName} />
                           <div style="min-width:0">
                             <div style="font-weight:600">{fl.displayName}</div>
-                            <div class="muted mono-sm" style="font-size:11px">
+                            <div class="muted mono-sm" style="font-size:0.85rem">
                               {fl.enName && fl.enName !== fl.displayName ? `${fl.enName} · ` : ''}
                               {fl.key}
                             </div>

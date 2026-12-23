@@ -47,7 +47,7 @@ export function RtsCommandBar({
     <div class="rts-cmdbar card">
       {/* Control Groups 1..9 */}
       <div class="rts-cmd-section">
-        <span class="muted" style="font-size:11.5px;margin-right:4px">编队</span>
+        <span class="muted" style="font-size:0.85rem;margin-right:4px">编队</span>
         {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((slot) => {
           const count = (controlGroups[slot] || []).length;
           return (
@@ -75,14 +75,14 @@ export function RtsCommandBar({
           已选 {selectedCount} 台
         </span>
         {selectedCount > 0 && (
-          <button class="btn" style="padding:3px 7px;font-size:11.5px" onClick={onClearSelection}>取消</button>
+          <button class="btn" style="padding:3px 7px;font-size:0.85rem" onClick={onClearSelection}>取消</button>
         )}
 
         <span class="rts-divider" />
 
         <button
           class="btn"
-          style="padding:4px 9px;font-size:12px"
+          style="padding:4px 9px;font-size:0.88rem"
           disabled={noSel || !hasMallet}
           title={hasMallet ? '软锤启动选中 GT 机器' : '需安装「RTS 软锤控制模块卡」(或管理员关闭模块门禁)'}
           onClick={() => onAction('enable')}
@@ -91,7 +91,7 @@ export function RtsCommandBar({
         </button>
         <button
           class="btn danger"
-          style="padding:4px 9px;font-size:12px"
+          style="padding:4px 9px;font-size:0.88rem"
           disabled={noSel || !hasMallet}
           title={hasMallet ? '软锤暂停选中 GT 机器' : '需安装「RTS 软锤控制模块卡」(或管理员关闭模块门禁)'}
           onClick={() => onAction('disable')}
@@ -103,7 +103,7 @@ export function RtsCommandBar({
 
         <button
           class="btn"
-          style="padding:4px 8px;font-size:12px"
+          style="padding:4px 8px;font-size:0.88rem"
           disabled={noSel || !hasTool}
           title={hasTool ? '开启选中机器消音' : '需安装「RTS 维护与调校模块卡」'}
           onClick={() => onAction('muffle_on')}
@@ -112,7 +112,7 @@ export function RtsCommandBar({
         </button>
         <button
           class="btn"
-          style="padding:4px 8px;font-size:12px"
+          style="padding:4px 8px;font-size:0.88rem"
           disabled={noSel || !hasTool}
           title={hasTool ? '切换多方块工作模式' : '需安装「RTS 维护与调校模块卡」'}
           onClick={() => onAction('next_mode')}
@@ -121,7 +121,7 @@ export function RtsCommandBar({
         </button>
         <button
           class="btn"
-          style="padding:4px 8px;font-size:12px"
+          style="padding:4px 8px;font-size:0.88rem"
           disabled={noSel || !hasTool}
           title={hasTool ? '开启多方块批处理模式' : '需安装「RTS 维护与调校模块卡」'}
           onClick={() => onAction('batch_on')}
@@ -130,7 +130,7 @@ export function RtsCommandBar({
         </button>
         <button
           class="btn"
-          style="padding:4px 8px;font-size:12px"
+          style="padding:4px 8px;font-size:0.88rem"
           disabled={noSel || !hasTool}
           title={hasTool ? '手动触发多方块结构复查' : '需安装「RTS 维护与调校模块卡」'}
           onClick={() => onAction('check_structure')}
@@ -140,7 +140,7 @@ export function RtsCommandBar({
         {allowRemoteFix && (
           <button
             class="btn primary"
-            style="padding:4px 8px;font-size:12px"
+            style="padding:4px 8px;font-size:0.88rem"
             disabled={noSel || !hasTool}
             title="管理员已授权远程维护修复"
             onClick={() => onAction('fix_maintenance')}
@@ -154,7 +154,7 @@ export function RtsCommandBar({
         {aeAvailable && (
           <button
             class="btn primary"
-            style="padding:4px 9px;font-size:12px"
+            style="padding:4px 9px;font-size:0.88rem"
             disabled={!hasAeLink || busy}
             title={hasAeLink ? '通过 ae.craft.v1 跨扩展查库存并下单补货' : '需安装「RTS 物流联动模块卡」(或管理员关闭模块门禁)'}
             onClick={onOpenAeRestock}
@@ -163,13 +163,13 @@ export function RtsCommandBar({
           </button>
         )}
 
-        <button class="btn" style="padding:4px 8px;font-size:12px" onClick={() => onPlaceMarkerMode('rally')} title="在当前选点插集结点 (VEH-1 可读取)">
+        <button class="btn" style="padding:4px 8px;font-size:0.88rem" onClick={() => onPlaceMarkerMode('rally')} title="在当前选点插集结点 (VEH-1 可读取)">
           🚩 集结点
         </button>
-        <button class="btn" style="padding:4px 8px;font-size:12px" onClick={() => onPlaceMarkerMode('alert')} title="在当前选点插警报/待修标记">
+        <button class="btn" style="padding:4px 8px;font-size:0.88rem" onClick={() => onPlaceMarkerMode('alert')} title="在当前选点插警报/待修标记">
           ⚠ 警报点
         </button>
-        <button class="btn" style="padding:4px 8px;font-size:12px" onClick={() => onPlaceMarkerMode('zone')} title="围绕当前选点创建战术规划区">
+        <button class="btn" style="padding:4px 8px;font-size:0.88rem" onClick={() => onPlaceMarkerMode('zone')} title="围绕当前选点创建战术规划区">
           ▢ 规划区
         </button>
       </div>

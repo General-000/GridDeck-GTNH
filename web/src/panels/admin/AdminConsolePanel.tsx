@@ -472,7 +472,7 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
               </div>
               <div class="gd-kpi-card">
                 <div class="gd-kpi-label">{isEn ? 'JVM Heap' : 'JVM 堆内存'}</div>
-                <div class="gd-kpi-big" style="font-size:20px">
+                <div class="gd-kpi-big" style="font-size:1.43rem">
                   {String(statusData.heapUsedMb)}/{String(statusData.heapMaxMb)}M
                 </div>
               </div>
@@ -679,7 +679,7 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
       {/* TAB 4: 性能诊断 (Matching Screenshot 1!) */}
       {tab === 'diagnostics' && (
         <div>
-          <div class="muted" style="margin-bottom:10px;font-size:12.5px">
+          <div class="muted" style="margin-bottom:10px;font-size:0.92rem">
             ⓘ 只读诊断，不会额外扫描世界或 AE 网络。在「服务」页开启 <code>enablePerfLog</code> 可将摘要持续写入 <code>logs/griddeck/perf-diagnostics.log</code>。
           </div>
 
@@ -712,7 +712,7 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
 
           <div class="card" style="padding:12px 16px">
             <div class="gd-section-sub">相关配置</div>
-            <code class="muted" style="font-size:12.5px">
+            <code class="muted" style="font-size:0.92rem">
               {isEn
                 ? `tickBudget=${String(opsCfg.maxTickBudgetMs ?? 2.0)}ms · extQuota=${String(opsCfg.defaultExtTickQuotaMs ?? 1.0)}ms · maxTier=${labelTier(lang, String(opsCfg.maxTier ?? 'L3'))} · maxNetworks=${String(opsCfg.maxNetworksDisplayed ?? 16)} · perfLog=${opsCfg.enablePerfLog ? 'on' : 'off'}`
                 : `Tick 预算=${String(opsCfg.maxTickBudgetMs ?? 2.0)}ms · 单扩展配额=${String(opsCfg.defaultExtTickQuotaMs ?? 1.0)}ms · 最高档位=${labelTier(lang, String(opsCfg.maxTier ?? 'L3'))} · 最大网络数=${String(opsCfg.maxNetworksDisplayed ?? 16)} · 性能日志=${opsCfg.enablePerfLog ? '开启' : '关闭'}`}
@@ -797,12 +797,12 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
                     <tr key={nh.networkId}>
                       <td>
                         <strong>{nh.name}</strong>
-                        <div class="muted" style="font-size:11.5px"><code>{nh.networkId}</code></div>
+                        <div class="muted" style="font-size:0.85rem"><code>{nh.networkId}</code></div>
                       </td>
                       <td>{isEn ? <code>{nh.sourceExt}</code> : <span>{labelExtName(lang, nh.sourceExt)}</span>}</td>
                       <td><span class={stateBadge(nh.status)}>{labelNetStatus(lang, nh.status)}</span></td>
                       <td class="mono-sm">{Math.round((nh.sampleAgeMs || 0) / 1000)}{isEn ? 's' : ' 秒'} {nh.stale ? (isEn ? '(stale)' : '(过期)') : ''}</td>
-                      <td><code style="font-size:11.5px">{JSON.stringify(nh.evidence || {})}</code></td>
+                      <td><code style="font-size:0.85rem">{JSON.stringify(nh.evidence || {})}</code></td>
                     </tr>
                   ))}
                 </tbody>
@@ -885,7 +885,7 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
                 <div class="rts-note-box" style="margin-bottom:12px">
                   <div style="font-weight:600;color:var(--cyan);margin-bottom:4px">智能诊断建议</div>
                   {selectedReport.suggestions.map((s, idx) => (
-                    <div key={idx} style="font-size:13px;margin:2px 0">• {s}</div>
+                    <div key={idx} style="font-size:0.95rem;margin:2px 0">• {s}</div>
                   ))}
                 </div>
               )}
@@ -896,7 +896,7 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
                   <div style="display:flex;flex-direction:column;gap:6px">
                     {Object.entries(selectedReport.categories).map(([cat, pct]) => (
                       <div key={cat} class="row" style="gap:10px">
-                        <span style="width:150px;font-size:12.5px">{cat}</span>
+                        <span style="width:150px;font-size:0.92rem">{cat}</span>
                         <div class="ae-progress-track" style="flex:1">
                           <div class="ae-progress-fill" style={`width:${Math.min(100, pct)}%`} />
                         </div>
@@ -915,7 +915,7 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
                 <tbody>
                   {(selectedReport.hotspots || []).slice(0, 25).map((h) => (
                     <tr key={h.method}>
-                      <td><code style="font-size:12px">{h.method}</code></td>
+                      <td><code style="font-size:0.88rem">{h.method}</code></td>
                       <td><span class="badge">{h.category}</span></td>
                       <td><span class={shareBadgeClass(h.totalPct)}>{h.totalPct.toFixed(1)}%</span></td>
                       <td class="mono-sm">{h.selfPct.toFixed(1)}%</td>
@@ -961,7 +961,7 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
                   <tbody>
                     {((cmpResult.diffs as Array<{ method: string; category: string; basePct: number; targetPct: number; deltaPct: number }>) || []).map((d) => (
                       <tr key={d.method}>
-                        <td><code style="font-size:12px">{d.method}</code></td>
+                        <td><code style="font-size:0.88rem">{d.method}</code></td>
                         <td>{d.category}</td>
                         <td class="mono-sm">{d.basePct}%</td>
                         <td class="mono-sm">{d.targetPct}%</td>
@@ -1136,7 +1136,7 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
                   <tr key={n.networkId}>
                     <td>
                       <strong>{n.name}</strong>
-                      <div class="muted" style="font-size:11.5px"><code>{n.networkId}</code> ({isEn ? n.sourceExt : labelExtName(lang, n.sourceExt)})</div>
+                      <div class="muted" style="font-size:0.85rem"><code>{n.networkId}</code> ({isEn ? n.sourceExt : labelExtName(lang, n.sourceExt)})</div>
                     </td>
                     <td>{n.owner || <span class="muted">公共/未指定</span>}</td>
                     <td><span class={stateBadge(n.status)}>{labelNetStatus(lang, n.status)}</span></td>
@@ -1195,7 +1195,7 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
                     </div>
                     <div class="gd-kpi-card">
                       <div class="gd-kpi-label">图标磁盘占用</div>
-                      <div class="gd-kpi-big" style="font-size:22px">{(Number(a.diskBytes ?? 0) / 1024).toFixed(1)} KB</div>
+                      <div class="gd-kpi-big" style="font-size:1.57rem">{(Number(a.diskBytes ?? 0) / 1024).toFixed(1)} KB</div>
                     </div>
                     <div class="gd-kpi-card">
                       <div class="gd-kpi-label">本地化名称条目</div>

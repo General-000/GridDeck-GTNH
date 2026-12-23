@@ -116,7 +116,7 @@ export function RtsAeRestockModal({ anchorId, sourceLabel, onClose, onOrderSucce
     <div class="ae-modal-backdrop" onClick={onClose}>
       <div class="ae-modal" style="max-width:500px" onClick={(e) => e.stopPropagation()}>
         <h3 style="margin-top:0;color:var(--cyan)">跨扩展 AE 补货下单（ae.craft.v1）</h3>
-        <div class="muted" style="font-size:12px;margin-bottom:12px">
+        <div class="muted" style="font-size:0.88rem;margin-bottom:12px">
           来源定位：{sourceLabel || 'RTS 指挥沙盘'} · 经由 Core 契约总线调用 AE，零扩展硬耦合
         </div>
 
@@ -150,7 +150,7 @@ export function RtsAeRestockModal({ anchorId, sourceLabel, onClose, onOrderSucce
         {queryInfo && (
           <div class="rts-note-box" style="margin-bottom:12px">
             <div>库存：<strong>{(queryInfo.count ?? queryInfo.stored ?? 0).toLocaleString()}</strong> · 可自动合成：<strong>{queryInfo.craftable ? '是' : '否'}</strong></div>
-            {queryInfo.displayName && <div class="muted" style="font-size:12px">{queryInfo.displayName}</div>}
+            {queryInfo.displayName && <div class="muted" style="font-size:0.88rem">{queryInfo.displayName}</div>}
           </div>
         )}
 
@@ -166,7 +166,7 @@ export function RtsAeRestockModal({ anchorId, sourceLabel, onClose, onOrderSucce
               onInput={(e) => setAmount(Math.max(1, Number((e.target as HTMLInputElement).value)))}
             />
             {[1, 16, 64, 256].map((n) => (
-              <button key={n} class="btn" style="padding:4px 8px;font-size:12px" onClick={() => setAmount(n)}>
+              <button key={n} class="btn" style="padding:4px 8px;font-size:0.88rem" onClick={() => setAmount(n)}>
                 {n}
               </button>
             ))}

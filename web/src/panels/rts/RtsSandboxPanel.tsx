@@ -948,7 +948,7 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams, rt
           )}
         </div>
 
-        <div class="row" style="gap:7px;font-size:12px">
+        <div class="row" style="gap:7px;font-size:0.88rem">
           <span class={`badge ${gtAvailable ? 'b-ok' : 'b-warn'}`}>GT5U {gtAvailable ? '已桥接' : '未检测'}</span>
           <span class="badge b-info">圆柱 r={effectiveRadius}</span>
           <span class="muted">区块 {stats.chunks} · 体素 {stats.visibleVoxels.toLocaleString()} · {stats.fps} FPS</span>
@@ -981,29 +981,29 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams, rt
           </div>
 
           <div class="rts-section-title">Y 轴剖面切层</div>
-          <div class="muted" style="font-family:var(--mono);font-size:12px;margin-bottom:5px">
+          <div class="muted" style="font-family:var(--mono);font-size:0.88rem;margin-bottom:5px">
             Y: {yMin} .. {yMax} {sliceBusy ? '· 扫描中…' : ''}
           </div>
           <div class="field" style="margin-bottom:6px">
-            <label class="muted" style="font-size:11px">上限 yMax ({yMax})</label>
+            <label class="muted" style="font-size:0.85rem">上限 yMax ({yMax})</label>
             <input type="range" min={0} max={255} value={yMax}
               onInput={(e) => handleYChange(yMin, Number((e.target as HTMLInputElement).value))}
               onChange={(e) => void commitYSlice(yMin, Number((e.target as HTMLInputElement).value))} />
           </div>
           <div class="field" style="margin-bottom:6px">
-            <label class="muted" style="font-size:11px">下限 yMin ({yMin})</label>
+            <label class="muted" style="font-size:0.85rem">下限 yMin ({yMin})</label>
             <input type="range" min={0} max={255} value={yMin}
               onInput={(e) => handleYChange(Number((e.target as HTMLInputElement).value), yMax)}
               onChange={(e) => void commitYSlice(Number((e.target as HTMLInputElement).value), yMax)} />
           </div>
           <div class="row" style="gap:4px;margin-bottom:12px">
-            <button class="btn" style="padding:3px 6px;font-size:11px" onClick={() => { handleYChange(0, 255); void commitYSlice(0, 255); }}>全高</button>
-            <button class="btn" style="padding:3px 6px;font-size:11px" onClick={() => {
+            <button class="btn" style="padding:3px 6px;font-size:0.85rem" onClick={() => { handleYChange(0, 255); void commitYSlice(0, 255); }}>全高</button>
+            <button class="btn" style="padding:3px 6px;font-size:0.85rem" onClick={() => {
               const ay = activeAnchor?.y ?? 64;
               handleYChange(Math.max(0, ay - 24), Math.min(255, ay + 4));
               void commitYSlice(Math.max(0, ay - 24), Math.min(255, ay + 4));
             }}>地下</button>
-            <button class="btn" style="padding:3px 6px;font-size:11px" onClick={() => {
+            <button class="btn" style="padding:3px 6px;font-size:0.85rem" onClick={() => {
               const ay = activeAnchor?.y ?? 64;
               handleYChange(Math.max(0, ay - 4), Math.min(255, ay + 40));
               void commitYSlice(Math.max(0, ay - 4), Math.min(255, ay + 40));
@@ -1035,7 +1035,7 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams, rt
             <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border)">
               <div class="rts-section-title">✈/🚜 载具编队 ({drones.filter((d) => d.loaded).length})</div>
               {drones.length === 0 ? (
-                <div class="muted" style="font-size:11.5px">暂无已部署载具（在“载具与无人机机库”或游戏内投放）</div>
+                <div class="muted" style="font-size:0.85rem">暂无已部署载具（在“载具与无人机机库”或游戏内投放）</div>
               ) : (
                 <div style="display:flex;flex-direction:column;gap:5px">
                   {drones.map((d) => {
@@ -1050,19 +1050,19 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams, rt
                         <div class="row" style="justify-content:space-between;gap:4px">
                           <button
                             class="btn"
-                            style="flex:1;padding:2px 5px;font-size:11.5px;text-align:left;border:none;background:transparent"
+                            style="flex:1;padding:2px 5px;font-size:0.85rem;text-align:left;border:none;background:transparent"
                             onClick={() => setSelectedDroneIds((prev) => prev.includes(d.droneId) ? prev.filter((x) => x !== d.droneId) : [...prev, d.droneId])}
                           >
                             <span style={`color:${sel ? '#34d399' : (isGround ? '#f59e0b' : '#e879f9')};margin-right:4px`}>{isGround ? '■' : '◆'}</span>
                             <strong>{d.name}</strong>
                           </button>
-                          <span class="muted" style="font-size:10.5px;font-family:var(--mono)">{isGround ? '陆' : '空'}{d.tier}</span>
+                          <span class="muted" style="font-size:0.85rem;font-family:var(--mono)">{isGround ? '陆' : '空'}{d.tier}</span>
                         </div>
                         <div class="row" style="gap:3px;margin-top:3px;flex-wrap:wrap">
                           {isGround && (
                             <button
                               class={`btn ${driving ? 'primary' : ''}`}
-                              style="padding:2px 5px;font-size:10.5px"
+                              style="padding:2px 5px;font-size:0.85rem"
                               disabled={!d.loaded}
                               title="开启网页 WASD / 方向盘直控驾驶此陆地履带车并自动跟随视角"
                               onClick={() => {
@@ -1084,7 +1084,7 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams, rt
                           )}
                           <button
                             class={`btn ${following ? 'active' : ''}`}
-                            style="padding:2px 5px;font-size:10.5px"
+                            style="padding:2px 5px;font-size:0.85rem"
                             disabled={!d.loaded}
                             title="锁定镜头实时跟随此载具移动"
                             onClick={() => {
@@ -1100,15 +1100,15 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams, rt
                           {hasMobileAnchor && (
                             <button
                               class={`btn ${selectedAnchorId === mobileAid ? 'active' : ''}`}
-                              style="padding:2px 5px;font-size:10.5px"
+                              style="padding:2px 5px;font-size:0.85rem"
                               title="切换沙盘中心为此载具的移动视野锚点"
                               onClick={() => setSelectedAnchorId(mobileAid)}
                             >
                               📡视野
                             </button>
                           )}
-                          <button class="btn" style="padding:2px 5px;font-size:10.5px" disabled={!d.loaded} onClick={() => void quickDroneAction(d.droneId, 'hover')}>停</button>
-                          <button class="btn" style="padding:2px 5px;font-size:10.5px" disabled={!d.loaded} onClick={() => void quickDroneAction(d.droneId, 'rth')}>返</button>
+                          <button class="btn" style="padding:2px 5px;font-size:0.85rem" disabled={!d.loaded} onClick={() => void quickDroneAction(d.droneId, 'hover')}>停</button>
+                          <button class="btn" style="padding:2px 5px;font-size:0.85rem" disabled={!d.loaded} onClick={() => void quickDroneAction(d.droneId, 'rth')}>返</button>
                         </div>
                       </div>
                     );
@@ -1126,7 +1126,7 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams, rt
           {banner && (
             <div class="rts-floating-toast">
               <span>{banner}</span>
-              <button class="btn" style="padding:2px 7px;font-size:11px" onClick={() => setBanner('')}>关闭</button>
+              <button class="btn" style="padding:2px 7px;font-size:0.85rem" onClick={() => setBanner('')}>关闭</button>
             </div>
           )}
 
@@ -1141,10 +1141,10 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams, rt
             return (
               <div class="rts-drive-hud">
                 <div class="row" style="justify-content:space-between;gap:6px">
-                  <strong style="font-size:12px;color:var(--amber)">🎮 {drv.name}</strong>
-                  <button class="btn" style="padding:1px 6px;font-size:10.5px" onClick={() => { setDirectDriveId(null); sendRtsDrivePulse(drv.droneId, 0, 0, true); }}>退出(Esc)</button>
+                  <strong style="font-size:0.88rem;color:var(--amber)">🎮 {drv.name}</strong>
+                  <button class="btn" style="padding:1px 6px;font-size:0.85rem" onClick={() => { setDirectDriveId(null); sendRtsDrivePulse(drv.droneId, 0, 0, true); }}>退出(Esc)</button>
                 </div>
-                <div class="muted" style="font-size:11px;font-family:var(--mono);margin-top:2px">
+                <div class="muted" style="font-size:0.85rem;font-family:var(--mono);margin-top:2px">
                   ({drv.x.toFixed(1)}, {drv.y.toFixed(0)}, {drv.z.toFixed(1)}) · {Math.round(drv.yaw || 0)}°
                 </div>
                 <div class="veh-dpad">
@@ -1192,7 +1192,7 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams, rt
 
           {anchors.length === 0 && (
             <div class="rts-empty-overlay">
-              <div style="font-size:16px;font-weight:700;color:var(--cyan);margin-bottom:6px">尚未发现 RTS 指挥节点</div>
+              <div style="font-size:1.14rem;font-weight:700;color:var(--cyan);margin-bottom:6px">尚未发现 RTS 指挥节点</div>
               <div class="muted">请在游戏内放置 <code>RTS 指挥节点（GridDeck）</code> 方块。</div>
             </div>
           )}
@@ -1257,7 +1257,7 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams, rt
           style={`left:${Math.min(window.innerWidth - 220, ctxMenu.clientX)}px;top:${Math.min(window.innerHeight - 280, ctxMenu.clientY)}px`}
           onClick={(e) => e.stopPropagation()}
         >
-          <div class="muted" style="padding:3px 6px;font-size:11.5px;border-bottom:1px solid var(--border);margin-bottom:3px">
+          <div class="muted" style="padding:3px 6px;font-size:0.85rem;border-bottom:1px solid var(--border);margin-bottom:3px">
             {selectedMachines.length > 0
               ? `战术指令 · 已选 ${selectedMachines.length} 台机器`
               : ctxMenu.worldPos ? `地图指令 @ (${ctxMenu.worldPos.x},${ctxMenu.worldPos.y},${ctxMenu.worldPos.z})` : '战术菜单'}

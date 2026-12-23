@@ -156,7 +156,7 @@ export function CustomTierDrawer({
           <div class="card" key={ext.id}>
             <div style="font-weight:700;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;gap:8px">
               <span>{labelExtName(lang, ext.id, ext.name)}</span>
-              <code style="font-size:11px">ext.{ext.id}</code>
+              <code style="font-size:0.85rem">ext.{ext.id}</code>
             </div>
             {ext.tierParams.map((p) => (
               <div key={p.key} style="margin-bottom:10px">

@@ -357,7 +357,7 @@ export default function AeCpuAnalyticsPanel({ hello, lang, browsingMode, selecte
             <Icon name="cpus" size={18} />
             <span>{isEn ? 'Crafting CPU Live Monitor & 14-Day Analytics' : '合成处理器监控与 14 天容量分析'}</span>
           </div>
-          <div class="muted" style="font-size:12.5px">
+          <div class="muted" style="font-size:0.92rem">
             {isEn
               ? 'Live CPU controls, rolling 1h–14d utilization curves, concurrency peaks, P50/P95 latency & conservative job history.'
               : '实时 CPU 进度与暂停/取消控制、1h–14d 繁忙率趋势、并发峰值、P50/P95 耗时与严格保守历史追踪。'}
@@ -397,7 +397,7 @@ export default function AeCpuAnalyticsPanel({ hello, lang, browsingMode, selecte
         <div class="card" style="border-color:var(--amber);background:rgba(245,185,66,0.1);padding:10px 14px">
           <div class="row" style="gap:8px">
             <span class="gd-pill pill-warn">{isEn ? 'UNKNOWN STATUS' : '存在未知状态'}</span>
-            <span style="color:var(--amber);font-size:13px">
+            <span style="color:var(--amber);font-size:0.95rem">
               {isEn
                 ? 'This window contains jobs marked "unknown" (interrupted across server restart or detached CPU). They are strictly excluded from P50/P95 completed metrics and never treated as completed.'
                 : '当前统计窗口内包含标记为「未知」的历史任务（由服务端重启或 CPU 离线中断所致）；系统按保守策略不假定其已完成，且已从 P50/P95 完成耗时中剔除。'}
@@ -409,7 +409,7 @@ export default function AeCpuAnalyticsPanel({ hello, lang, browsingMode, selecte
         <div class="card" style="border-color:var(--indigo);background:rgba(96,165,250,0.09);padding:10px 14px">
           <div class="row" style="gap:8px">
             <span class="badge b-info">{isEn ? 'TRUNCATED' : '结果已截断'}</span>
-            <span style="font-size:13px">
+            <span style="font-size:0.95rem">
               {isEn
                 ? 'Result set exceeded query cap and was truncated to the latest records. Narrow the time window for complete details.'
                 : '查询窗口内记录数超过单次返回上限，已按最新记录截断；如需查看更细粒度数据请缩小时间窗口。'}
@@ -422,7 +422,7 @@ export default function AeCpuAnalyticsPanel({ hello, lang, browsingMode, selecte
       <div class="gd-kpi-grid gd-kpi-6" style="margin-bottom:14px">
         <div class="gd-kpi-card">
           <div class="gd-kpi-label">{isEn ? 'Busy / Total CPUs' : '忙碌 / 总 CPU'}</div>
-          <div class="gd-kpi-big c-cyan">{displayBusy} <span class="muted" style="font-size:15px">/ {displayTotal}</span></div>
+          <div class="gd-kpi-big c-cyan">{displayBusy} <span class="muted" style="font-size:1.07rem">/ {displayTotal}</span></div>
         </div>
         <div class="gd-kpi-card">
           <div class="gd-kpi-label">{isEn ? 'Peak Concurrency' : '窗口峰值并发'}</div>
@@ -436,9 +436,9 @@ export default function AeCpuAnalyticsPanel({ hello, lang, browsingMode, selecte
         </div>
         <div class="gd-kpi-card">
           <div class="gd-kpi-label">{isEn ? 'P50 / P95 Duration' : 'P50 / P95 耗时'}</div>
-          <div class="gd-kpi-val c-cyan" style="font-size:17px">
+          <div class="gd-kpi-val c-cyan" style="font-size:1.21rem">
             {formatDur(sum?.p50DurationSec || 0, isEn)}
-            <span class="muted" style="font-size:13px"> / {formatDur(sum?.p95DurationSec || 0, isEn)}</span>
+            <span class="muted" style="font-size:0.95rem"> / {formatDur(sum?.p95DurationSec || 0, isEn)}</span>
           </div>
         </div>
         <div class="gd-kpi-card">
@@ -461,7 +461,7 @@ export default function AeCpuAnalyticsPanel({ hello, lang, browsingMode, selecte
               {isEn ? `${liveBusyCount} Busy / ${liveTotalCount - liveBusyCount} Idle` : `忙碌 ${liveBusyCount} / 空闲 ${liveTotalCount - liveBusyCount}`}
             </span>
           </div>
-          <span class="muted" style="font-size:12px">{isEn ? 'Click a card for detail drawer' : '点击任意卡片展开详情抽屉'}</span>
+          <span class="muted" style="font-size:0.88rem">{isEn ? 'Click a card for detail drawer' : '点击任意卡片展开详情抽屉'}</span>
         </div>
 
         {cpus.length === 0 ? (
@@ -499,7 +499,7 @@ export default function AeCpuAnalyticsPanel({ hello, lang, browsingMode, selecte
                     )}
                   </div>
 
-                  <div class="muted" style="font-size:12px;margin-bottom:8px">
+                  <div class="muted" style="font-size:0.88rem;margin-bottom:8px">
                     {formatBytes(cpu.storageBytes)}
                     {cpu.busy && cpu.usedBytes > 0 ? ` (${formatBytes(cpu.usedBytes)})` : ''}
                     {' · '}{isEn ? 'Co-Proc' : '并行'} ×{cpu.coProcessors}
@@ -521,7 +521,7 @@ export default function AeCpuAnalyticsPanel({ hello, lang, browsingMode, selecte
                           <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
                             {cpu.outputName || (isEn ? 'Active Job' : '正在合成')}
                           </div>
-                          <div class="muted" style="font-size:11.5px">
+                          <div class="muted" style="font-size:0.85rem">
                             {formatExactCount(cpu.outputAmount || 0, cpu.outputUnit || '')} · {isEn ? 'Rem' : '剩'} {cpu.remaining} · {formatDur(cpu.elapsedSec, isEn)}
                           </div>
                         </div>
@@ -543,7 +543,7 @@ export default function AeCpuAnalyticsPanel({ hello, lang, browsingMode, selecte
                       )}
                     </>
                   ) : (
-                    <div class="muted" style="font-size:12px;padding:10px 0">
+                    <div class="muted" style="font-size:0.88rem;padding:10px 0">
                       {isEn ? 'Standby — ready for remote crafting orders.' : '待命中，可承接远程合成订单'}
                     </div>
                   )}
@@ -575,7 +575,7 @@ export default function AeCpuAnalyticsPanel({ hello, lang, browsingMode, selecte
         </div>
 
         {hoverIdx !== null && series[hoverIdx] && (
-          <div class="row" style="justify-content:flex-end;margin-bottom:6px;font-size:12px;gap:12px">
+          <div class="row" style="justify-content:flex-end;margin-bottom:6px;font-size:0.88rem;gap:12px">
             <span class="muted mono-sm">{formatFullTime(series[hoverIdx].ts)}</span>
             <span class="c-cyan mono-sm">
               {series[hoverIdx].busyCpus} / {series[hoverIdx].totalCpus} {isEn ? 'CPUs' : '台 CPU'} ({series[hoverIdx].busyPct.toFixed(1)}%)
@@ -678,7 +678,7 @@ export default function AeCpuAnalyticsPanel({ hello, lang, browsingMode, selecte
                       setDrawerJob(j);
                     }}
                   >
-                    <td class="muted mono-sm" style="font-size:12px;white-space:nowrap">{formatFullTime(j.startedAt)}</td>
+                    <td class="muted mono-sm" style="font-size:0.88rem;white-space:nowrap">{formatFullTime(j.startedAt)}</td>
                     <td style="font-weight:600">{j.cpuName}</td>
                     <td>{j.outputName}</td>
                     <td class="mono-sm">{j.amount > 0 ? formatExactCount(j.amount) : '—'}</td>
@@ -697,7 +697,7 @@ export default function AeCpuAnalyticsPanel({ hello, lang, browsingMode, selecte
       {(drawerCpu || drawerJob) && (
         <div class="drawer">
           <div class="row" style="justify-content:space-between;margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid var(--border)">
-            <strong style="font-size:15px;color:var(--cyan)">
+            <strong style="font-size:1.07rem;color:var(--cyan)">
               {drawerCpu
                 ? `${drawerCpu.name} (${isEn ? 'Live CPU' : '实时处理器'})`
                 : `${isEn ? 'Job Details' : '历史任务详情'} · ${drawerJob!.jobId}`}
@@ -708,25 +708,25 @@ export default function AeCpuAnalyticsPanel({ hello, lang, browsingMode, selecte
           {drawerCpu && (
             <div style="display:flex;flex-direction:column;gap:10px">
               <div class="gd-kpi-mini">
-                <div class="muted" style="font-size:11.5px">{isEn ? 'Capacity & Parallelism' : '存储容量与并行处理器'}</div>
+                <div class="muted" style="font-size:0.85rem">{isEn ? 'Capacity & Parallelism' : '存储容量与并行处理器'}</div>
                 <div class="mono-sm" style="margin-top:4px">
                   {formatBytes(drawerCpu.storageBytes)} · {isEn ? 'Co-Processors' : '并行处理器'} ×{drawerCpu.coProcessors}
                 </div>
               </div>
               <div class="gd-kpi-mini">
-                <div class="muted" style="font-size:11.5px">{isEn ? 'Current Task' : '当前执行任务'}</div>
+                <div class="muted" style="font-size:0.85rem">{isEn ? 'Current Task' : '当前执行任务'}</div>
                 {drawerCpu.busy ? (
-                  <div style="margin-top:4px;font-size:13px">
+                  <div style="margin-top:4px;font-size:0.95rem">
                     <div style="font-weight:700">{drawerCpu.outputName}</div>
-                    <div class="muted mono-sm" style="font-size:12px;margin-top:3px">
+                    <div class="muted mono-sm" style="font-size:0.88rem;margin-top:3px">
                       {isEn ? 'Target:' : '目标:'} {formatExactCount(drawerCpu.outputAmount || 0, drawerCpu.outputUnit || '')}
                       {' · '}{isEn ? 'Remaining:' : '剩余:'} {drawerCpu.remaining}
                     </div>
-                    <div class="muted mono-sm" style="font-size:12px;margin-top:2px">
+                    <div class="muted mono-sm" style="font-size:0.88rem;margin-top:2px">
                       {isEn ? 'Used Memory:' : '占用字节:'} {formatBytes(drawerCpu.usedBytes)} · {formatDur(drawerCpu.elapsedSec, isEn)}
                     </div>
                     {drawerCpu.sourcePlayer && (
-                      <div class="muted" style="font-size:12px;margin-top:2px">
+                      <div class="muted" style="font-size:0.88rem;margin-top:2px">
                         {isEn ? 'Requested by:' : '下单人:'} {drawerCpu.sourcePlayer}
                       </div>
                     )}
@@ -740,16 +740,16 @@ export default function AeCpuAnalyticsPanel({ hello, lang, browsingMode, selecte
                 <div class="gd-section-sub">{isEn ? 'Recent Jobs on this CPU' : '该 CPU 近期任务'}</div>
                 <div style="display:flex;flex-direction:column;gap:6px">
                   {jobs.filter((j) => j.cpuName === drawerCpu.name).slice(0, 8).map((j) => (
-                    <div key={j.jobId} class="gd-list-row" style="font-size:12px">
+                    <div key={j.jobId} class="gd-list-row" style="font-size:0.88rem">
                       <div style="min-width:0">
                         <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{j.outputName}</div>
-                        <div class="muted mono-sm" style="font-size:11px">{formatFullTime(j.startedAt)} · {formatDur(j.durationSec, isEn)}</div>
+                        <div class="muted mono-sm" style="font-size:0.85rem">{formatFullTime(j.startedAt)} · {formatDur(j.durationSec, isEn)}</div>
                       </div>
                       {renderJobStatusBadge(j.status)}
                     </div>
                   ))}
                   {jobs.filter((j) => j.cpuName === drawerCpu.name).length === 0 && (
-                    <div class="muted" style="font-size:12px">{isEn ? 'No history for this CPU in window.' : '当前窗口暂无该 CPU 的历史任务'}</div>
+                    <div class="muted" style="font-size:0.88rem">{isEn ? 'No history for this CPU in window.' : '当前窗口暂无该 CPU 的历史任务'}</div>
                   )}
                 </div>
               </div>
@@ -757,11 +757,11 @@ export default function AeCpuAnalyticsPanel({ hello, lang, browsingMode, selecte
           )}
 
           {drawerJob && (
-            <div style="display:flex;flex-direction:column;gap:10px;font-size:13px">
+            <div style="display:flex;flex-direction:column;gap:10px;font-size:0.95rem">
               <div class="gd-kpi-mini">
-                <div class="muted" style="font-size:11.5px">{isEn ? 'Output' : '目标产物'}</div>
+                <div class="muted" style="font-size:0.85rem">{isEn ? 'Output' : '目标产物'}</div>
                 <div style="font-weight:700;margin-top:4px">{drawerJob.outputName}</div>
-                <code class="muted" style="font-size:11px">{drawerJob.outputKey}</code>
+                <code class="muted" style="font-size:0.85rem">{drawerJob.outputKey}</code>
               </div>
               <div class="gd-list-row">
                 <span class="muted">CPU</span>
@@ -785,11 +785,11 @@ export default function AeCpuAnalyticsPanel({ hello, lang, browsingMode, selecte
               </div>
               <div class="gd-list-row">
                 <span class="muted">{isEn ? 'Started At' : '开始时间'}</span>
-                <span class="mono-sm" style="font-size:12px">{formatFullTime(drawerJob.startedAt)}</span>
+                <span class="mono-sm" style="font-size:0.88rem">{formatFullTime(drawerJob.startedAt)}</span>
               </div>
               <div class="gd-list-row">
                 <span class="muted">{isEn ? 'Ended At' : '结束时间'}</span>
-                <span class="mono-sm" style="font-size:12px">{drawerJob.endedAt ? formatFullTime(drawerJob.endedAt) : '—'}</span>
+                <span class="mono-sm" style="font-size:0.88rem">{drawerJob.endedAt ? formatFullTime(drawerJob.endedAt) : '—'}</span>
               </div>
             </div>
           )}

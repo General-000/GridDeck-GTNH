@@ -18,7 +18,7 @@ export function AeTerminalBar({ terminals }: Props) {
 
   if (!terminals || terminals.length === 0) {
     return (
-      <div class="ae-term-bar muted" style={`${barStyle};font-size:12px`}>
+      <div class="ae-term-bar muted" style={`${barStyle};font-size:0.88rem`}>
         <span
           style="display:inline-block;width:6px;height:6px;border-radius:1px;background:var(--amber);flex-shrink:0"
           aria-hidden="true"
@@ -29,7 +29,7 @@ export function AeTerminalBar({ terminals }: Props) {
   }
   return (
     <div class="ae-term-bar" style={barStyle}>
-      <span class="muted mono-sm" style="margin-right:2px;font-size:11.5px;white-space:nowrap">
+      <span class="muted mono-sm" style="margin-right:2px;font-size:0.85rem;white-space:nowrap">
         ME 终端总线：
       </span>
       {terminals.map((t) => {

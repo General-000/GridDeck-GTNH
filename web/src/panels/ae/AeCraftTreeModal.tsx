@@ -35,7 +35,7 @@ function TreeBranch({ node, depth }: { node: AeCraftTreeNode; depth: number }) {
       <div class="ae-tree-row">
         <button
           class="btn"
-          style="padding:1px 6px;font-size:11px;min-width:24px"
+          style="padding:1px 6px;font-size:0.85rem;min-width:24px"
           disabled={!hasChildren}
           onClick={() => setOpen(!open)}
         >
@@ -102,7 +102,7 @@ export function AeCraftTreeModal({ bridgeId, target, onClose, onOpenCraft }: Pro
         <div class="row" style="justify-content:space-between;margin-bottom:10px">
           <div>
             <h3 style="margin:0;color:var(--cyan)">递归材料树：{target.displayName}</h3>
-            <div class="muted" style="font-size:12px">最多展开 8 层 · 自动检测循环配方剪枝</div>
+            <div class="muted" style="font-size:0.88rem">最多展开 8 层 · 自动检测循环配方剪枝</div>
           </div>
           <button class="btn" onClick={onClose}>✕</button>
         </div>

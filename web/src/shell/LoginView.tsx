@@ -85,10 +85,10 @@ export function LoginView({ allowLocalNoAuth, modVersion, onLoggedIn }: Props) {
               </svg>
             </div>
             <div>
-              <div style="font-size:17px;font-weight:800;color:var(--text);letter-spacing:0.02em">
+              <div style="font-size:1.21rem;font-weight:800;color:var(--text);letter-spacing:0.02em">
                 GridDeck 网格中枢
               </div>
-              <div class="muted mono-sm" style="font-size:11.5px">
+              <div class="muted mono-sm" style="font-size:0.85rem">
                 工业基地控制终端 · v{modVersion}
               </div>
             </div>
@@ -161,7 +161,7 @@ export function LoginView({ allowLocalNoAuth, modVersion, onLoggedIn }: Props) {
 
             {error && (
               <div
-                style="color:var(--red);background:rgba(239,100,97,0.12);border:1px solid rgba(239,100,97,0.45);border-radius:3px;padding:7px 10px;margin:6px 0 12px;font-size:12.5px"
+                style="color:var(--red);background:rgba(239,100,97,0.12);border:1px solid rgba(239,100,97,0.45);border-radius:3px;padding:7px 10px;margin:6px 0 12px;font-size:0.92rem"
               >
                 {error}
               </div>

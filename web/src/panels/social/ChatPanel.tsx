@@ -829,7 +829,7 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
             <Icon name="chat" size={18} />
             <span>{isEn ? 'Bidirectional Chat & Screenshots' : '双向聊天与截图共享'}</span>
           </div>
-          <div class="muted" style="font-size:12.5px">
+          <div class="muted" style="font-size:0.92rem">
             {isEn
               ? 'Real-time Minecraft ↔ Web chat bridge, clipboard/file authenticated screenshot sharing (up to 1.5 MiB), and live player roster.'
               : '游戏内 ↔ 网页实时双向聊天桥接、支持剪贴板粘贴/选择上传认证截图（单张上限 1.5 MiB）及在线玩家实时定位。'}
@@ -888,11 +888,11 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
                 <button
                   key={tab.id}
                   class={`gd-tab ${sourceFilter === tab.id ? 'active' : ''}`}
-                  style="padding:5px 9px;font-size:12.5px"
+                  style="padding:5px 9px;font-size:0.92rem"
                   onClick={() => setSourceFilter(tab.id)}
                 >
                   <span>{isEn ? tab.en : tab.zh}</span>
-                  <span class="badge" style="font-size:10.5px;padding:1px 6px">{tab.count}</span>
+                  <span class="badge" style="font-size:0.85rem;padding:1px 6px">{tab.count}</span>
                 </button>
               ))}
             </div>
@@ -940,21 +940,21 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
                   >
                     <div class="row" style="gap:6px;margin-bottom:4px;justify-content:space-between">
                       <div class="row" style="gap:6px">
-                        <span class={`badge ${meta.badgeCls}`} style="font-size:10.5px;padding:1px 6px">
+                        <span class={`badge ${meta.badgeCls}`} style="font-size:0.85rem;padding:1px 6px">
                           {meta.label}
                         </span>
                         <span
-                          style={`font-weight:700;font-size:13px;color:${isSystem ? 'var(--amber)' : isSelf ? 'var(--cyan)' : 'var(--text)'}`}
+                          style={`font-weight:700;font-size:0.95rem;color:${isSystem ? 'var(--amber)' : isSelf ? 'var(--cyan)' : 'var(--text)'}`}
                         >
                           {formatSenderName(msg.sender, isSystem, isEn)}
                         </span>
                         {msg.role && msg.role.toUpperCase() === 'OP' && (
-                          <span class="badge b-info" style="font-size:10px;padding:0px 5px">
+                          <span class="badge b-info" style="font-size:0.85rem;padding:0px 5px">
                             {labelRole(lang, msg.role)}
                           </span>
                         )}
                       </div>
-                      <span class="muted mono-sm" style="font-size:11px" title={formatDateTime(msg.ts)}>
+                      <span class="muted mono-sm" style="font-size:0.85rem" title={formatDateTime(msg.ts)}>
                         {formatClock(msg.ts)}
                       </span>
                     </div>
@@ -967,7 +967,7 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
                           msg.text.trim() === `[Screenshot] ${msg.attachmentName}`)
                       ) && (
                         <div
-                          style={`font-size:13.5px;line-height:1.45;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;color:${isSystem ? 'var(--amber)' : 'var(--text)'}`}
+                          style={`font-size:1rem;line-height:1.45;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;color:${isSystem ? 'var(--amber)' : 'var(--text)'}`}
                         >
                           {msg.text}
                         </div>
@@ -1011,7 +1011,7 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
                               return (
                                 <div
                                   class="muted"
-                                  style="display:inline-flex;align-items:center;gap:6px;padding:10px 14px;border-radius:3px;border:1px dashed var(--border-strong);background:var(--panel-alt);font-size:12px"
+                                  style="display:inline-flex;align-items:center;gap:6px;padding:10px 14px;border-radius:3px;border:1px dashed var(--border-strong);background:var(--panel-alt);font-size:0.88rem"
                                 >
                                   <ImageIcon size={14} />
                                   <span>{isEn ? 'Loading image…' : '正在加载图片…'}</span>
@@ -1043,7 +1043,7 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
             {!canSend && (
               <div
                 class="muted"
-                style="font-size:12px;margin-bottom:8px;padding:6px 10px;border-radius:3px;background:var(--accent-dim);border:1px solid rgba(240,173,56,0.42);border-left:3px solid var(--amber);color:var(--amber)"
+                style="font-size:0.88rem;margin-bottom:8px;padding:6px 10px;border-radius:3px;background:var(--accent-dim);border:1px solid rgba(240,173,56,0.42);border-left:3px solid var(--amber);color:var(--amber)"
               >
                 {disabledReason}
               </div>
@@ -1062,10 +1062,10 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
                     style="width:44px;height:44px;object-fit:cover;border-radius:3px;border:1px solid var(--border-strong);background:var(--slot-bg);flex-shrink:0"
                   />
                   <div style="min-width:0">
-                    <div style="font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                    <div style="font-size:0.92rem;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
                       {stagedImage.filename}
                     </div>
-                    <div class="muted mono-sm" style="font-size:11px">
+                    <div class="muted mono-sm" style="font-size:0.85rem">
                       {stagedImage.mimeType} · {formatBytes(stagedImage.sizeBytes)} / 1.50 MiB
                     </div>
                   </div>
@@ -1135,7 +1135,7 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
                 />
                 <span
                   class="mono-sm"
-                  style={`position:absolute;right:9px;top:50%;transform:translateY(-50%);font-size:11px;pointer-events:none;color:${draft.length >= MAX_MESSAGE_LEN ? 'var(--red)' : draft.length >= 260 ? 'var(--amber)' : 'var(--muted)'}`}
+                  style={`position:absolute;right:9px;top:50%;transform:translateY(-50%);font-size:0.85rem;pointer-events:none;color:${draft.length >= MAX_MESSAGE_LEN ? 'var(--red)' : draft.length >= 260 ? 'var(--amber)' : 'var(--muted)'}`}
                 >
                   {draft.length}/{MAX_MESSAGE_LEN}
                 </span>
@@ -1176,7 +1176,7 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
           <div class="row" style="justify-content:space-between;margin-bottom:10px">
             <div class="row" style="gap:6px">
               <Icon name="users" size={16} />
-              <h3 style="margin:0;font-size:15px">{isEn ? 'Online Players' : '在线玩家'}</h3>
+              <h3 style="margin:0;font-size:1.07rem">{isEn ? 'Online Players' : '在线玩家'}</h3>
             </div>
             <span class="gd-pill pill-ok">
               {onlineCount}
@@ -1187,7 +1187,7 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
           {players.length > 5 && (
             <input
               type="text"
-              style="width:100%;margin-bottom:10px;padding:6px 9px;font-size:12.5px"
+              style="width:100%;margin-bottom:10px;padding:6px 9px;font-size:0.92rem"
               placeholder={isEn ? 'Filter player or DIM…' : '筛选玩家名或维度…'}
               value={playerQuery}
               onInput={(e) => setPlayerQuery((e.target as HTMLInputElement).value)}
@@ -1225,26 +1225,26 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
                           class="gd-live-dot"
                           style="width:6px;height:6px;flex-shrink:0"
                         />
-                        <span style="font-weight:700;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                        <span style="font-weight:700;font-size:1rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
                           {player.name}
                         </span>
                         {player.op && (
-                          <span class="badge b-info" style="font-size:10px;padding:1px 5px">
+                          <span class="badge b-info" style="font-size:0.85rem;padding:1px 5px">
                             {labelRole(lang, 'OP', true)}
                           </span>
                         )}
                       </div>
-                      <span class={pingPillClass(player.ping)} style="font-size:11px;padding:1px 6px">
+                      <span class={pingPillClass(player.ping)} style="font-size:0.85rem;padding:1px 6px">
                         {player.ping} ms
                       </span>
                     </div>
 
                     <div class="row" style="justify-content:space-between;gap:6px">
-                      <span class="badge" style="font-size:11px">
+                      <span class="badge" style="font-size:0.85rem">
                         {formatDimShort(player.dim, player.dimName, isEn)}
                       </span>
                       {player.gameMode && (
-                        <span class="muted mono-sm" style="font-size:11px">
+                        <span class="muted mono-sm" style="font-size:0.85rem">
                           {formatGameMode(player.gameMode, isEn)}
                         </span>
                       )}
@@ -1255,7 +1255,7 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
                         class="row"
                         style="justify-content:space-between;gap:6px;padding-top:5px;border-top:1px dashed var(--border)"
                       >
-                        <span class="muted mono-sm" style="font-size:11.5px">
+                        <span class="muted mono-sm" style="font-size:0.85rem">
                           {Math.round(player.x!)}, {Math.round(player.y!)}, {Math.round(player.z!)}
                         </span>
                         {onFocusInRts && (
@@ -1284,7 +1284,7 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
             )}
           </div>
 
-          <div class="muted" style="font-size:11.5px;margin-top:10px;padding-top:8px;border-top:1px solid var(--border)">
+          <div class="muted" style="font-size:0.85rem;margin-top:10px;padding-top:8px;border-top:1px solid var(--border)">
             {isEn
               ? 'Coordinates are shown for OP / self only. Screenshots are authenticated & kept up to 30 FIFO slots.'
               : '仅管理员或本人可见玩家坐标；截图需认证访问，服务端按 FIFO 最多保留 30 张。'}
@@ -1303,10 +1303,10 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
           <div class="ae-modal" style="max-width:920px">
             <div class="row" style="justify-content:space-between;margin-bottom:12px">
               <div style="min-width:0">
-                <div style="font-weight:700;font-size:15px;color:var(--accent);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                <div style="font-weight:700;font-size:1.07rem;color:var(--accent);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
                   {lightbox.filename}
                 </div>
-                <div class="muted" style="font-size:12px">
+                <div class="muted" style="font-size:0.88rem">
                   {isEn ? 'Shared by' : '分享者'}: <strong>{lightbox.sender || '—'}</strong> ·{' '}
                   {formatDateTime(lightbox.uploadedAt)}
                 </div>
@@ -1347,7 +1347,7 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
                       ? 'Screenshot Not Found'
                       : '未找到该截图'}
                 </div>
-                <div class="muted" style="font-size:12.5px">
+                <div class="muted" style="font-size:0.92rem">
                   {isEn
                     ? 'Older screenshots are automatically rotated once the 30-file server ring buffer is full.'
                     : '服务端按 FIFO 策略最多保留最近 30 张截图，超出上限的旧截图已被自动清理。'}

@@ -354,7 +354,7 @@ export function AePatternTermPanel({
             </button>
           </div>
           {isOp && sourceTab === 'catalog' && (
-            <button class="btn" style="font-size:12px" onClick={handleReloadCatalog}>重建缓存</button>
+            <button class="btn" style="font-size:0.88rem" onClick={handleReloadCatalog}>重建缓存</button>
           )}
         </div>
 
@@ -379,7 +379,7 @@ export function AePatternTermPanel({
         </div>
 
         {mode === 'processing' && (
-          <div class="row" style="margin-bottom:8px;font-size:12.5px">
+          <div class="row" style="margin-bottom:8px;font-size:0.92rem">
             <span class="muted">点击左侧将添加到：</span>
             <button class={`btn ${pickTarget === 'input' ? 'primary' : ''}`} onClick={() => setPickTarget('input')}>
               原料槽 ({procInputs.length}/{maxProcInputs})
@@ -447,12 +447,12 @@ export function AePatternTermPanel({
                     {cell ? (
                       <img class="ae-icon-img" src={`/api/assets/icons?key=${encodeURIComponent(cell.iconKey)}`} alt={cell.displayName} />
                     ) : (
-                      <span class="muted" style="font-size:11px">{idx + 1}</span>
+                      <span class="muted" style="font-size:0.85rem">{idx + 1}</span>
                     )}
                   </div>
                 ))}
               </div>
-              <div style="font-size:24px;color:var(--cyan)">➜</div>
+              <div style="font-size:1.71rem;color:var(--cyan)">➜</div>
               <div style="display:flex;flex-direction:column;align-items:center;gap:6px;min-width:140px">
                 <div class={`ae-slot ${craftPreview?.valid ? 'pinned' : ''}`} style="width:72px;height:72px">
                   {craftPreview?.valid && craftPreview.output ? (
@@ -461,7 +461,7 @@ export function AePatternTermPanel({
                       <span class="ae-slot-count">×{craftPreview.output.count}</span>
                     </>
                   ) : (
-                    <span class="muted" style="font-size:11px">无配方</span>
+                    <span class="muted" style="font-size:0.85rem">无配方</span>
                   )}
                 </div>
                 <div style="font-weight:700;text-align:center">{craftPreview?.output?.displayName || '等待有效配方'}</div>
@@ -474,7 +474,7 @@ export function AePatternTermPanel({
         ) : (
           <div>
             <div class="row" style="justify-content:space-between;margin-bottom:8px">
-              <span class="muted" style="font-size:12.5px">原料列表（{procInputs.length}/{maxProcInputs}）</span>
+              <span class="muted" style="font-size:0.92rem">原料列表（{procInputs.length}/{maxProcInputs}）</span>
               <div class="row">
                 <button class="btn" onClick={() => scaleProcessing(2)}>×2</button>
                 <button class="btn" onClick={() => scaleProcessing(-2)}>÷2</button>
@@ -501,14 +501,14 @@ export function AePatternTermPanel({
                         setProcInputs((prev) => prev.map((it, i) => (i === idx ? { ...it, count: v } : it)));
                       }}
                     />
-                    <span class="muted" style="width:26px;font-size:12px">{s.unit || '个'}</span>
+                    <span class="muted" style="width:26px;font-size:0.88rem">{s.unit || '个'}</span>
                     <button class="btn danger" style="padding:3px 7px" onClick={() => setProcInputs((p) => p.filter((_, i) => i !== idx))}>✕</button>
                   </div>
                 ))
               )}
             </div>
 
-            <div class="muted" style="font-size:12.5px;margin:10px 0 6px">产物列表（{procOutputs.length}/{maxProcOutputs}）</div>
+            <div class="muted" style="font-size:0.92rem;margin:10px 0 6px">产物列表（{procOutputs.length}/{maxProcOutputs}）</div>
             <div class="ae-proc-list">
               {procOutputs.length === 0 ? (
                 <div class="muted" style="padding:10px;text-align:center">切换左侧目标为「产物槽」后点击添加产物</div>
@@ -528,7 +528,7 @@ export function AePatternTermPanel({
                         setProcOutputs((prev) => prev.map((it, i) => (i === idx ? { ...it, count: v } : it)));
                       }}
                     />
-                    <span class="muted" style="width:26px;font-size:12px">{s.unit || '个'}</span>
+                    <span class="muted" style="width:26px;font-size:0.88rem">{s.unit || '个'}</span>
                     <button class="btn danger" style="padding:3px 7px" onClick={() => setProcOutputs((p) => p.filter((_, i) => i !== idx))}>✕</button>
                   </div>
                 ))
@@ -539,7 +539,7 @@ export function AePatternTermPanel({
 
         {/* Options & Destination */}
         <div style="border-top:1px solid var(--border);margin-top:14px;padding-top:12px;display:flex;flex-direction:column;gap:10px">
-          <div class="row" style="font-size:13px">
+          <div class="row" style="font-size:0.95rem">
             <label class="row" style="gap:5px;cursor:pointer">
               <input type="checkbox" checked={substitute} onChange={(e) => setSubstitute((e.target as HTMLInputElement).checked)} />
               <span>允许矿词替换</span>
@@ -550,7 +550,7 @@ export function AePatternTermPanel({
             </label>
           </div>
 
-          <div class="row" style="font-size:13px">
+          <div class="row" style="font-size:0.95rem">
             <span class="muted">编码去向：</span>
             <label class="row" style="gap:4px;cursor:pointer">
               <input

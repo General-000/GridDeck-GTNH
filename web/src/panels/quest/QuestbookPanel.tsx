@@ -344,7 +344,7 @@ function renderBqRichText(raw: string, isEn = false): VNode[] {
     const curId = `b${blockIdx++}`;
     out.push(
       <div key={curId} class={kind === 'warn' ? 'bq-callout-warn' : 'bq-callout-note'}>
-        <div style="font-size:10.5px;font-weight:700;margin-bottom:2px;opacity:0.9">
+        <div style="font-size:0.85rem;font-weight:700;margin-bottom:2px;opacity:0.9">
           {kind === 'warn' ? (isEn ? '⚠ WARNING' : '⚠ 注意') : isEn ? 'ℹ NOTE' : 'ℹ 提示'}
         </div>
         {innerLines.map((ln, li) => renderBqLine(ln, `${curId}-l${li}`))}
@@ -1508,7 +1508,7 @@ export default function QuestbookPanel({
               </span>
             )}
           </div>
-          <div class="muted" style="font-size:12.5px">
+          <div class="muted" style="font-size:0.92rem">
             {isEn
               ? 'Full BetterQuesting roadmap: cross-chapter search, one-click Claim All, BQ rich lore, live AE2 stock & NEI recipe jump.'
               : '仿游戏内 BetterQuesting 完整体验：全章跨页搜索、一键领取全部奖励、BQ 富文本说明、AE2 实时库存与 NEI 配方直达。'}
@@ -1569,7 +1569,7 @@ export default function QuestbookPanel({
             <div style="display:flex;align-items:center;gap:6px">
               <input
                 type="text"
-                style="flex:1;min-width:0;width:100%;padding:6px 10px;font-size:13px"
+                style="flex:1;min-width:0;width:100%;padding:6px 10px;font-size:0.95rem"
                 placeholder={
                   isEn
                     ? `Search all ${lines.length || 49} chapters (CN / EN / Pinyin)…`
@@ -1602,7 +1602,7 @@ export default function QuestbookPanel({
             {globalDropOpen && globalQuery.trim() && (
               <div class="bq-search-dropdown">
                 <div class="row" style="justify-content:space-between;padding:2px 6px 5px;border-bottom:1px solid var(--border)">
-                  <span class="muted" style="font-size:11.5px">
+                  <span class="muted" style="font-size:0.85rem">
                     {globalSearching
                       ? isEn
                         ? 'Searching across all chapters…'
@@ -1614,7 +1614,7 @@ export default function QuestbookPanel({
                   <button class="btn btn-xs" onClick={() => setGlobalDropOpen(false)}>✕</button>
                 </div>
                 {globalResults.length === 0 && !globalSearching ? (
-                  <div class="muted" style="padding:14px;text-align:center;font-size:12px">
+                  <div class="muted" style="padding:14px;text-align:center;font-size:0.88rem">
                     {isEn ? 'No matching quests found.' : '未找到匹配任务，请尝试其他关键词或拼音首字母。'}
                   </div>
                 ) : (
@@ -1631,25 +1631,25 @@ export default function QuestbookPanel({
                         <div class="row" style="gap:7px;min-width:0;flex:1;flex-wrap:nowrap">
                           <GameIcon iconKey={hit.iconKey} label={hit.title} size={22} />
                           <div style="min-width:0;flex:1">
-                            <div style="font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                            <div style="font-size:0.92rem;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
                               {hit.isMain ? '◆ ' : ''}
                               {hit.title}
                             </div>
                             <div class="row" style="gap:5px;margin-top:2px">
                               {hit.lineTitle && (
-                                <span class="badge" style="font-size:10px;padding:0 5px">
+                                <span class="badge" style="font-size:0.85rem;padding:0 5px">
                                   {hit.lineTitle}
                                 </span>
                               )}
                               {hit.enTitle && hit.enTitle !== hit.title && (
-                                <span class="muted" style="font-size:10.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:160px">
+                                <span class="muted" style="font-size:0.85rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:160px">
                                   {hit.enTitle}
                                 </span>
                               )}
                             </div>
                           </div>
                         </div>
-                        <span class={`badge ${sm.badgeClass}`} style="font-size:10.5px;flex-shrink:0">
+                        <span class={`badge ${sm.badgeClass}`} style="font-size:0.85rem;flex-shrink:0">
                           {sm.label}
                         </span>
                       </button>
@@ -1702,12 +1702,12 @@ export default function QuestbookPanel({
         {/* LEFT RAIL: QuestLines */}
         <div class="card" style="margin-bottom:0;padding:11px;display:flex;flex-direction:column;max-height:76vh;min-width:0">
           <div class="row" style="justify-content:space-between;margin-bottom:8px">
-            <strong style="color:var(--accent);font-size:13.5px">{isEn ? 'Quest Chapters' : '任务章节'}</strong>
-            <span class="muted mono-sm" style="font-size:11.5px">{lines.length}</span>
+            <strong style="color:var(--accent);font-size:1rem">{isEn ? 'Quest Chapters' : '任务章节'}</strong>
+            <span class="muted mono-sm" style="font-size:0.85rem">{lines.length}</span>
           </div>
           <input
             type="text"
-            style="width:100%;margin-bottom:8px;padding:6px 8px;font-size:12.5px"
+            style="width:100%;margin-bottom:8px;padding:6px 8px;font-size:0.92rem"
             placeholder={isEn ? 'Filter chapters…' : '筛选章节（支持拼音）…'}
             value={lineQuery}
             onInput={(e) => setLineQuery((e.target as HTMLInputElement).value)}
@@ -1733,11 +1733,11 @@ export default function QuestbookPanel({
                     <div class="row" style="gap:7px;min-width:0;flex:1;flex-wrap:nowrap">
                       <GameIcon iconKey={line.iconKey} label={line.title} size={22} />
                       <div style="min-width:0;flex:1">
-                        <div style="font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                        <div style="font-size:0.92rem;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
                           {line.title}
                         </div>
                         {line.unclaimedCount > 0 && (
-                          <div style="font-size:10.5px;color:var(--amber)">
+                          <div style="font-size:0.85rem;color:var(--amber)">
                             ★ {line.unclaimedCount} {isEn ? 'claimable' : '待领奖'}
                           </div>
                         )}
@@ -1745,7 +1745,7 @@ export default function QuestbookPanel({
                     </div>
                     <span
                       class={`gd-pill ${allDone ? 'pill-ok' : line.completedCount > 0 ? 'pill-warn' : ''}`}
-                      style={!allDone && line.completedCount === 0 ? 'color:var(--muted);border:1px solid var(--border);font-size:11px;flex-shrink:0' : 'font-size:11px;flex-shrink:0'}
+                      style={!allDone && line.completedCount === 0 ? 'color:var(--muted);border:1px solid var(--border);font-size:0.85rem;flex-shrink:0' : 'font-size:0.85rem;flex-shrink:0'}
                     >
                       {line.completedCount}/{line.totalCount}
                     </span>
@@ -1765,10 +1765,10 @@ export default function QuestbookPanel({
           <div class="row" style="justify-content:space-between;margin-bottom:7px;gap:6px">
             <div class="row" style="gap:5px;min-width:0">
               {activeLine?.iconKey && <GameIcon iconKey={activeLine.iconKey} label={activeLine.title} size={20} />}
-              <strong style="font-size:13.5px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+              <strong style="font-size:1rem;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
                 {activeLine?.title || (isEn ? 'Quest Roadmap' : '任务路线图')}
               </strong>
-              <span class="muted mono-sm" style="font-size:11.5px">
+              <span class="muted mono-sm" style="font-size:0.85rem">
                 ({visibleNodes.filter((n) => !n.isExternal).length})
               </span>
               {activeLine && activeLine.unclaimedCount > 0 && canMutate && (
@@ -1789,7 +1789,7 @@ export default function QuestbookPanel({
               <button class="btn btn-xs" title={isEn ? 'Zoom Out' : '缩小'} onClick={() => zoomByFactor(0.8)}>
                 −
               </button>
-              <span class="muted mono-sm" style="font-size:11px;min-width:38px;text-align:center">
+              <span class="muted mono-sm" style="font-size:0.85rem;min-width:38px;text-align:center">
                 {Math.round(cam.scale * 100)}%
               </span>
               <button class="btn btn-xs" onClick={() => fitViewForNodes(visibleNodes)}>
@@ -1814,7 +1814,7 @@ export default function QuestbookPanel({
           {/* Collapsible Translated Chapter Description Subtitle */}
           {activeLine && activeDescPlain && (
             <div
-              style="background:var(--slot-bg);border-top:2px solid var(--slot-lo);border-left:2px solid var(--slot-lo);border-right:1px solid var(--slot-hi);border-bottom:1px solid var(--slot-hi);border-radius:3px;padding:6px 10px;margin-bottom:7px;font-size:12px;line-height:1.45"
+              style="background:var(--slot-bg);border-top:2px solid var(--slot-lo);border-left:2px solid var(--slot-lo);border-right:1px solid var(--slot-hi);border-bottom:1px solid var(--slot-hi);border-radius:3px;padding:6px 10px;margin-bottom:7px;font-size:0.88rem;line-height:1.45"
             >
               <div class="row" style="justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:nowrap">
                 <div style="flex:1;min-width:0;color:var(--muted)">
@@ -2124,7 +2124,7 @@ export default function QuestbookPanel({
 
             {/* Legend Bar */}
             <div
-              style="position:absolute;left:8px;bottom:8px;display:flex;align-items:center;gap:10px;padding:5px 9px;background:var(--panel-alt);border:1px solid var(--border-strong);border-radius:3px;box-shadow:0 2px 8px rgba(0,0,0,0.45);font-size:11px;pointer-events:none;flex-wrap:wrap"
+              style="position:absolute;left:8px;bottom:8px;display:flex;align-items:center;gap:10px;padding:5px 9px;background:var(--panel-alt);border:1px solid var(--border-strong);border-radius:3px;box-shadow:0 2px 8px rgba(0,0,0,0.45);font-size:0.85rem;pointer-events:none;flex-wrap:wrap"
             >
               <span style="color:#3dd68c">● {isEn ? 'Done' : '已完成'}</span>
               <span style="color:#facc15">● {isEn ? 'Unclaimed' : '待领奖'}</span>
@@ -2146,12 +2146,12 @@ export default function QuestbookPanel({
                 style="position:absolute;top:0;right:0;bottom:0;width:280px;max-width:85%;background:var(--panel);border-left:2px solid var(--accent);padding:10px;display:flex;flex-direction:column;gap:7px;z-index:20;box-shadow:-8px 0 24px rgba(0,0,0,0.65)"
               >
                 <div class="row" style="justify-content:space-between">
-                  <strong style="font-size:13px;color:var(--accent)">{isEn ? 'Chapter Quest List' : '章节任务列表'}</strong>
+                  <strong style="font-size:0.95rem;color:var(--accent)">{isEn ? 'Chapter Quest List' : '章节任务列表'}</strong>
                   <button class="btn btn-xs" onClick={() => setDrawerOpen(false)}>✕</button>
                 </div>
                 <input
                   type="text"
-                  style="width:100%;padding:5px 8px;font-size:12px"
+                  style="width:100%;padding:5px 8px;font-size:0.88rem"
                   placeholder={isEn ? 'Search chapter quests…' : '搜索本章节任务…'}
                   value={drawerQuery}
                   onInput={(e) => setDrawerQuery((e.target as HTMLInputElement).value)}
@@ -2162,7 +2162,7 @@ export default function QuestbookPanel({
                     <button
                       key={st}
                       class={`btn btn-xs ${drawerStatus === st ? 'active' : ''}`}
-                      style="font-size:10.5px;padding:2px 6px"
+                      style="font-size:0.85rem;padding:2px 6px"
                       onClick={() => setDrawerStatus(st)}
                     >
                       {st === 'ALL'
@@ -2203,13 +2203,13 @@ export default function QuestbookPanel({
                       >
                         <div class="row" style="gap:6px;min-width:0;flex:1;flex-wrap:nowrap">
                           <GameIcon iconKey={q.iconKey} label={q.title} size={20} />
-                          <span style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                          <span style="font-size:0.88rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
                             {bookmarks.has(q.questId) ? '★ ' : ''}
                             {q.isMain ? '◆ ' : ''}
                             {q.title}
                           </span>
                         </div>
-                        <span class={`badge ${sm.badgeClass}`} style="font-size:10px;padding:1px 5px;flex-shrink:0">
+                        <span class={`badge ${sm.badgeClass}`} style="font-size:0.85rem;padding:1px 5px;flex-shrink:0">
                           {sm.label}
                         </span>
                       </button>
@@ -2225,7 +2225,7 @@ export default function QuestbookPanel({
         <div class="card" style="margin-bottom:0;padding:13px;display:flex;flex-direction:column;max-height:76vh;overflow-y:auto;min-width:0">
           {!selectedQuestId ? (
             <div class="muted" style="text-align:center;padding:48px 16px">
-              <div style="font-size:28px;margin-bottom:10px">📖</div>
+              <div style="font-size:2rem;margin-bottom:10px">📖</div>
               <div>
                 {isEn
                   ? 'Click any quest node or use global search above to inspect tasks, jump to NEI recipes, submit via AE2, or claim rewards.'
@@ -2243,7 +2243,7 @@ export default function QuestbookPanel({
                 <GameIcon iconKey={detail.iconKey} label={detail.title} size={38} />
                 <div style="min-width:0;flex:1">
                   <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:6px">
-                    <div style="font-weight:700;font-size:15px;line-height:1.3;word-break:break-word">
+                    <div style="font-weight:700;font-size:1.07rem;line-height:1.3;word-break:break-word">
                       {detail.title}
                     </div>
                     <button
@@ -2257,7 +2257,7 @@ export default function QuestbookPanel({
                     </button>
                   </div>
                   {detail.enTitle && detail.enTitle !== detail.title && (
-                    <div class="muted" style="font-size:11.5px;margin-top:2px;word-break:break-word">
+                    <div class="muted" style="font-size:0.85rem;margin-top:2px;word-break:break-word">
                       {detail.enTitle}
                     </div>
                   )}
@@ -2272,7 +2272,7 @@ export default function QuestbookPanel({
                         👥 {detail.partyName}
                       </span>
                     )}
-                    <span class="muted mono-sm" style="font-size:11px">#{detail.questId}</span>
+                    <span class="muted mono-sm" style="font-size:0.85rem">#{detail.questId}</span>
                   </div>
                 </div>
               </div>
@@ -2280,7 +2280,7 @@ export default function QuestbookPanel({
               {/* BQ Rich Text Description */}
               {detail.description && (
                 <div
-                  style="background:var(--slot-bg);border-top:2px solid var(--slot-lo);border-left:2px solid var(--slot-lo);border-right:1px solid var(--slot-hi);border-bottom:1px solid var(--slot-hi);border-radius:3px;padding:9px 11px;font-size:12.5px;line-height:1.55;max-height:200px;overflow-y:auto"
+                  style="background:var(--slot-bg);border-top:2px solid var(--slot-lo);border-left:2px solid var(--slot-lo);border-right:1px solid var(--slot-hi);border-bottom:1px solid var(--slot-hi);border-radius:3px;padding:9px 11px;font-size:0.92rem;line-height:1.55;max-height:200px;overflow-y:auto"
                 >
                   {renderBqRichText(detail.description, isEn)}
                 </div>
@@ -2289,7 +2289,7 @@ export default function QuestbookPanel({
               {/* Clickable Prerequisites (前置任务) */}
               {detail.prereqs.length > 0 && (
                 <div>
-                  <div class="gd-section-sub" style="font-size:12px;margin-bottom:5px">
+                  <div class="gd-section-sub" style="font-size:0.88rem;margin-bottom:5px">
                     {isEn ? `Prerequisites (${detail.prereqs.length})` : `前置任务 (${detail.prereqs.length})`}
                   </div>
                   <div class="row" style="gap:5px">
@@ -2306,7 +2306,7 @@ export default function QuestbookPanel({
                           <span>{pr.status === 'COMPLETED' ? '✓' : '●'}</span>
                           <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{pr.title}</span>
                           {pr.lineTitle && pr.lineId && pr.lineId !== activeLineId && (
-                            <span class="muted" style="font-size:10px">({pr.lineTitle})</span>
+                            <span class="muted" style="font-size:0.85rem">({pr.lineTitle})</span>
                           )}
                         </button>
                       );
@@ -2318,7 +2318,7 @@ export default function QuestbookPanel({
               {/* Clickable Dependents (后续解锁) */}
               {resolvedDependents.length > 0 && (
                 <div>
-                  <div class="gd-section-sub" style="font-size:12px;margin-bottom:5px">
+                  <div class="gd-section-sub" style="font-size:0.88rem;margin-bottom:5px">
                     {isEn ? `Unlocks Next (${resolvedDependents.length})` : `后续解锁 (${resolvedDependents.length})`}
                   </div>
                   <div class="row" style="gap:5px">
@@ -2335,7 +2335,7 @@ export default function QuestbookPanel({
                           <span>→</span>
                           <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{dep.title}</span>
                           {dep.lineTitle && dep.lineId && dep.lineId !== activeLineId && (
-                            <span class="muted" style="font-size:10px">({dep.lineTitle})</span>
+                            <span class="muted" style="font-size:0.85rem">({dep.lineTitle})</span>
                           )}
                         </button>
                       );
@@ -2347,13 +2347,13 @@ export default function QuestbookPanel({
               {/* Tasks Section */}
               <div style="border-top:1px solid var(--border);padding-top:10px">
                 <div class="row" style="justify-content:space-between;margin-bottom:8px">
-                  <strong style="font-size:13px;color:var(--accent)">
+                  <strong style="font-size:0.95rem;color:var(--accent)">
                     {isEn ? `Tasks (${detail.tasks.length})` : `提交任务 (${detail.tasks.length})`}
                   </strong>
                   {!isGuest && (
                     <label
                       class="row"
-                      style="gap:5px;font-size:12px;cursor:pointer"
+                      style="gap:5px;font-size:0.88rem;cursor:pointer"
                       title={
                         isEn
                           ? 'Automatically submit unlocked/missing prerequisite quests in dependency order before this task'
@@ -2372,7 +2372,7 @@ export default function QuestbookPanel({
                 </div>
 
                 {detail.tasks.length === 0 ? (
-                  <div class="muted" style="font-size:12.5px">{isEn ? 'No tasks defined.' : '该任务无子任务项。'}</div>
+                  <div class="muted" style="font-size:0.92rem">{isEn ? 'No tasks defined.' : '该任务无子任务项。'}</div>
                 ) : (
                   <div style="display:flex;flex-direction:column;gap:8px">
                     {detail.tasks.map((task) => (
@@ -2382,17 +2382,17 @@ export default function QuestbookPanel({
                       >
                         <div class="row" style="justify-content:space-between;margin-bottom:6px">
                           <div class="row" style="gap:6px">
-                            <strong style="font-size:12.5px">{task.title}</strong>
-                            <span class="badge" style="font-size:10px">{taskTypeLabel(task.type, isEn)}</span>
+                            <strong style="font-size:0.92rem">{task.title}</strong>
+                            <span class="badge" style="font-size:0.85rem">{taskTypeLabel(task.type, isEn)}</span>
                           </div>
-                          <span class={`gd-pill ${task.completed ? 'pill-ok' : 'pill-warn'}`} style="font-size:10.5px">
+                          <span class={`gd-pill ${task.completed ? 'pill-ok' : 'pill-warn'}`} style="font-size:0.85rem">
                             {task.completed ? (isEn ? 'Done' : '已完成') : isEn ? 'Pending' : '进行中'}
                           </span>
                         </div>
 
                         {task.isCheckbox ? (
                           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:4px">
-                            <span class="muted" style="font-size:12px">
+                            <span class="muted" style="font-size:0.88rem">
                               {task.completed
                                 ? isEn
                                   ? 'Checkbox task completed.'
@@ -2446,13 +2446,13 @@ export default function QuestbookPanel({
                                           isFluid={req.stackType === 'fluid'}
                                         />
                                         <span
-                                          style="font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
+                                          style="font-size:0.88rem;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
                                           title={req.displayName}
                                         >
                                           {req.displayName}
                                         </span>
                                       </div>
-                                      <span class="mono-sm" style="font-size:11.5px;flex-shrink:0">
+                                      <span class="mono-sm" style="font-size:0.85rem;flex-shrink:0">
                                         {formatCompactCount(req.submitted, req.unit)} / {formatCompactCount(req.required, req.unit)}
                                       </span>
                                     </div>
@@ -2462,7 +2462,7 @@ export default function QuestbookPanel({
                                         style={`width:${pct}%;${pct >= 100 ? 'background:var(--green)' : ''}`}
                                       />
                                     </div>
-                                    <div class="row" style="justify-content:space-between;font-size:11px;margin-bottom:5px">
+                                    <div class="row" style="justify-content:space-between;font-size:0.85rem;margin-bottom:5px">
                                       <span class="muted">
                                         {req.consume === false ? (isEn ? 'Detect only' : '仅检测不消耗') : isEn ? 'Consume' : '提交消耗'}
                                       </span>
@@ -2479,7 +2479,7 @@ export default function QuestbookPanel({
                                       <button
                                         type="button"
                                         class="btn btn-xs"
-                                        style="padding:1px 6px;font-size:10.5px;border-color:rgba(56,189,248,0.5);color:var(--cyan)"
+                                        style="padding:1px 6px;font-size:0.85rem;border-color:rgba(56,189,248,0.5);color:var(--cyan)"
                                         onClick={() => jumpToNei('output', req)}
                                       >
                                         {isEn ? 'R Recipe' : 'R 查配方'}
@@ -2487,7 +2487,7 @@ export default function QuestbookPanel({
                                       <button
                                         type="button"
                                         class="btn btn-xs"
-                                        style="padding:1px 5px;font-size:10.5px;border-color:rgba(240,173,56,0.5);color:var(--amber)"
+                                        style="padding:1px 5px;font-size:0.85rem;border-color:rgba(240,173,56,0.5);color:var(--amber)"
                                         title={isEn ? 'Find recipes using this item (U)' : '查看该物品的用途 (U)'}
                                         onClick={() => jumpToNei('input', req)}
                                       >
@@ -2497,7 +2497,7 @@ export default function QuestbookPanel({
                                         <button
                                           type="button"
                                           class={`btn btn-xs ${req.craftableInAe ? 'primary' : ''}`}
-                                          style="padding:1px 6px;font-size:10.5px"
+                                          style="padding:1px 6px;font-size:0.85rem"
                                           onClick={() => jumpToAeOrder(req)}
                                         >
                                           {isEn ? 'AE Order' : 'AE 下单'}
@@ -2533,7 +2533,7 @@ export default function QuestbookPanel({
                             )}
                           </>
                         ) : (
-                          <div class="muted" style="font-size:12px">
+                          <div class="muted" style="font-size:0.88rem">
                             {task.submitNote || (isEn ? 'Non-item task (complete in-game).' : '非物品/流体类任务，请在游戏内完成。')}
                           </div>
                         )}
@@ -2546,13 +2546,13 @@ export default function QuestbookPanel({
               {/* Rewards Section */}
               <div style="border-top:1px solid var(--border);padding-top:10px">
                 <div class="row" style="justify-content:space-between;margin-bottom:8px">
-                  <strong style="font-size:13px;color:var(--amber)">
+                  <strong style="font-size:0.95rem;color:var(--amber)">
                     {isEn ? `Rewards (${detail.rewards.length})` : `任务奖励 (${detail.rewards.length})`}
                   </strong>
                 </div>
 
                 {detail.rewards.length === 0 ? (
-                  <div class="muted" style="font-size:12.5px">{isEn ? 'No rewards for this quest.' : '该任务无额外奖励。'}</div>
+                  <div class="muted" style="font-size:0.92rem">{isEn ? 'No rewards for this quest.' : '该任务无额外奖励。'}</div>
                 ) : (
                   <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px">
                     {detail.rewards.map((rw) => (
@@ -2561,8 +2561,8 @@ export default function QuestbookPanel({
                         style="background:var(--panel-alt);border:1px solid var(--border);border-radius:3px;padding:9px 10px"
                       >
                         <div class="row" style="justify-content:space-between;margin-bottom:6px">
-                          <strong style="font-size:12.5px">{rw.title}</strong>
-                          <span class={`badge ${rw.isChoice ? 'b-warn' : rw.canClaimToAe ? 'b-ok' : ''}`} style="font-size:10.5px">
+                          <strong style="font-size:0.92rem">{rw.title}</strong>
+                          <span class={`badge ${rw.isChoice ? 'b-warn' : rw.canClaimToAe ? 'b-ok' : ''}`} style="font-size:0.85rem">
                             {rw.isChoice
                               ? isEn
                                 ? 'Choice Reward'
@@ -2603,18 +2603,18 @@ export default function QuestbookPanel({
                                       size={20}
                                       isFluid={opt.stackType === 'fluid'}
                                     />
-                                    <span style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                                    <span style="font-size:0.88rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
                                       {opt.displayName}
                                     </span>
                                   </div>
                                   <div class="row" style="gap:4px;flex-shrink:0">
-                                    <span class="mono-sm" style="font-size:11.5px;color:var(--cyan)">
+                                    <span class="mono-sm" style="font-size:0.85rem;color:var(--cyan)">
                                       ×{formatExactCount(opt.count, opt.unit)}
                                     </span>
                                     <button
                                       type="button"
                                       class="btn btn-xs"
-                                      style="padding:0 4px;font-size:10px"
+                                      style="padding:0 4px;font-size:0.85rem"
                                       title="R 查配方"
                                       onClick={(e) => {
                                         e.preventDefault();
@@ -2640,18 +2640,18 @@ export default function QuestbookPanel({
                                     size={20}
                                     isFluid={it.stackType === 'fluid'}
                                   />
-                                  <span style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                                  <span style="font-size:0.88rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
                                     {it.displayName}
                                   </span>
                                 </div>
                                 <div class="row" style="gap:4px;flex-shrink:0">
-                                  <span class="mono-sm" style="font-size:11.5px;color:var(--green)">
+                                  <span class="mono-sm" style="font-size:0.85rem;color:var(--green)">
                                     ×{formatExactCount(it.count, it.unit)}
                                   </span>
                                   <button
                                     type="button"
                                     class="btn btn-xs"
-                                    style="padding:0 4px;font-size:10px"
+                                    style="padding:0 4px;font-size:0.85rem"
                                     title="R 查配方"
                                     onClick={() => jumpToNei('output', it)}
                                   >
@@ -2662,7 +2662,7 @@ export default function QuestbookPanel({
                             ))}
                           </div>
                         ) : (
-                          <div class="muted" style="font-size:12px">
+                          <div class="muted" style="font-size:0.88rem">
                             {rw.reason || (isEn ? 'Special / non-item reward (claim in-game).' : '特殊/非物品奖励（需在游戏内领取）。')}
                           </div>
                         )}
@@ -2673,7 +2673,7 @@ export default function QuestbookPanel({
 
                 {!detail.canClaimToAe && detail.status === 'UNCLAIMED' && (
                   <div
-                    style="background:var(--accent-dim);border:1px solid rgba(240,173,56,0.5);border-left:3px solid var(--amber);border-radius:3px;padding:8px 10px;font-size:12px;color:var(--amber);margin-bottom:8px;line-height:1.45"
+                    style="background:var(--accent-dim);border:1px solid rgba(240,173,56,0.5);border-left:3px solid var(--amber);border-radius:3px;padding:8px 10px;font-size:0.88rem;color:var(--amber);margin-bottom:8px;line-height:1.45"
                   >
                     {detail.claimBlockReason ||
                       (isEn
@@ -2713,25 +2713,25 @@ export default function QuestbookPanel({
           <div class="row" style="gap:8px;flex-wrap:nowrap;margin-bottom:5px">
             <GameIcon iconKey={hoveredNode.iconKey} label={hoveredNode.title} size={28} />
             <div style="min-width:0;flex:1">
-              <div style="font-weight:700;font-size:13px;color:#fff;word-break:break-word">
+              <div style="font-weight:700;font-size:0.95rem;color:#fff;word-break:break-word">
                 {hoveredNode.isMain ? '◆ ' : ''}
                 {hoveredNode.title}
               </div>
               {hoveredNode.enTitle && hoveredNode.enTitle !== hoveredNode.title && (
-                <div class="muted" style="font-size:11px;word-break:break-word">{hoveredNode.enTitle}</div>
+                <div class="muted" style="font-size:0.85rem;word-break:break-word">{hoveredNode.enTitle}</div>
               )}
             </div>
           </div>
           <div class="row" style="gap:5px;margin-bottom:4px">
-            <span class={`badge ${statusMeta(hoveredNode.status, isEn).badgeClass}`} style="font-size:10.5px">
+            <span class={`badge ${statusMeta(hoveredNode.status, isEn).badgeClass}`} style="font-size:0.85rem">
               {statusMeta(hoveredNode.status, isEn).label}
             </span>
-            {hoveredNode.isMain && <span class="badge b-warn" style="font-size:10.5px">{isEn ? 'Main' : '主线'}</span>}
+            {hoveredNode.isMain && <span class="badge b-warn" style="font-size:0.85rem">{isEn ? 'Main' : '主线'}</span>}
             {bookmarks.has(hoveredNode.questId) && (
-              <span class="badge b-warn" style="font-size:10.5px">★ {isEn ? 'Tracked' : '已追踪'}</span>
+              <span class="badge b-warn" style="font-size:0.85rem">★ {isEn ? 'Tracked' : '已追踪'}</span>
             )}
             {hoveredNode.isExternal && (
-              <span class="badge" style="font-size:10.5px">
+              <span class="badge" style="font-size:0.85rem">
                 {hoveredNode.sourceLineTitle || (isEn ? 'External' : '跨章前置')}
               </span>
             )}
@@ -2741,7 +2741,7 @@ export default function QuestbookPanel({
               <div class="ae-progress-fill" style={`width:${Math.min(100, Math.round(hoveredNode.progressPct))}%`} />
             </div>
           )}
-          <div class="muted" style="font-size:11px">
+          <div class="muted" style="font-size:0.85rem">
             {isEn
               ? `#${hoveredNode.questId} · Prereqs: ${hoveredNode.prereqIds.length} · Click to inspect`
               : `#${hoveredNode.questId} · 前置数：${hoveredNode.prereqIds.length} · 点击查看详情`}

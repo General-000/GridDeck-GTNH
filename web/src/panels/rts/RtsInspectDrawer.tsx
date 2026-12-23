@@ -210,11 +210,11 @@ export function RtsInspectDrawer({
               <div class="row" style="align-items:flex-start;gap:10px">
                 <IconThumb key={block.iconKey || block.regName} iconKey={block.iconKey} label={stripMcFmt(block.displayName)} />
                 <div style="flex:1;min-width:0">
-                  <div style="font-weight:700;font-size:15px;word-break:break-word">{stripMcFmt(block.displayName)}</div>
+                  <div style="font-weight:700;font-size:1.07rem;word-break:break-word">{stripMcFmt(block.displayName)}</div>
                   {block.enName && block.enName !== block.displayName && (
-                    <div class="muted" style="font-size:12px">{stripMcFmt(block.enName)}</div>
+                    <div class="muted" style="font-size:0.88rem">{stripMcFmt(block.enName)}</div>
                   )}
-                  <div class="muted" style="font-family:var(--mono);font-size:11.5px;margin-top:3px">
+                  <div class="muted" style="font-family:var(--mono);font-size:0.85rem;margin-top:3px">
                     维度 {block.dim} · ({block.x}, {block.y}, {block.z})
                   </div>
                 </div>
@@ -238,7 +238,7 @@ export function RtsInspectDrawer({
                     <>
                       {block.machine.maxProgress > 0 && (
                         <div style="margin-bottom:10px">
-                          <div class="row" style="justify-content:space-between;font-size:12px;margin-bottom:3px">
+                          <div class="row" style="justify-content:space-between;font-size:0.88rem;margin-bottom:3px">
                             <span class="muted">加工进度</span>
                             <code>{block.machine.progress} / {block.machine.maxProgress} t ({block.machine.progressPct}%)</code>
                           </div>
@@ -292,7 +292,7 @@ export function RtsInspectDrawer({
                           {MAINT_TOOLS.map(([id, lbl]) => {
                             const missing = (block.machine?.maintMissing || []).includes(id);
                             return (
-                              <span key={id} class={`badge ${missing ? 'b-err' : 'b-ok'}`} style="font-size:11px;text-align:center">
+                              <span key={id} class={`badge ${missing ? 'b-err' : 'b-ok'}`} style="font-size:0.85rem;text-align:center">
                                 {missing ? '✕ ' : '✓ '}{lbl}
                               </span>
                             );
@@ -302,15 +302,15 @@ export function RtsInspectDrawer({
 
                       {block.machine.recipeMessage && (
                         <div class="rts-note-box">
-                          <div class="muted" style="font-size:11.5px">最近配方检查</div>
-                          <div style="font-size:12.5px;margin-top:2px">{stripMcFmt(block.machine.recipeMessage)}</div>
+                          <div class="muted" style="font-size:0.85rem">最近配方检查</div>
+                          <div style="font-size:0.92rem;margin-top:2px">{stripMcFmt(block.machine.recipeMessage)}</div>
                         </div>
                       )}
 
                       {block.machine.shutDownReason && (
                         <div class="rts-err-box" style="margin-top:8px">
-                          <div style="font-weight:600;font-size:12px">停机原因</div>
-                          <div style="font-size:12.5px;margin-top:2px">{stripMcFmt(block.machine.shutDownReason)}</div>
+                          <div style="font-weight:600;font-size:0.88rem">停机原因</div>
+                          <div style="font-size:0.92rem;margin-top:2px">{stripMcFmt(block.machine.shutDownReason)}</div>
                         </div>
                       )}
 
@@ -395,7 +395,7 @@ export function RtsInspectDrawer({
               <button
                 key={val}
                 class={`btn ${machineFilter === val ? 'active' : ''}`}
-                style="padding:4px 8px;font-size:12px"
+                style="padding:4px 8px;font-size:0.88rem"
                 onClick={() => onChangeFilter(val)}
               >
                 {lbl}
@@ -417,7 +417,7 @@ export function RtsInspectDrawer({
                   </span>
                   <span class={`badge ${statusBadgeClass(m.status)}`}>{statusLabel(m.status)}</span>
                 </div>
-                <div class="row" style="justify-content:space-between;width:100%;font-size:11.5px;margin-top:3px">
+                <div class="row" style="justify-content:space-between;width:100%;font-size:0.85rem;margin-top:3px">
                   <span class="muted" style="font-family:var(--mono)">({m.x}, {m.y}, {m.z})</span>
                   <span class="muted">
                     {m.multiblock ? `${formatBigEu(m.eut)} EU/t` : kindLabel(m.kind)}
@@ -431,7 +431,7 @@ export function RtsInspectDrawer({
 
       {tab === 'markers' && (
         <div class="rts-machines-body">
-          <div class="muted" style="font-size:12px;margin-bottom:8px">
+          <div class="muted" style="font-size:0.88rem;margin-bottom:8px">
             战术标记按存档持久化，并通过 <code>rts.marker.v1</code> 开放给未来无人机/载具扩展。
           </div>
           <div class="rts-machine-list">
@@ -441,7 +441,7 @@ export function RtsInspectDrawer({
                 <div class="row" style="justify-content:space-between;width:100%">
                   <button
                     class="btn"
-                    style="padding:2px 6px;font-size:12px;text-align:left;border:none;background:transparent"
+                    style="padding:2px 6px;font-size:0.88rem;text-align:left;border:none;background:transparent"
                     onClick={() => onFocusMarker(mk)}
                   >
                     <span style={`color:${mk.color || '#22d3ee'};margin-right:5px`}>●</span>
@@ -451,17 +451,17 @@ export function RtsInspectDrawer({
                     {onDispatchDronesToPos && (
                       <button
                         class="btn"
-                        style="padding:2px 6px;font-size:11px;color:var(--cyan)"
+                        style="padding:2px 6px;font-size:0.85rem;color:var(--cyan)"
                         title="派遣无人机飞往该标记点上方巡检"
                         onClick={() => onDispatchDronesToPos(mk.x + 0.5, Math.min(252, mk.y + 3), mk.z + 0.5, mk.name)}
                       >
                         ✈ 派机
                       </button>
                     )}
-                    <button class="btn danger" style="padding:2px 6px;font-size:11px" onClick={() => onDeleteMarker(mk.id)}>删除</button>
+                    <button class="btn danger" style="padding:2px 6px;font-size:0.85rem" onClick={() => onDeleteMarker(mk.id)}>删除</button>
                   </div>
                 </div>
-                <div class="row" style="justify-content:space-between;width:100%;font-size:11.5px;margin-top:3px">
+                <div class="row" style="justify-content:space-between;width:100%;font-size:0.85rem;margin-top:3px">
                   <span class="muted">{markerKindLabel(mk.kind)} · 维度 {mk.dim} ({mk.x}, {mk.y}, {mk.z})</span>
                   <span class="muted">{mk.ownerExt === 'rts' ? mk.owner : `ext:${mk.ownerExt}`}</span>
                 </div>

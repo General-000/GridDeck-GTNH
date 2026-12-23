@@ -34,7 +34,7 @@
   --nav-active-text: #ffffff;
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   --mono: ui-monospace, "Cascadia Mono", "JetBrains Mono", SFMono-Regular, Menlo, Consolas, monospace;
-  --base-font-size: 13.5px;
+  --base-font-size: 14px;
   --radius-md: 4px;
   --radius-sm: 3px;
 
@@ -338,7 +338,7 @@
 * { box-sizing: border-box; }
 
 html {
-  font-size: var(--base-font-size, 13.5px);
+  font-size: var(--base-font-size, 14px);
 }
 
 html, body {
@@ -383,7 +383,7 @@ code {
   border: 1px solid var(--border);
   border-radius: 2px;
   padding: 1px 5px;
-  font-size: 0.9em;
+  font-size: 0.96em;
   color: var(--cyan);
 }
 pre {
@@ -395,12 +395,12 @@ pre {
   border-radius: 3px;
   padding: 10px 12px;
   overflow-x: auto;
-  font-size: 12px;
+  font-size: 0.88rem;
 }
 
 .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.muted { color: var(--muted); font-size: 0.92rem; }
-.mono-sm { font-family: var(--mono); font-size: 0.88rem; }
+.muted { color: var(--muted); font-size: 0.93rem; }
+.mono-sm { font-family: var(--mono); font-size: 0.9rem; }
 .c-ok { color: var(--green); }
 .c-warn { color: var(--amber); }
 .c-err { color: var(--red); }
@@ -440,7 +440,7 @@ pre {
   border-radius: var(--radius-sm, 3px);
   padding: 5px 11px;
   cursor: pointer;
-  font-size: 0.92rem;
+  font-size: 0.95rem;
   font-weight: 500;
   line-height: 1.3;
   box-shadow:
@@ -506,7 +506,7 @@ pre {
 }
 .btn-xs {
   padding: 3px 7px;
-  font-size: 0.84rem;
+  font-size: 0.88rem;
 }
 
 /* ---- Crisp Industrial Badges & Pills ---- */
@@ -516,7 +516,7 @@ pre {
   gap: 4px;
   padding: 2px 7px;
   border-radius: var(--radius-sm, 3px);
-  font-size: 0.81rem;
+  font-size: 0.86rem;
   font-weight: 600;
   font-family: var(--mono);
   border: 1px solid var(--border-strong);
@@ -675,20 +675,20 @@ tbody tr:hover td {
   font-family: var(--mono);
   font-weight: 800;
   color: var(--accent);
-  font-size: 12px;
+  font-size: 0.88rem;
   flex-shrink: 0;
 }
 
 .gd-brand-text {
   font-weight: 800;
-  font-size: 14px;
+  font-size: 1.05rem;
   color: var(--text);
   letter-spacing: 0.03em;
   white-space: nowrap;
 }
 .gd-brand-ver {
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 0.82rem;
   color: var(--accent);
   letter-spacing: 0.03em;
 }
@@ -716,10 +716,9 @@ tbody tr:hover td {
   border: none;
   background: transparent;
   color: var(--muted);
-  font-size: 0.78rem;
+  font-size: 0.86rem;
   font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
+  letter-spacing: 0.04em;
   cursor: pointer;
   border-radius: var(--radius-sm, 3px);
 }
@@ -741,7 +740,7 @@ tbody tr:hover td {
   background: transparent;
   color: var(--muted);
   cursor: pointer;
-  font-size: 0.95rem;
+  font-size: 0.98rem;
   text-align: left;
   transition: background 0.1s, color 0.1s, border-color 0.1s;
 }
@@ -788,7 +787,7 @@ tbody tr:hover td {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  font-size: 11.5px;
+  font-size: 0.85rem;
 }
 .gd-collapse-btn:hover {
   color: var(--accent);
@@ -853,14 +852,14 @@ tbody tr:hover td {
   max-width: 210px;
   flex: 0 1 185px;
   padding: 4px 8px !important;
-  font-size: 12px !important;
+  font-size: 0.88rem !important;
 }
 
 .gd-conn-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 11.5px;
+  font-size: 0.85rem;
   font-family: var(--mono);
   font-weight: 600;
   padding: 3px 8px;
@@ -891,7 +890,7 @@ tbody tr:hover td {
   background: transparent;
   color: var(--muted);
   padding: 4px 8px;
-  font-size: 11.5px;
+  font-size: 0.85rem;
   font-family: var(--mono);
   font-weight: 600;
   cursor: pointer;
@@ -1045,7 +1044,7 @@ tbody tr:hover td {
   background: var(--panel-alt);
   border-bottom: 1px solid var(--border);
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 0.85rem;
   color: var(--muted);
   align-items: center;
 }
@@ -1074,7 +1073,7 @@ tbody tr:hover td {
   background: transparent;
   color: var(--muted);
   padding: 6px 4px;
-  font-size: 12px;
+  font-size: 0.88rem;
   font-weight: 600;
   border-radius: 2px;
   cursor: pointer;
@@ -1092,7 +1091,7 @@ tbody tr:hover td {
   border: 1px solid var(--border);
   border-left: 3px solid var(--cyan);
   border-radius: 3px;
-  font-size: 11.5px;
+  font-size: 0.85rem;
   color: var(--muted);
 }
 
@@ -1132,7 +1131,7 @@ tbody tr:hover td {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  font-size: 0.85rem;
+  font-size: 0.88rem;
   color: var(--muted);
   margin-bottom: 5px;
 }
@@ -1147,7 +1146,7 @@ tbody tr:hover td {
   text-overflow: ellipsis;
 }
 .gd-gauge-sub {
-  font-size: 0.82rem;
+  font-size: 0.86rem;
   color: var(--muted);
   margin-top: 4px;
   white-space: nowrap;
@@ -1231,7 +1230,7 @@ tbody tr:hover td {
 .gd-pill {
   display: inline-block;
   font-family: var(--mono);
-  font-size: 11.5px;
+  font-size: 0.85rem;
   font-weight: 700;
   padding: 2px 7px;
   border-radius: 3px;
@@ -1552,7 +1551,7 @@ tbody tr:hover td {
   gap: 6px;
   flex-wrap: wrap;
   padding: 4px 2px;
-  font-size: 12.5px;
+  font-size: 0.92rem;
 }
 .ae-split-layout {
   display: grid;
@@ -1590,7 +1589,7 @@ tbody tr:hover td {
   padding: 6px;
   background: var(--slot-bg);
 }
-.ae-proc-row { display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
+.ae-proc-row { display: flex; align-items: center; gap: 8px; font-size: 0.92rem; }
 
 /* ============================================================================
  * RTS-1 / RTS-2 / VEH-1 / VEH-2 Styles (Preserved & Adapted to GTNH Palette)
@@ -1629,7 +1628,7 @@ tbody tr:hover td {
   overflow-y: auto;
 }
 .rts-section-title {
-  font-size: 12px;
+  font-size: 0.88rem;
   font-weight: 700;
   color: var(--accent);
   margin-bottom: 7px;
@@ -1655,7 +1654,7 @@ tbody tr:hover td {
   border: 1px solid var(--border);
   border-radius: 3px;
   padding: 4px 8px;
-  font-size: 11px;
+  font-size: 0.85rem;
   color: var(--muted);
   pointer-events: none;
 }
@@ -1672,7 +1671,7 @@ tbody tr:hover td {
   pointer-events: none;
 }
 .rts-tabs { display: flex; gap: 5px; margin-bottom: 9px; }
-.rts-tabs .btn { flex: 1; padding: 5px 7px; font-size: 12px; }
+.rts-tabs .btn { flex: 1; padding: 5px 7px; font-size: 0.88rem; }
 .rts-inspect-body, .rts-machines-body { flex: 1; min-height: 0; overflow-y: auto; }
 .rts-icon-img {
   width: 36px; height: 36px; image-rendering: pixelated;
@@ -1682,9 +1681,9 @@ tbody tr:hover td {
   width: 36px; height: 36px; border-radius: 2px;
   background: var(--panel-elev); border: 1px solid var(--border-strong);
   display: flex; align-items: center; justify-content: center;
-  font-weight: 700; font-size: 12px; color: var(--accent); flex-shrink: 0;
+  font-weight: 700; font-size: 0.88rem; color: var(--accent); flex-shrink: 0;
 }
-.rts-kv-list { display: flex; flex-direction: column; gap: 5px; margin-top: 9px; font-size: 12px; }
+.rts-kv-list { display: flex; flex-direction: column; gap: 5px; margin-top: 9px; font-size: 0.88rem; }
 .rts-kv-list > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .rts-machine-box { margin-top: 11px; padding-top: 11px; border-top: 1px solid var(--border); }
 .rts-progress-track {
@@ -1699,7 +1698,7 @@ tbody tr:hover td {
 .rts-err-box {
   padding: 8px 10px; background: rgba(239, 100, 97, 0.14);
   border: 1px solid rgba(239, 100, 97, 0.45); border-radius: 3px;
-  color: #fca5a5; font-size: 12px;
+  color: #fca5a5; font-size: 0.88rem;
 }
 .rts-future-slot { margin-top: 11px; padding-top: 9px; border-top: 1px dashed var(--border); }
 .rts-machine-list { display: flex; flex-direction: column; gap: 5px; }
@@ -1717,7 +1716,7 @@ tbody tr:hover td {
   position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 30;
   display: flex; align-items: center; gap: 10px; padding: 6px 12px;
   background: rgba(22, 25, 31, 0.96); border: 1px solid var(--accent); border-radius: 3px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65); font-size: 12px; color: var(--text); max-width: calc(100% - 28px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65); font-size: 0.88rem; color: var(--text); max-width: calc(100% - 28px);
 }
 .rts-box-select { position: absolute; border: 1.5px solid var(--accent); background: var(--accent-dim); pointer-events: none; z-index: 25; }
 .rts-minimap-box {
@@ -1725,7 +1724,7 @@ tbody tr:hover td {
   background: rgba(22, 25, 31, 0.95); border: 1px solid var(--border-strong); border-radius: 4px;
   padding: 5px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65); user-select: none;
 }
-.rts-minimap-hdr { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--muted); padding: 0 2px 4px; }
+.rts-minimap-hdr { display: flex; justify-content: space-between; align-items: center; font-size: 0.85rem; color: var(--muted); padding: 0 2px 4px; }
 .rts-minimap-canvas { display: block; width: 184px; height: 184px; border-radius: 2px; cursor: crosshair; border: 1px solid var(--border); }
 .rts-cmdbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 11px; margin-top: 8px; margin-bottom: 0; }
 .rts-cmd-section { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
@@ -1754,7 +1753,7 @@ tbody tr:hover td {
 .rts-grp-btn small { font-size: 9.5px; opacity: 0.85; }
 .rts-maint-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin-top: 10px; }
 .rts-ctrl-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; margin-top: 11px; padding-top: 9px; border-top: 1px dashed var(--border); }
-.rts-ctrl-grid .btn { padding: 5px 7px; font-size: 12px; }
+.rts-ctrl-grid .btn { padding: 5px 7px; font-size: 0.88rem; }
 
 /* ============================================================================
  * Authentic In-Game NEI Recipes & BetterQuesting Pixel-Industrial Styles
@@ -1799,7 +1798,7 @@ tbody tr:hover td {
   border: 1px solid var(--border);
   background: var(--slot-bg);
   color: var(--muted);
-  font-size: 12px;
+  font-size: 0.88rem;
   cursor: pointer;
 }
 .nei-crumb:hover { border-color: var(--accent); color: var(--text); }

@@ -563,7 +563,7 @@ export default function PlannerPanel({
             <Icon name="planner" size={18} />
             <span>{isEn ? 'Production Planner & Material Tracker' : '生产计划器与缺口追踪'}</span>
           </div>
-          <div class="muted" style="font-size:12.5px">
+          <div class="muted" style="font-size:0.92rem">
             {isEn
               ? 'Persistent stage checklists with live AE2 stock vs target deficit comparison and 1-click jump to AE Ordering.'
               : '分阶段生产计划清单、AE2 实时库存与目标缺口进度对比，支持一键跳转 AE 下单补齐缺口。'}
@@ -639,7 +639,7 @@ export default function PlannerPanel({
           <h3 style="margin-top:0">{isEn ? 'Create Production Plan' : '新建生产计划'}</h3>
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-bottom:10px">
             <div class="field" style="margin-bottom:0">
-              <label class="muted" style="font-size:12px">{isEn ? 'Title *' : '计划标题 *'}</label>
+              <label class="muted" style="font-size:0.88rem">{isEn ? 'Title *' : '计划标题 *'}</label>
               <input
                 type="text"
                 placeholder={isEn ? 'e.g. Build Cleanroom + IV Assembly Line' : '例如：搭建无尘室与 IV 组装机产线'}
@@ -648,7 +648,7 @@ export default function PlannerPanel({
               />
             </div>
             <div class="field" style="margin-bottom:0">
-              <label class="muted" style="font-size:12px">{isEn ? 'Group / Stage' : '分组 / 阶段'}</label>
+              <label class="muted" style="font-size:0.88rem">{isEn ? 'Group / Stage' : '分组 / 阶段'}</label>
               <input
                 type="text"
                 list="gd-planner-group-list"
@@ -662,7 +662,7 @@ export default function PlannerPanel({
               </datalist>
             </div>
             <div class="field" style="margin-bottom:0">
-              <label class="muted" style="font-size:12px">{isEn ? 'Priority' : '优先级'}</label>
+              <label class="muted" style="font-size:0.88rem">{isEn ? 'Priority' : '优先级'}</label>
               <select
                 value={newPriority}
                 onChange={(e) => setNewPriority((e.target as HTMLSelectElement).value as PlanPriority)}
@@ -675,7 +675,7 @@ export default function PlannerPanel({
             </div>
           </div>
           <div class="field">
-            <label class="muted" style="font-size:12px">{isEn ? 'Notes' : '备注说明'}</label>
+            <label class="muted" style="font-size:0.88rem">{isEn ? 'Notes' : '备注说明'}</label>
             <textarea
               class="gd-note-area"
               rows={2}
@@ -700,7 +700,7 @@ export default function PlannerPanel({
         <div class="gd-tabbar" style="margin-bottom:10px">
           <button class={`gd-tab ${activeGroup === 'ALL' ? 'active' : ''}`} onClick={() => setActiveGroup('ALL')}>
             <span>{isEn ? 'All Groups' : '全部分组'}</span>
-            <span class="badge" style="font-size:10.5px">{plans.length}</span>
+            <span class="badge" style="font-size:0.85rem">{plans.length}</span>
           </button>
           {groups.map((g) => (
             <button
@@ -709,7 +709,7 @@ export default function PlannerPanel({
               onClick={() => setActiveGroup(g.name)}
             >
               <span>{g.name}</span>
-              <span class="badge" style="font-size:10.5px">{g.count}</span>
+              <span class="badge" style="font-size:0.85rem">{g.count}</span>
             </button>
           ))}
         </div>
@@ -814,7 +814,7 @@ export default function PlannerPanel({
                           onChange={() => handleTogglePlan(plan)}
                         />
                         <span
-                          style={`font-size:15.5px;font-weight:700;${plan.completed ? 'text-decoration:line-through;color:var(--muted)' : ''}`}
+                          style={`font-size:1.11rem;font-weight:700;${plan.completed ? 'text-decoration:line-through;color:var(--muted)' : ''}`}
                         >
                           {plan.title}
                         </span>
@@ -848,7 +848,7 @@ export default function PlannerPanel({
                     </div>
 
                     {plan.notes && (
-                      <div class="muted" style="font-size:12.5px;margin:0 0 10px 26px;white-space:pre-wrap;line-height:1.5">
+                      <div class="muted" style="font-size:0.92rem;margin:0 0 10px 26px;white-space:pre-wrap;line-height:1.5">
                         {plan.notes}
                       </div>
                     )}
@@ -861,7 +861,7 @@ export default function PlannerPanel({
                     style="background:#09111d;border:1px solid rgba(24,224,232,0.45);border-radius:9px;padding:10px 12px;margin:8px 0 10px"
                   >
                     <div class="row" style="justify-content:space-between;margin-bottom:8px">
-                      <strong style="font-size:12.5px;color:var(--cyan)">
+                      <strong style="font-size:0.92rem;color:var(--cyan)">
                         {isEn ? 'Add Target Material (Item / Fluid)' : '添加目标材料（物品 / 流体）'}
                       </strong>
                       <div class="gd-seg">
@@ -889,13 +889,13 @@ export default function PlannerPanel({
                       <div style="margin-bottom:8px">
                         <input
                           type="text"
-                          style="width:100%;padding:6px 9px;font-size:12.5px"
+                          style="width:100%;padding:6px 9px;font-size:0.92rem"
                           placeholder={isEn ? 'Search AE2 catalog to auto-fill…' : '搜索 AE2 物品/流体目录快速点选（支持拼音）…'}
                           value={catQuery}
                           onInput={(e) => setCatQuery((e.target as HTMLInputElement).value)}
                           onCompositionEnd={(e) => setCatQuery((e.target as HTMLInputElement).value)}
                         />
-                        {searchingCat && <div class="muted" style="font-size:11.5px;margin-top:4px">{isEn ? 'Searching catalog…' : '检索目录中…'}</div>}
+                        {searchingCat && <div class="muted" style="font-size:0.85rem;margin-top:4px">{isEn ? 'Searching catalog…' : '检索目录中…'}</div>}
                         {catResults.length > 0 && (
                           <div class="row" style="gap:5px;margin-top:6px;max-height:120px;overflow-y:auto">
                             {catResults.map((it) => (
@@ -908,7 +908,7 @@ export default function PlannerPanel({
                               >
                                 <StackIcon iconKey={it.iconKey} label={it.displayName} size={18} />
                                 <span>{it.displayName}</span>
-                                <span class="muted mono-sm" style="font-size:10.5px">
+                                <span class="muted mono-sm" style="font-size:0.85rem">
                                   ({formatCompactCount(it.inStock, it.unit)})
                                 </span>
                               </button>
@@ -940,7 +940,7 @@ export default function PlannerPanel({
                         value={targetAmount}
                         onInput={(e) => setTargetAmount(Math.max(1, Number((e.target as HTMLInputElement).value) || 1))}
                       />
-                      <span class="muted" style="font-size:12px">{targetType === 'fluid' ? 'mB' : isEn ? 'pcs' : '个'}</span>
+                      <span class="muted" style="font-size:0.88rem">{targetType === 'fluid' ? 'mB' : isEn ? 'pcs' : '个'}</span>
                       <button
                         type="button"
                         class="btn btn-xs primary"
@@ -979,16 +979,16 @@ export default function PlannerPanel({
                             <div class="row" style="gap:8px;min-width:0;flex:1;flex-wrap:nowrap">
                               <StackIcon iconKey={target.iconKey} label={target.displayName} size={24} />
                               <div style="min-width:0">
-                                <div style="font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                                <div style="font-weight:600;font-size:0.95rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
                                   {target.displayName}
                                 </div>
-                                <div class="muted mono-sm" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                                <div class="muted mono-sm" style="font-size:0.85rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
                                   {target.stackType === 'fluid' ? (isEn ? 'Fluid' : '流体') : isEn ? 'Item' : '物品'} · {target.key}
                                 </div>
                               </div>
                             </div>
 
-                            <div class="row" style="gap:8px;font-size:12px">
+                            <div class="row" style="gap:8px;font-size:0.88rem">
                               <span class="badge b-info mono-sm">
                                 {isEn ? 'Target' : '目标'} {formatExactCount(target.targetAmount, target.unit)}
                               </span>
@@ -1026,7 +1026,7 @@ export default function PlannerPanel({
                             <div class="ae-progress-track" style="flex:1;height:6px">
                               <div class="ae-progress-fill" style={`width:${pct}%;background:${barColor}`} />
                             </div>
-                            <span class="mono-sm muted" style="font-size:11px;min-width:38px;text-align:right">
+                            <span class="mono-sm muted" style="font-size:0.85rem;min-width:38px;text-align:right">
                               {pct}%
                             </span>
                           </div>

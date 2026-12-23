@@ -152,7 +152,7 @@ export const THEME_PRESETS: ThemePresetMeta[] = [
   {
     id: 'gtnh-soft-slate',
     category: 'soft',
-    labelZh: '柔雾石板（推荐 · 轻暗）',
+    labelZh: '柔雾石板（推荐）',
     labelEn: 'Soft Mist Slate (Recommended)',
     descZh: '柔和中炭灰 + 细腻层次，比纯黑轻盈不沉重',
     descEn: 'Balanced medium-slate tones — airy and easy on eyes',
@@ -386,6 +386,7 @@ export const DEFAULT_DASHBOARD_WIDGETS: DashboardWidgetConfig[] = [
   { id: 'w-tick-budget', type: 'tick_budget', span: 3 }
 ];
 
+const PREFS_KEY_V5 = 'griddeck_ui_prefs_v5';
 const PREFS_KEY_V4 = 'griddeck_ui_prefs_v4';
 const PREFS_KEY_V3 = 'griddeck_ui_prefs_v3';
 
@@ -400,7 +401,7 @@ export function defaultUiPrefs(): UiPrefs {
     fontPreset: 'system',
     customFontName: '',
     monoPreset: 'default',
-    fontSize: 13.5,
+    fontSize: 14,
     density: 'normal',
     browsingMode: false,
     sidebarCollapsed: false,
@@ -417,15 +418,18 @@ function isValidTheme(id: unknown): id is ThemePresetId {
 function clampFontSize(v: unknown, def: number): number {
   const n = typeof v === 'number' ? v : Number(v);
   if (!Number.isFinite(n)) return def;
-  return Math.max(12, Math.min(18, Math.round(n * 2) / 2));
+  return Math.max(12.5, Math.min(20, Math.round(n * 2) / 2));
 }
 
 export function loadUiPrefs(): UiPrefs {
   const def = defaultUiPrefs();
   try {
-    const raw = localStorage.getItem(PREFS_KEY_V4) || localStorage.getItem(PREFS_KEY_V3);
+    const rawV5 = localStorage.getItem(PREFS_KEY_V5);
+    const rawV4 = localStorage.getItem(PREFS_KEY_V4);
+    const raw = rawV5 || rawV4 || localStorage.getItem(PREFS_KEY_V3);
     if (!raw) return def;
-    const isV4 = Boolean(localStorage.getItem(PREFS_KEY_V4));
+    const isV5 = Boolean(rawV5);
+    const isV4OrNewer = Boolean(rawV5 || rawV4);
     const parsed = JSON.parse(raw) as Partial<UiPrefs>;
     const density: DensityId =
       parsed.density === 'compact' || parsed.density === 'relaxed' || parsed.density === 'normal'
@@ -434,9 +438,12 @@ export function loadUiPrefs(): UiPrefs {
           ? 'compact'
           : 'normal';
 
+    const loadedFontSize =
+      !isV5 && parsed.fontSize === 13.5 ? def.fontSize : clampFontSize(parsed.fontSize, def.fontSize);
+
     return {
       lang: parsed.lang === 'en' ? 'en' : 'zh',
-      theme: isV4 && isValidTheme(parsed.theme) ? parsed.theme : def.theme,
+      theme: isV4OrNewer && isValidTheme(parsed.theme) ? parsed.theme : def.theme,
       customColors:
         parsed.customColors && typeof parsed.customColors === 'object'
           ? { ...DEFAULT_CUSTOM_COLORS, ...parsed.customColors }
@@ -459,7 +466,7 @@ export function loadUiPrefs(): UiPrefs {
         parsed.monoPreset && MONO_PRESETS.some((m) => m.id === parsed.monoPreset)
           ? parsed.monoPreset
           : def.monoPreset,
-      fontSize: clampFontSize(parsed.fontSize, def.fontSize),
+      fontSize: loadedFontSize,
       density,
       browsingMode: Boolean(parsed.browsingMode),
       sidebarCollapsed: Boolean(parsed.sidebarCollapsed),
@@ -478,7 +485,7 @@ export function loadUiPrefs(): UiPrefs {
 
 export function saveUiPrefs(prefs: UiPrefs): void {
   try {
-    localStorage.setItem(PREFS_KEY_V4, JSON.stringify(prefs));
+    localStorage.setItem(PREFS_KEY_V5, JSON.stringify(prefs));
   } catch {
     // ignore quota errors
   }
@@ -584,7 +591,7 @@ export function applyThemeToDocument(prefs: UiPrefs): void {
   const monoDef = MONO_PRESETS.find((m) => m.id === prefs.monoPreset) || MONO_PRESETS[0];
   const rMd = Math.max(0, Math.min(12, prefs.borderRadius ?? 4));
   const rSm = Math.max(0, Math.round(rMd * 0.75));
-  const fSize = clampFontSize(prefs.fontSize, 13.5);
+  const fSize = clampFontSize(prefs.fontSize, 14);
 
   root.style.setProperty('--font-sans', sansStack);
   root.style.setProperty('--mono', monoDef.stack);

@@ -346,7 +346,7 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
       {/* Top Fleet Status Bar */}
       <div class="card" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px">
         <div class="row" style="gap:8px;flex-wrap:wrap">
-          <strong style="font-size:15px;color:var(--cyan)">✈/🚜 载具与无人机机库</strong>
+          <strong style="font-size:1.07rem;color:var(--cyan)">✈/🚜 载具与无人机机库</strong>
           <span class="badge b-info">总计 {drones.length}（空 {airCount} / 陆 {groundCount}）· 在线 {onlineCount}</span>
           <span class={`badge ${rtsAvailable ? 'b-ok' : 'b-warn'}`}>
             {rtsAvailable ? 'RTS 移动锚点已联动' : '独立运行模式（未启用 RTS）'}
@@ -376,7 +376,7 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
       {banner && (
         <div class="card" style="padding:8px 12px;border-color:var(--cyan);display:flex;justify-content:space-between;align-items:center">
           <span>{banner}</span>
-          <button class="btn" style="padding:2px 8px;font-size:12px" onClick={() => setBanner('')}>关闭</button>
+          <button class="btn" style="padding:2px 8px;font-size:0.88rem" onClick={() => setBanner('')}>关闭</button>
         </div>
       )}
 
@@ -388,7 +388,7 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
               <strong style="color:var(--amber)">🎮 陆地载具方向直控驾驶台 · {activeRover.name}</strong>
               <span class={`badge ${droneModeBadgeClass(activeRover.mode)}`}>{droneModeLabel(activeRover.mode, 'ground')}</span>
             </div>
-            <div class="muted" style="font-size:12px;line-height:1.6">
+            <div class="muted" style="font-size:0.88rem;line-height:1.6">
               坐标 <code style="color:var(--text)">维度 {activeRover.dim} ({activeRover.x.toFixed(1)}, {activeRover.y.toFixed(1)}, {activeRover.z.toFixed(1)})</code> ·
               航向 <code style="color:var(--amber)">{Math.round(activeRover.yaw)}°</code> ·
               状态：{activeRover.statusNote}（松键 0.65s 自动安全制动，自动防悬崖/熔岩/未加载区块）
@@ -448,7 +448,7 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
       <div class="card" style="padding:12px 14px;display:flex;flex-direction:column;gap:10px">
         <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
           <div class="row" style="gap:5px;flex-wrap:wrap">
-            <span class="muted" style="font-size:12px">载具编队</span>
+            <span class="muted" style="font-size:0.88rem">载具编队</span>
             {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((slot) => {
               const cnt = (groups[slot] || []).length;
               return (
@@ -464,22 +464,22 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
                 </button>
               );
             })}
-            <span class="muted" style="font-size:11.5px;margin-left:4px">（右键槽位绑定当前选中）</span>
+            <span class="muted" style="font-size:0.85rem;margin-left:4px">（右键槽位绑定当前选中）</span>
           </div>
           <span class={`badge ${selectedIds.length > 0 ? 'b-ok' : ''}`}>已选 {selectedIds.length} 台</span>
         </div>
 
         <div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end">
           <div class="field" style="margin:0;width:96px">
-            <label style="font-size:11px">目标 X</label>
+            <label style="font-size:0.85rem">目标 X</label>
             <input type="number" value={tx} onInput={(e) => setTx((e.target as HTMLInputElement).value)} />
           </div>
           <div class="field" style="margin:0;width:84px">
-            <label style="font-size:11px">高度 Y</label>
+            <label style="font-size:0.85rem">高度 Y</label>
             <input type="number" min={1} max={254} value={ty} onInput={(e) => setTy((e.target as HTMLInputElement).value)} />
           </div>
           <div class="field" style="margin:0;width:96px">
-            <label style="font-size:11px">目标 Z</label>
+            <label style="font-size:0.85rem">目标 Z</label>
             <input type="number" value={tz} onInput={(e) => setTz((e.target as HTMLInputElement).value)} />
           </div>
           <button
@@ -529,10 +529,10 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
         {patrolOpen && (
           <div class="rts-note-box" style="margin-top:4px;display:flex;flex-direction:column;gap:6px">
             <div class="row" style="justify-content:space-between">
-              <strong style="font-size:12.5px;color:var(--cyan)">循环路径点巡航（陆地载具全型号 / 空中 Mk.II 支持，最多 16 点）</strong>
+              <strong style="font-size:0.92rem;color:var(--cyan)">循环路径点巡航（陆地载具全型号 / 空中 Mk.II 支持，最多 16 点）</strong>
               <button
                 class="btn"
-                style="padding:3px 8px;font-size:11.5px"
+                style="padding:3px 8px;font-size:0.85rem"
                 onClick={() => setPatrolPoints((p) => [...p, { x: Number(tx) || 0, y: Number(ty) || 64, z: Number(tz) || 0, label: `路径点 ${p.length + 1}` }])}
               >
                 + 添加路径点
@@ -540,7 +540,7 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
             </div>
             {patrolPoints.map((wp, idx) => (
               <div key={idx} class="row" style="gap:6px;flex-wrap:wrap">
-                <span class="muted" style="width:42px;font-size:12px">#{idx + 1}</span>
+                <span class="muted" style="width:42px;font-size:0.88rem">#{idx + 1}</span>
                 <input type="number" style="width:82px" value={wp.x} onInput={(e) => {
                   const v = Number((e.target as HTMLInputElement).value);
                   setPatrolPoints((prev) => prev.map((it, i) => i === idx ? { ...it, x: v } : it));
@@ -557,7 +557,7 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
                   const v = (e.target as HTMLInputElement).value;
                   setPatrolPoints((prev) => prev.map((it, i) => i === idx ? { ...it, label: v } : it));
                 }} />
-                <button class="btn" style="padding:3px 7px;font-size:11px" onClick={() => setPatrolPoints((prev) => prev.filter((_, i) => i !== idx))}>
+                <button class="btn" style="padding:3px 7px;font-size:0.85rem" onClick={() => setPatrolPoints((prev) => prev.filter((_, i) => i !== idx))}>
                   删除
                 </button>
               </div>
@@ -577,7 +577,7 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
       {/* Mixed Air & Ground Fleet Grid */}
       {filteredDrones.length === 0 ? (
         <div class="card muted" style="padding:36px;text-align:center;line-height:1.8">
-          <div style="font-size:15px;color:var(--cyan);font-weight:700;margin-bottom:6px">暂无匹配的已部署载具</div>
+          <div style="font-size:1.07rem;color:var(--cyan);font-weight:700;margin-bottom:6px">暂无匹配的已部署载具</div>
           <div>在游戏中手持 <code>侦察无人机</code> 或 <code>重型履带巡逻/勘探车</code> 右键部署，或由管理员点击右上角 <strong>+ 投放载具</strong>。</div>
         </div>
       ) : (
@@ -593,11 +593,11 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
               >
                 <div class="row" style="justify-content:space-between;align-items:flex-start;margin-bottom:8px">
                   <div>
-                    <div style="font-weight:700;font-size:14.5px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                    <div style="font-weight:700;font-size:1.04rem;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                       <span>{gnd ? '🚜' : '✈'} {d.name}</span>
                       <span class={`badge ${gnd ? 'b-warn' : 'b-info'}`}>{gnd ? `陆地 Mk.${d.tier}` : `空中 Mk.${d.tier}`}</span>
                     </div>
-                    <div class="muted" style="font-size:11.5px;font-family:var(--mono);margin-top:2px">
+                    <div class="muted" style="font-size:0.85rem;font-family:var(--mono);margin-top:2px">
                       {d.droneId} · 所有者 {d.owner || '-'}
                     </div>
                   </div>
@@ -622,13 +622,13 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
                   {d.anchorId && (
                     <div>
                       <span class="muted">RTS 移动锚点</span>
-                      <span class="badge b-ok" style="font-size:11px">{d.anchorId}</span>
+                      <span class="badge b-ok" style="font-size:0.85rem">{d.anchorId}</span>
                     </div>
                   )}
                 </div>
 
                 <div style="margin-top:8px">
-                  <div class="row" style="justify-content:space-between;font-size:11.5px;margin-bottom:3px">
+                  <div class="row" style="justify-content:space-between;font-size:0.85rem;margin-bottom:3px">
                     <span class="muted">电池续航 {d.charging ? '⚡充电中' : ''}</span>
                     <span style="font-family:var(--mono)">{d.energyPct}% ({d.energy.toLocaleString()}/{d.maxEnergy.toLocaleString()})</span>
                   </div>
@@ -641,22 +641,22 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
                   {gnd && (
                     <button
                       class="btn primary"
-                      style="padding:3px 7px;font-size:11.5px"
+                      style="padding:3px 7px;font-size:0.85rem"
                       disabled={busy || !d.loaded}
                       onClick={() => { setSelectedIds([d.droneId]); setKbDriveActive(true); }}
                     >
                       🎮 直控
                     </button>
                   )}
-                  <button class="btn" style="padding:3px 7px;font-size:11.5px" disabled={busy || !d.loaded} onClick={() => {
+                  <button class="btn" style="padding:3px 7px;font-size:0.85rem" disabled={busy || !d.loaded} onClick={() => {
                     setTx(String(Math.round(d.x)));
                     setTy(String(Math.round(d.y)));
                     setTz(String(Math.round(d.z)));
                     setSelectedIds([d.droneId]);
                   }}>填坐标</button>
-                  <button class="btn" style="padding:3px 7px;font-size:11.5px" disabled={busy || !d.loaded} onClick={() => void sendCommand('hover', {}, [d.droneId])}>{gnd ? '驻车' : '悬停'}</button>
-                  <button class="btn" style="padding:3px 7px;font-size:11.5px" disabled={busy || !d.loaded} onClick={() => void sendCommand('rth', {}, [d.droneId])}>返航</button>
-                  <button class="btn" style="padding:3px 7px;font-size:11.5px" disabled={busy || !d.loaded} onClick={() => void handleRename(d)}>改名</button>
+                  <button class="btn" style="padding:3px 7px;font-size:0.85rem" disabled={busy || !d.loaded} onClick={() => void sendCommand('hover', {}, [d.droneId])}>{gnd ? '驻车' : '悬停'}</button>
+                  <button class="btn" style="padding:3px 7px;font-size:0.85rem" disabled={busy || !d.loaded} onClick={() => void sendCommand('rth', {}, [d.droneId])}>返航</button>
+                  <button class="btn" style="padding:3px 7px;font-size:0.85rem" disabled={busy || !d.loaded} onClick={() => void handleRename(d)}>改名</button>
                 </div>
               </div>
             );

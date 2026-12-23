@@ -703,7 +703,7 @@ export default function AePatternWorkbenchPanel({
               {mode === 'crafting' ? (isEn ? '3×3 CRAFT' : '3×3 合成') : (isEn ? '9×3 PROC' : '9×3 处理')}
             </span>
           </div>
-          <div class="muted" style="font-size:12px">
+          <div class="muted" style="font-size:0.88rem">
             {isEn
               ? 'Vanilla AE2 + AE2FC pattern authoring: recipe & network browser, in-place overwrite (0 blank patterns), cross-interface slot swap & 54-slot physical buffer.'
               : '纯原版 AE2 + AE2FC 样板工作台：左栏配方/样板检索 · 中栏原槽覆写不耗空白样板 · 右栏跨接口对调与 54 格物理缓存区。'}
@@ -767,7 +767,7 @@ export default function AePatternWorkbenchPanel({
                 {isEn ? 'Recipes' : '配方库'}
               </button>
             </div>
-            <span class="muted mono-sm" style="font-size:11px">
+            <span class="muted mono-sm" style="font-size:0.85rem">
               {leftTab === 'patterns' ? (isEn ? `${interfaces.length} IFACE` : `${interfaces.length} 个接口`) : (isEn ? '3×3 LIB' : '3×3 配方库')}
             </span>
           </div>
@@ -786,7 +786,7 @@ export default function AePatternWorkbenchPanel({
                 type="button"
                 title={isEn ? 'Clear' : '清空'}
                 onClick={() => setLeftQuery('')}
-                style="position:absolute;right:5px;top:50%;transform:translateY(-50%);border:none;background:transparent;color:var(--muted);cursor:pointer;font-size:12px;padding:2px 4px"
+                style="position:absolute;right:5px;top:50%;transform:translateY(-50%);border:none;background:transparent;color:var(--muted);cursor:pointer;font-size:0.88rem;padding:2px 4px"
               >
                 ✕
               </button>
@@ -798,7 +798,7 @@ export default function AePatternWorkbenchPanel({
           >
             {leftTab === 'patterns' ? (
               flattenedPatterns.length === 0 ? (
-                <div class="muted" style={`${RECESSED_WELL};text-align:center;padding:24px 12px;font-size:12px`}>
+                <div class="muted" style={`${RECESSED_WELL};text-align:center;padding:24px 12px;font-size:0.88rem`}>
                   {isEn ? 'No encoded patterns match query.' : '未找到匹配的网络样板'}
                 </div>
               ) : (
@@ -821,16 +821,16 @@ export default function AePatternWorkbenchPanel({
                           iconSize={24}
                         />
                         <div style="min-width:0;flex:1">
-                          <div style="font-weight:600;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                          <div style="font-weight:600;font-size:0.92rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
                             {primary?.displayName || '?'}
                             {primary && primary.count > 1 ? ` ×${formatCompactCount(primary.count, primary.unit)}` : ''}
                           </div>
-                          <div class="muted mono-sm" style="font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                          <div class="muted mono-sm" style="font-size:0.85rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
                             {group.name} · #{pattern.slot}
                           </div>
                         </div>
                       </div>
-                      <span class={`badge ${pattern.craftable ? 'b-warn' : 'b-info'}`} style="font-size:10px">
+                      <span class={`badge ${pattern.craftable ? 'b-warn' : 'b-info'}`} style="font-size:0.85rem">
                         {pattern.craftable ? (isEn ? '3×3' : '合成') : (isEn ? 'Proc' : '处理')}
                       </span>
                     </div>
@@ -839,11 +839,11 @@ export default function AePatternWorkbenchPanel({
               )
             ) : (
               searchingRecipes ? (
-                <div class="muted" style={`${RECESSED_WELL};text-align:center;padding:22px 12px;font-size:12px`}>
+                <div class="muted" style={`${RECESSED_WELL};text-align:center;padding:22px 12px;font-size:0.88rem`}>
                   {isEn ? 'Searching recipes…' : '正在检索配方…'}
                 </div>
               ) : recipes.length === 0 ? (
-                <div class="muted" style={`${RECESSED_WELL};text-align:center;padding:22px 12px;font-size:12px`}>
+                <div class="muted" style={`${RECESSED_WELL};text-align:center;padding:22px 12px;font-size:0.88rem`}>
                   {isEn ? 'Type a keyword to search recipes.' : '输入物品关键词检索配方'}
                 </div>
               ) : (
@@ -862,15 +862,15 @@ export default function AePatternWorkbenchPanel({
                         iconSize={24}
                       />
                       <div style="min-width:0;flex:1">
-                        <div style="font-weight:600;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                        <div style="font-weight:600;font-size:0.92rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
                           {rec.output?.displayName} ×{rec.output?.count || 1}
                         </div>
-                        <div class="muted" style="font-size:11px">
+                        <div class="muted" style="font-size:0.85rem">
                           {rec.shapeless ? (isEn ? 'Shapeless' : '无序') : (isEn ? 'Shaped' : '有序')} · {(rec.grid || []).length} {isEn ? 'inputs' : '格原料'}
                         </div>
                       </div>
                     </div>
-                    <span class="badge b-warn" style="font-size:10px">{isEn ? 'Load' : '载入'}</span>
+                    <span class="badge b-warn" style="font-size:0.85rem">{isEn ? 'Load' : '载入'}</span>
                   </div>
                 ))
               )
@@ -908,7 +908,7 @@ export default function AePatternWorkbenchPanel({
           {editingTarget && (
             <div
               class="gd-list-row selected"
-              style="margin-bottom:9px;font-size:12px;border-left:3px solid var(--accent)"
+              style="margin-bottom:9px;font-size:0.88rem;border-left:3px solid var(--accent)"
             >
               <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
                 {isEn ? 'In-place target:' : '原槽位编辑：'}
@@ -951,7 +951,7 @@ export default function AePatternWorkbenchPanel({
                           {cell ? (
                             <TinyIcon iconKey={cell.iconKey} label={cell.displayName} size={34} />
                           ) : (
-                            <span class="muted mono-sm" style="font-size:10.5px;opacity:0.55">{idx + 1}</span>
+                            <span class="muted mono-sm" style="font-size:0.85rem;opacity:0.55">{idx + 1}</span>
                           )}
                         </div>
                       ))}
@@ -970,7 +970,7 @@ export default function AePatternWorkbenchPanel({
                         opacity={craftPreview?.valid ? '0.92' : '0.38'}
                       />
                     </svg>
-                    <span class="mono-sm" style="font-size:9.5px;letter-spacing:0.04em">
+                    <span class="mono-sm" style="font-size:0.85rem;letter-spacing:0.04em">
                       {craftPreview?.valid ? (isEn ? 'VALID' : '有效') : '3×3'}
                     </span>
                   </div>
@@ -987,13 +987,13 @@ export default function AePatternWorkbenchPanel({
                             <span class="ae-slot-count">×{craftPreview.output.count}</span>
                           </>
                         ) : (
-                          <span class="muted" style="font-size:11px">{isEn ? 'None' : '无配方'}</span>
+                          <span class="muted" style="font-size:0.85rem">{isEn ? 'None' : '无配方'}</span>
                         )}
                       </div>
                     </div>
                     <div
                       class="muted"
-                      style="font-size:11.5px;text-align:center;max-width:112px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
+                      style="font-size:0.85rem;text-align:center;max-width:112px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
                       title={craftPreview?.output?.displayName || ''}
                     >
                       {craftPreview?.output?.displayName || (isEn ? 'Output Preview' : '合成预览')}
@@ -1001,7 +1001,7 @@ export default function AePatternWorkbenchPanel({
                   </div>
                 </div>
 
-                <div class="muted" style="text-align:center;font-size:11px;margin-top:4px">
+                <div class="muted" style="text-align:center;font-size:0.85rem;margin-top:4px">
                   {isEn
                     ? 'Click a slot to focus · Right-click to clear · Pick items from catalog below'
                     : '左键选中槽位 · 右键清空 · 从下方目录点击填入原料'}
@@ -1042,18 +1042,18 @@ export default function AePatternWorkbenchPanel({
                   onClick={() => setPickTarget('input')}
                 >
                   <div class="row" style="justify-content:space-between;margin-bottom:5px">
-                    <span class="badge b-info" style="font-size:10.5px">
+                    <span class="badge b-info" style="font-size:0.85rem">
                       {isEn ? 'INPUTS · Items & Fluids' : '输入原料（物品 / 流体 mB）'}
                     </span>
                     {pickTarget === 'input' && (
-                      <span class="mono-sm c-cyan" style="font-size:10.5px;font-weight:700">
+                      <span class="mono-sm c-cyan" style="font-size:0.85rem;font-weight:700">
                         ● {isEn ? 'ACTIVE TARGET' : '当前填入目标'}
                       </span>
                     )}
                   </div>
                   <div class="ae-proc-list">
                     {procInputs.length === 0 ? (
-                      <div class="muted" style="padding:9px;text-align:center;font-size:11.5px">
+                      <div class="muted" style="padding:9px;text-align:center;font-size:0.85rem">
                         {isEn ? 'Pick items or fluids from catalog below' : '从下方目录点击添加原料（支持物品与流体）'}
                       </div>
                     ) : (
@@ -1066,14 +1066,14 @@ export default function AePatternWorkbenchPanel({
                             boxSize={26}
                             iconSize={20}
                           />
-                          <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px">
+                          <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:0.88rem">
                             {s.displayName}
                           </span>
                           <input
                             type="number"
                             min={1}
                             max={1000000}
-                            style="width:78px;padding:3px 6px;font-size:12px"
+                            style="width:78px;padding:3px 6px;font-size:0.88rem"
                             value={s.count}
                             onClick={(e) => e.stopPropagation()}
                             onInput={(e) => {
@@ -1081,7 +1081,7 @@ export default function AePatternWorkbenchPanel({
                               setProcInputs((prev) => prev.map((it, i) => (i === idx ? { ...it, count: v } : it)));
                             }}
                           />
-                          <span class="muted mono-sm" style="width:24px;font-size:10.5px">{s.unit || (isEn ? 'ea' : '个')}</span>
+                          <span class="muted mono-sm" style="width:24px;font-size:0.85rem">{s.unit || (isEn ? 'ea' : '个')}</span>
                           <button
                             type="button"
                             class="btn btn-xs danger"
@@ -1103,7 +1103,7 @@ export default function AePatternWorkbenchPanel({
                   <div style="flex:1;height:1px;background:var(--border)" />
                   <div
                     class="row"
-                    style="gap:5px;padding:2px 9px;background:var(--slot-bg);border:1px solid var(--border-strong);border-radius:3px;color:var(--cyan);font-family:var(--mono);font-size:10.5px;font-weight:700"
+                    style="gap:5px;padding:2px 9px;background:var(--slot-bg);border:1px solid var(--border-strong);border-radius:3px;color:var(--cyan);font-family:var(--mono);font-size:0.85rem;font-weight:700"
                   >
                     <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
                       <path d="M5 1H7V7H10L6 11L2 7H5V1Z" fill="currentColor" />
@@ -1119,18 +1119,18 @@ export default function AePatternWorkbenchPanel({
                   onClick={() => setPickTarget('output')}
                 >
                   <div class="row" style="justify-content:space-between;margin-bottom:5px">
-                    <span class="badge b-warn" style="font-size:10.5px">
+                    <span class="badge b-warn" style="font-size:0.85rem">
                       {isEn ? 'OUTPUTS · Items & Fluids' : '输出产物（物品 / 流体 mB）'}
                     </span>
                     {pickTarget === 'output' && (
-                      <span class="mono-sm c-accent" style="font-size:10.5px;font-weight:700">
+                      <span class="mono-sm c-accent" style="font-size:0.85rem;font-weight:700">
                         ● {isEn ? 'ACTIVE TARGET' : '当前填入目标'}
                       </span>
                     )}
                   </div>
                   <div class="ae-proc-list">
                     {procOutputs.length === 0 ? (
-                      <div class="muted" style="padding:9px;text-align:center;font-size:11.5px">
+                      <div class="muted" style="padding:9px;text-align:center;font-size:0.85rem">
                         {isEn ? 'Click Outputs and pick catalog items below' : '点击此处或上方「产物」后从下方目录添加产物'}
                       </div>
                     ) : (
@@ -1143,14 +1143,14 @@ export default function AePatternWorkbenchPanel({
                             boxSize={26}
                             iconSize={20}
                           />
-                          <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px">
+                          <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:0.88rem">
                             {s.displayName}
                           </span>
                           <input
                             type="number"
                             min={1}
                             max={1000000}
-                            style="width:78px;padding:3px 6px;font-size:12px"
+                            style="width:78px;padding:3px 6px;font-size:0.88rem"
                             value={s.count}
                             onClick={(e) => e.stopPropagation()}
                             onInput={(e) => {
@@ -1158,7 +1158,7 @@ export default function AePatternWorkbenchPanel({
                               setProcOutputs((prev) => prev.map((it, i) => (i === idx ? { ...it, count: v } : it)));
                             }}
                           />
-                          <span class="muted mono-sm" style="width:24px;font-size:10.5px">{s.unit || (isEn ? 'ea' : '个')}</span>
+                          <span class="muted mono-sm" style="width:24px;font-size:0.85rem">{s.unit || (isEn ? 'ea' : '个')}</span>
                           <button
                             type="button"
                             class="btn btn-xs danger"
@@ -1182,7 +1182,7 @@ export default function AePatternWorkbenchPanel({
           <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px">
             <div
               class="row"
-              style="gap:12px;font-size:12px;background:var(--slot-bg);border:1px solid var(--border);border-radius:3px;padding:6px 9px"
+              style="gap:12px;font-size:0.88rem;background:var(--slot-bg);border:1px solid var(--border);border-radius:3px;padding:6px 9px"
             >
               <label class="row" style="gap:5px;cursor:pointer">
                 <input type="checkbox" checked={substitute} onChange={(e) => setSubstitute((e.target as HTMLInputElement).checked)} />
@@ -1217,7 +1217,7 @@ export default function AePatternWorkbenchPanel({
           {/* Inline Catalog Picker */}
           <div style="border-top:1px solid var(--border);padding-top:10px">
             <div class="row" style="justify-content:space-between;margin-bottom:6px;gap:6px">
-              <span class="muted" style="font-size:12px;font-weight:600">
+              <span class="muted" style="font-size:0.88rem;font-weight:600">
                 {isEn ? 'Catalog Picker (Click to add)' : '物品/流体目录选择器（点击填入）'}
               </span>
               {mode === 'processing' && (
@@ -1248,14 +1248,14 @@ export default function AePatternWorkbenchPanel({
                   type="button"
                   title={isEn ? 'Clear' : '清空'}
                   onClick={() => setCatQuery('')}
-                  style="position:absolute;right:5px;top:50%;transform:translateY(-50%);border:none;background:transparent;color:var(--muted);cursor:pointer;font-size:12px;padding:2px 4px"
+                  style="position:absolute;right:5px;top:50%;transform:translateY(-50%);border:none;background:transparent;color:var(--muted);cursor:pointer;font-size:0.88rem;padding:2px 4px"
                 >
                   ✕
                 </button>
               )}
             </div>
             {searchingCat ? (
-              <div class="muted" style={`${RECESSED_WELL};font-size:12px;text-align:center;padding:12px`}>
+              <div class="muted" style={`${RECESSED_WELL};font-size:0.88rem;text-align:center;padding:12px`}>
                 {isEn ? 'Searching…' : '检索中…'}
               </div>
             ) : (
@@ -1289,7 +1289,7 @@ export default function AePatternWorkbenchPanel({
           <div class="card" style="margin-bottom:0;min-width:0">
             <div class="row" style="justify-content:space-between;margin-bottom:8px;gap:6px">
               <div class="row" style="gap:6px">
-                <h3 style="margin:0;font-size:14.5px">{isEn ? 'ME Interfaces' : 'ME 接口槽位'}</h3>
+                <h3 style="margin:0;font-size:1.04rem">{isEn ? 'ME Interfaces' : 'ME 接口槽位'}</h3>
                 <span class="badge b-info">{interfaces.length}</span>
               </div>
               {canEdit && (
@@ -1308,7 +1308,7 @@ export default function AePatternWorkbenchPanel({
 
             {swapMode && (
               <div
-                style="font-size:11.5px;margin-bottom:8px;padding:6px 9px;background:var(--accent-dim);border:1px solid var(--accent);border-left:3px solid var(--accent);border-radius:3px;color:var(--text)"
+                style="font-size:0.85rem;margin-bottom:8px;padding:6px 9px;background:var(--accent-dim);border:1px solid var(--accent);border-left:3px solid var(--accent);border-radius:3px;color:var(--text)"
               >
                 {swapSource
                   ? (isEn ? `Source: ${swapSource.interfaceName} #${swapSource.slot} → Click any target slot.` : `已选源槽位：${swapSource.interfaceName} #${swapSource.slot} → 点击目标槽位完成对调/移动`)
@@ -1329,7 +1329,7 @@ export default function AePatternWorkbenchPanel({
                   type="button"
                   title={isEn ? 'Clear' : '清空'}
                   onClick={() => setIfaceQuery('')}
-                  style="position:absolute;right:5px;top:50%;transform:translateY(-50%);border:none;background:transparent;color:var(--muted);cursor:pointer;font-size:12px;padding:2px 4px"
+                  style="position:absolute;right:5px;top:50%;transform:translateY(-50%);border:none;background:transparent;color:var(--muted);cursor:pointer;font-size:0.88rem;padding:2px 4px"
                 >
                   ✕
                 </button>
@@ -1340,7 +1340,7 @@ export default function AePatternWorkbenchPanel({
               style="max-height:340px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding:6px;background:var(--panel-alt);border:1px solid var(--border);border-radius:3px"
             >
               {filteredInterfaces.length === 0 ? (
-                <div class="muted" style={`${RECESSED_WELL};text-align:center;padding:20px;font-size:12px`}>
+                <div class="muted" style={`${RECESSED_WELL};text-align:center;padding:20px;font-size:0.88rem`}>
                   {isEn ? 'No ME Interfaces found.' : '未发现 ME 接口'}
                 </div>
               ) : (
@@ -1358,14 +1358,14 @@ export default function AePatternWorkbenchPanel({
                       <div class="row" style="justify-content:space-between;margin-bottom:6px;gap:6px">
                         <div style="cursor:pointer;min-width:0;flex:1" onClick={() => setSelectedInterfaceId(g.interfaceId)}>
                           <div class="row" style="gap:6px">
-                            <strong style="font-size:12.5px">{g.name}</strong>
+                            <strong style="font-size:0.92rem">{g.name}</strong>
                             {isSelGroup && (
-                              <span class="badge b-warn" style="font-size:9.5px">
+                              <span class="badge b-warn" style="font-size:0.85rem">
                                 {isEn ? 'TARGET' : '目标接口'}
                               </span>
                             )}
                           </div>
-                          <div class="muted mono-sm" style="font-size:10.5px;margin-top:2px">
+                          <div class="muted mono-sm" style="font-size:0.85rem;margin-top:2px">
                             {isEn ? `Dim ${g.dim}` : `维度 ${g.dim}`} ({g.x}, {g.y}, {g.z}) · {isEn ? 'Free' : '空槽'} {g.freeSlots}
                           </div>
                         </div>
@@ -1416,7 +1416,7 @@ export default function AePatternWorkbenchPanel({
                                   />
                                   <span
                                     class="ae-badge-craft"
-                                    style={`font-size:9px;left:2px;top:0;color:${pat.craftable ? 'var(--accent)' : 'var(--cyan)'}`}
+                                    style={`font-size:0.85rem;left:2px;top:0;color:${pat.craftable ? 'var(--accent)' : 'var(--cyan)'}`}
                                   >
                                     {pat.craftable ? '合' : '处'}
                                   </span>
@@ -1425,7 +1425,7 @@ export default function AePatternWorkbenchPanel({
                                   </span>
                                 </>
                               ) : (
-                                <span class="muted mono-sm" style="font-size:9.5px;opacity:0.5">{slotIdx}</span>
+                                <span class="muted mono-sm" style="font-size:0.85rem;opacity:0.5">{slotIdx}</span>
                               )}
                             </div>
                           );
@@ -1454,20 +1454,20 @@ export default function AePatternWorkbenchPanel({
           <div class="card" style="margin-bottom:0;min-width:0">
             <div class="row" style="justify-content:space-between;margin-bottom:6px">
               <div class="row" style="gap:6px">
-                <h3 style="margin:0;font-size:14.5px">{isEn ? '54-Slot Physical Pattern Buffer' : '54 格跨接口物理样板缓存区'}</h3>
+                <h3 style="margin:0;font-size:1.04rem">{isEn ? '54-Slot Physical Pattern Buffer' : '54 格跨接口物理样板缓存区'}</h3>
                 <span class={`gd-pill ${bufferEntries.length >= bufferCap ? 'pill-err' : 'pill-ok'}`}>
                   {bufferEntries.length} / {bufferCap}
                 </span>
               </div>
             </div>
-            <div class="muted" style="font-size:11.5px;margin-bottom:8px">
+            <div class="muted" style="font-size:0.85rem;margin-bottom:8px">
               {isEn
                 ? `Right-click any interface pattern to Stash physically (no duplication). Click Pop to insert into: ${selectedIfaceObj?.name || 'select interface above'}.`
                 : `右键任意接口样板可物理移入此缓存（绝不复制）；点击「写回」将插入当前选中接口：${selectedIfaceObj?.name || '请先在上方选中接口'}。`}
             </div>
 
             {bufferEntries.length === 0 ? (
-              <div class="muted" style={`${RECESSED_WELL};text-align:center;padding:18px;font-size:12px`}>
+              <div class="muted" style={`${RECESSED_WELL};text-align:center;padding:18px;font-size:0.88rem`}>
                 {isEn ? 'Buffer is empty (0 / 54).' : '物理缓存区为空（0 / 54）'}
               </div>
             ) : (
@@ -1485,10 +1485,10 @@ export default function AePatternWorkbenchPanel({
                         iconSize={22}
                       />
                       <div style="min-width:0;flex:1">
-                        <div style="font-weight:600;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                        <div style="font-weight:600;font-size:0.88rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
                           {buf.primaryOutputName || buf.primaryOutputKey}
                         </div>
-                        <div class="muted mono-sm" style="font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                        <div class="muted mono-sm" style="font-size:0.85rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
                           {isEn ? 'From' : '源自'}: {buf.sourceInterfaceName || '?'} #{buf.sourceSlot}
                         </div>
                       </div>

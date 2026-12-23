@@ -272,13 +272,13 @@ export function AeCraftingTermPanel({ bridgeId, items, access, isOp, onToggleOve
                       <span class="ae-slot-count" style="font-size:10px">#{idx + 1}</span>
                     </>
                   ) : (
-                    <span class="muted" style="font-size:11px">{idx + 1}</span>
+                    <span class="muted" style="font-size:0.85rem">{idx + 1}</span>
                   )}
                 </div>
               ))}
             </div>
 
-            <div style="font-size:24px;color:var(--cyan)">➜</div>
+            <div style="font-size:1.71rem;color:var(--cyan)">➜</div>
 
             <div style="display:flex;flex-direction:column;align-items:center;gap:6px;min-width:170px">
               <div class={`ae-slot ${preview?.valid ? 'pinned' : ''}`} style="width:74px;height:74px">
@@ -293,7 +293,7 @@ export function AeCraftingTermPanel({ bridgeId, items, access, isOp, onToggleOve
                     <span class="ae-slot-count">×{preview.output.count}</span>
                   </>
                 ) : (
-                  <span class="muted" style="font-size:11px">无配方</span>
+                  <span class="muted" style="font-size:0.85rem">无配方</span>
                 )}
               </div>
               <div style="font-weight:700;text-align:center">
@@ -305,11 +305,11 @@ export function AeCraftingTermPanel({ bridgeId, items, access, isOp, onToggleOve
                 </span>
               )}
               {preview?.containersReturned && preview.containersReturned.length > 0 && (
-                <span class="badge b-info" style="font-size:11px">
+                <span class="badge b-info" style="font-size:0.85rem">
                   返还容器/工具：{preview.containersReturned.map((c) => c.displayName).join('、')}
                 </span>
               )}
-              {preview?.error && <span class="muted" style="color:var(--red);font-size:12px">{preview.error}</span>}
+              {preview?.error && <span class="muted" style="color:var(--red);font-size:0.88rem">{preview.error}</span>}
             </div>
           </div>
 
@@ -391,7 +391,7 @@ export function AeCraftingTermPanel({ bridgeId, items, access, isOp, onToggleOve
                         {r.output.displayName} ×{r.output.count}{' '}
                         {r.craftableInMe ? <span class="badge b-ok">ME 可做</span> : <span class="badge">缺料</span>}
                       </div>
-                      <div class="muted" style="font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                      <div class="muted" style="font-size:0.85rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
                         原料：{r.grid.map((g) => g.displayName).slice(0, 5).join(' + ')}
                       </div>
                     </div>

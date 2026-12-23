@@ -324,7 +324,9 @@ public final class HttpStaticHandler {
             resp.headers().set(HttpHeaders.Names.VARY, HttpHeaders.Names.ACCEPT_ENCODING);
         }
         if (cleanPath.endsWith(".html")) {
-            resp.headers().set(HttpHeaders.Names.CACHE_CONTROL, "no-cache");
+            resp.headers().set(HttpHeaders.Names.CACHE_CONTROL, "no-store, no-cache, must-revalidate");
+            resp.headers().set(HttpHeaders.Names.PRAGMA, "no-cache");
+            resp.headers().set(HttpHeaders.Names.EXPIRES, "0");
         } else {
             resp.headers().set(HttpHeaders.Names.CACHE_CONTROL, "public, max-age=31536000, immutable");
         }

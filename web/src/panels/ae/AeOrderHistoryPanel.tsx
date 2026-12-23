@@ -71,7 +71,7 @@ export function AeOrderHistoryPanel({ bridgeId, canCraft, onReorder, onNotify }:
           <span class="badge b-info">{orders.length} 条记录</span>
         </div>
         <div class="row">
-          <label class="row" style="gap:5px;font-size:13px;cursor:pointer">
+          <label class="row" style="gap:5px;font-size:0.95rem;cursor:pointer">
             <input
               type="checkbox"
               checked={onlyCurrent}
@@ -102,7 +102,7 @@ export function AeOrderHistoryPanel({ bridgeId, canCraft, onReorder, onNotify }:
             <tbody>
               {orders.map((o) => (
                 <tr key={o.id}>
-                  <td class="muted" style="font-size:12px;white-space:nowrap">{formatTime(o.ts)}</td>
+                  <td class="muted" style="font-size:0.88rem;white-space:nowrap">{formatTime(o.ts)}</td>
                   <td>
                     <div class="row" style="gap:6px">
                       {o.iconKey && (

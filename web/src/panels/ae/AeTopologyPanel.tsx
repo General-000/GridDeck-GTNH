@@ -592,7 +592,7 @@ export default function AeTopologyPanel({ lang, selectedNetworkId, onSelectNetwo
             <Icon name="topology" size={18} />
             <span>{isEn ? 'AE2 Network Topology (4-View Inspector)' : 'AE2 网络拓扑分析中心（4 视图）'}</span>
           </div>
-          <div class="muted" style="font-size:12.5px">
+          <div class="muted" style="font-size:0.92rem">
             {isEn
               ? 'Channel budget diagram, chunk spatial zones, P2P tunnel frequency table (CSV export), and 2D AE overlay map with 3D RTS jump.'
               : '频道预算逻辑图、区块空间分区、P2P 频率配对表（支持 CSV 导出）与 2D 世界地图 AE 透视层，全视图支持一键 3D RTS 定位。'}
@@ -684,7 +684,7 @@ export default function AeTopologyPanel({ lang, selectedNetworkId, onSelectNetwo
           <div class="row" style="justify-content:space-between;margin-bottom:10px">
             <div>
               <h3 style="margin:0">{isEn ? 'Channel Budget Logical Hierarchy' : 'ME 频道预算逻辑流向图'}</h3>
-              <div class="muted" style="font-size:12px">
+              <div class="muted" style="font-size:0.88rem">
                 {isEn
                   ? 'Controller Core → 32-Ch Dense Trunks → 4×8 Smart Lanes → Role Pods. Click any Role Pod to inspect devices & jump to 3D RTS.'
                   : 'ME 控制器核心 → 32 频道致密干线 → 4×8 智能车道 → 设备角色舱。点击任意角色舱展开右侧设备清单并支持 3D 定位。'}
@@ -881,7 +881,7 @@ export default function AeTopologyPanel({ lang, selectedNetworkId, onSelectNetwo
                       <strong class="mono-sm" style="color:var(--cyan)">
                         {isEn ? `Dim ${z.dim} · Chunk (${z.chunkX}, ${z.chunkZ})` : `维度 ${z.dim} · 区块 (${z.chunkX}, ${z.chunkZ})`}
                       </strong>
-                      <div class="muted mono-sm" style="font-size:11.5px">
+                      <div class="muted mono-sm" style="font-size:0.85rem">
                         {isEn ? 'Center' : '中心'}: ({z.centerX}, {z.centerY}, {z.centerZ})
                       </div>
                     </div>
@@ -897,14 +897,14 @@ export default function AeTopologyPanel({ lang, selectedNetworkId, onSelectNetwo
                       <span
                         key={role}
                         class="badge"
-                        style={`font-size:11px;border-color:${roleColor(role)}66;color:${roleColor(role)}`}
+                        style={`font-size:0.85rem;border-color:${roleColor(role)}66;color:${roleColor(role)}`}
                       >
                         {roleLabel(role, isEn)} ×{cnt}
                       </span>
                     ))}
                   </div>
 
-                  {z.summary && <div class="muted" style="font-size:12px;margin-bottom:8px">{z.summary}</div>}
+                  {z.summary && <div class="muted" style="font-size:0.88rem;margin-bottom:8px">{z.summary}</div>}
 
                   <div class="row" style="justify-content:flex-end">
                     {onFocusInRts && (
@@ -971,7 +971,7 @@ export default function AeTopologyPanel({ lang, selectedNetworkId, onSelectNetwo
                     <tr key={`${pair.freq}-${idx}`}>
                       <td>
                         <code class="c-cyan" style="font-weight:700">{pair.freq}</code>
-                        {pair.customName && <div class="muted" style="font-size:11.5px;margin-top:2px">{pair.customName}</div>}
+                        {pair.customName && <div class="muted" style="font-size:0.85rem;margin-top:2px">{pair.customName}</div>}
                         <div style="margin-top:4px">
                           <span class={`gd-pill ${pair.bound ? 'pill-ok' : 'pill-warn'}`}>
                             {pair.bound ? (isEn ? 'Paired' : '已配对') : (isEn ? 'Unpaired' : '单端未配对')}
@@ -985,7 +985,7 @@ export default function AeTopologyPanel({ lang, selectedNetworkId, onSelectNetwo
                         ) : (
                           <div style="display:flex;flex-direction:column;gap:5px">
                             {pair.inputs.map((ep, ei) => (
-                              <div key={ei} class="row" style="justify-content:space-between;font-size:12px">
+                              <div key={ei} class="row" style="justify-content:space-between;font-size:0.88rem">
                                 <span class="mono-sm">
                                   {isEn ? `Dim ${ep.dim}` : `维度 ${ep.dim}`} ({ep.x}, {ep.y}, {ep.z})
                                   {ep.customName ? ` · ${ep.customName}` : ''}
@@ -1010,7 +1010,7 @@ export default function AeTopologyPanel({ lang, selectedNetworkId, onSelectNetwo
                         ) : (
                           <div style="display:flex;flex-direction:column;gap:5px">
                             {pair.outputs.map((ep, ei) => (
-                              <div key={ei} class="row" style="justify-content:space-between;font-size:12px">
+                              <div key={ei} class="row" style="justify-content:space-between;font-size:0.88rem">
                                 <span class="mono-sm">
                                   {isEn ? `Dim ${ep.dim}` : `维度 ${ep.dim}`} ({ep.x}, {ep.y}, {ep.z})
                                   {ep.customName ? ` · ${ep.customName}` : ''}
@@ -1060,7 +1060,7 @@ export default function AeTopologyPanel({ lang, selectedNetworkId, onSelectNetwo
               )}
             </div>
 
-            <div class="row" style="gap:10px;font-size:12.5px">
+            <div class="row" style="gap:10px;font-size:0.92rem">
               <label class="row" style="gap:6px">
                 <span class="muted">{isEn ? 'AE Overlay Opacity' : 'AE 透视层透明度'}: {overlayOpacity}%</span>
                 <input
@@ -1210,7 +1210,7 @@ export default function AeTopologyPanel({ lang, selectedNetworkId, onSelectNetwo
       {(selectedPod || selectedMapDev) && (
         <div class="drawer">
           <div class="row" style="justify-content:space-between;margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid var(--border)">
-            <strong style="font-size:15px;color:var(--cyan)">
+            <strong style="font-size:1.07rem;color:var(--cyan)">
               {selectedPod
                 ? `${roleLabel(selectedPod.role, isEn)} (${selectedPod.count})`
                 : selectedMapDev!.name}
@@ -1234,13 +1234,13 @@ export default function AeTopologyPanel({ lang, selectedNetworkId, onSelectNetwo
                 selectedPod.devices.map((dev, idx) => (
                   <div key={`${dev.dim}:${dev.x}:${dev.y}:${dev.z}:${idx}`} class="gd-list-row" style="flex-direction:column;align-items:stretch;gap:5px">
                     <div class="row" style="justify-content:space-between">
-                      <strong style="font-size:13px">{dev.name}</strong>
+                      <strong style="font-size:0.95rem">{dev.name}</strong>
                       <span class={`gd-pill ${dev.meetsChannel ? (dev.active ? 'pill-ok' : 'pill-warn') : 'pill-err'}`}>
                         {!dev.meetsChannel ? (isEn ? 'No Ch' : '缺频道') : dev.active ? `${dev.usedChannels} ${isEn ? 'ch' : '频道'}` : (isEn ? 'Offline' : '离线')}
                       </span>
                     </div>
                     <div class="row" style="justify-content:space-between">
-                      <code class="muted" style="font-size:11.5px">{isEn ? `Dim ${dev.dim}` : `维度 ${dev.dim}`} ({dev.x}, {dev.y}, {dev.z})</code>
+                      <code class="muted" style="font-size:0.85rem">{isEn ? `Dim ${dev.dim}` : `维度 ${dev.dim}`} ({dev.x}, {dev.y}, {dev.z})</code>
                       {onFocusInRts && (
                         <button
                           class="btn btn-xs primary"
@@ -1257,7 +1257,7 @@ export default function AeTopologyPanel({ lang, selectedNetworkId, onSelectNetwo
           )}
 
           {selectedMapDev && (
-            <div style="display:flex;flex-direction:column;gap:10px;font-size:13px">
+            <div style="display:flex;flex-direction:column;gap:10px;font-size:0.95rem">
               <div class="row" style="gap:6px">
                 <span class="badge" style={`border-color:${roleColor(selectedMapDev.role)};color:${roleColor(selectedMapDev.role)}`}>
                   {roleLabel(selectedMapDev.role, isEn)}
@@ -1297,12 +1297,12 @@ export default function AeTopologyPanel({ lang, selectedNetworkId, onSelectNetwo
 
               {selectedMapDev.coords.length > 1 && (
                 <div>
-                  <div class="muted" style="font-size:12px;margin-bottom:6px">
+                  <div class="muted" style="font-size:0.88rem;margin-bottom:6px">
                     {isEn ? `Cluster Blocks (${selectedMapDev.coords.length})` : `聚合方块明细 (${selectedMapDev.coords.length})`}
                   </div>
                   <div style="max-height:220px;overflow-y:auto;display:flex;flex-direction:column;gap:4px">
                     {selectedMapDev.coords.slice(0, 40).map((c, idx) => (
-                      <div key={idx} class="gd-list-row" style="font-size:11.5px;padding:4px 8px">
+                      <div key={idx} class="gd-list-row" style="font-size:0.85rem;padding:4px 8px">
                         <code class="muted">({c.x}, {c.y}, {c.z})</code>
                         {onFocusInRts && (
                           <button

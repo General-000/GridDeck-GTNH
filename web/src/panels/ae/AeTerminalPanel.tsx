@@ -514,7 +514,7 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
                         type="button"
                         title="清空搜索"
                         onClick={() => { setQuery(''); setPage(1); }}
-                        style="position:absolute;right:5px;top:50%;transform:translateY(-50%);border:none;background:transparent;color:var(--muted);cursor:pointer;font-size:12px;padding:2px 4px"
+                        style="position:absolute;right:5px;top:50%;transform:translateY(-50%);border:none;background:transparent;color:var(--muted);cursor:pointer;font-size:0.88rem;padding:2px 4px"
                       >
                         ✕
                       </button>
@@ -552,7 +552,7 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
 
                 <div class="row" style="gap:6px">
                   <select
-                    style="padding:4px 8px;font-size:12px"
+                    style="padding:4px 8px;font-size:0.88rem"
                     value={sortBy}
                     onChange={(e) => setSortBy((e.target as HTMLSelectElement).value as 'count' | 'name' | 'flow')}
                   >
@@ -587,13 +587,13 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
               </div>
 
               {/* Compact Terminal Status Readout */}
-              <div class="row" style="justify-content:space-between;margin-bottom:8px;font-size:11.5px">
+              <div class="row" style="justify-content:space-between;margin-bottom:8px;font-size:0.85rem">
                 <span class="muted mono-sm">
                   {loading
                     ? '同步 ME 存储中…'
                     : `显示 ${displayedItems.length} / ${totalStoredCount} 项${pinnedKeys.size > 0 ? ` · 置顶 ${pinnedKeys.size}` : ''}`}
                 </span>
-                <span class="muted" style="font-size:11.5px">
+                <span class="muted" style="font-size:0.85rem">
                   提示：中键快速下单 · 右键操作菜单
                 </span>
               </div>
