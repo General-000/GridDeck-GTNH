@@ -19,7 +19,7 @@ All notable changes to **GridDeck（网格中枢）** are documented in this fil
   - 配方采集上限提升至 **120,000** 条（300 分块）并引入核心 GT5U 机器优先配额，内置 110+ 原版与 GT5U 机器中文映射表与无重建动态汉化叠加。
   - 新增精确 NEI 检索接口 `ext.recipe.lookup`（支持精确 `itemKey`、通配 meta、机器分类计数 `categoryCounts` 与实时中文/图标排队）；前端全面修复右侧窄屏溢出，实现左键 **`R` 查合成** / 右键 **`U` 查用途** / `Backspace` 历史面包屑栈、**真 3×3 工作台合成格**、熔炉卡片、GT5U 电压等级/耗时/总 EU/高炉炉温 `K`/催化剂 `C#N`/概率 `%` 徽章，以及任务书/AE/计划器一键双向跳转。
 
-## [2.0.0] - 2026-12-22 (Wave 5 · GridDeck 2.0 正式稳定版：纯 GTNH 2.9.0 原版全栈完工 · `ext.ai` 多模型 AI 工业指挥官 + 确认制全栈工具流 + 离线 PWA)
+## [2.0.0] - 2026-12-22 (Wave 5 · GridDeck 2.0 公开测试版：纯 GTNH 2.9.0 原版全栈功能落地 · `ext.ai` 多模型 AI 工业指挥官 + 确认制全栈工具流 + 离线 PWA)
 
 ### Added & Changed
 - **全新独立扩展 `ext.ai`（多模型 AI 工业指挥官 · 零跨扩展 Java 导入 · 零外链依赖）**：
@@ -32,7 +32,7 @@ All notable changes to **GridDeck（网格中枢）** are documented in this fil
   - **强制服务端二次确认制写操作 (`PendingConfirmation`)**：所有写操作（`ae_craft` 批量下单、`ae_withdraw` 在线玩家取货含背包满原子回滚入 AE、`plan_create`/`plan_complete`、`vehicle_dispatch` 载具巡检/悬停）必须经由 5 分钟一次性用户绑定 `confirmToken` 显式确认后执行，访客与浏览模式全面禁写。
 - **管理控制台联动与离线 PWA**：
   - 管理控制台「性能分析」页新增 **「🤖 AI 瓶颈解读」** 快捷入口，一键携带当前热点采样报告跳转 AI 指挥官分析卡顿根因。
-  - 新增零外链离线 PWA 清单 `manifest.webmanifest`（内嵌 SVG 图标零 404）与移动端小屏响应式适配，20+2 侧边栏入口 100% 正式启用。
+  - 新增零外链离线 PWA 清单 `manifest.webmanifest`（内嵌 SVG 图标零 404）与移动端小屏响应式适配，20+2 侧边栏入口全部接入可用。
 
 ---
 
