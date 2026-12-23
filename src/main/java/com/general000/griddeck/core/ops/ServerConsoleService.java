@@ -31,6 +31,7 @@ import net.minecraft.world.World;
 
 import org.apache.logging.log4j.Logger;
 
+import com.general000.griddeck.core.audit.AuditLogger;
 import com.general000.griddeck.core.config.CoreConfig;
 import com.general000.griddeck.core.scheduler.CoreScheduler;
 import com.google.gson.Gson;
@@ -78,12 +79,17 @@ public final class ServerConsoleService {
     private final CoreScheduler scheduler;
     private final List<CommandPreset> presets = new ArrayList<CommandPreset>();
     private final Deque<AuditEntry> auditLog = new ArrayDeque<AuditEntry>();
+    private volatile AuditLogger auditLogger;
     private File presetsFile;
 
     public ServerConsoleService(Logger log, CoreConfig config, CoreScheduler scheduler) {
         this.log = log;
         this.config = config;
         this.scheduler = scheduler;
+    }
+
+    public void setAuditLogger(AuditLogger auditLogger) {
+        this.auditLogger = auditLogger;
     }
 
     public synchronized void init(File configDir) {
@@ -351,6 +357,12 @@ public final class ServerConsoleService {
         auditLog.addFirst(e);
         while (auditLog.size() > MAX_AUDIT_ENTRIES) {
             auditLog.removeLast();
+        }
+        AuditLogger al = auditLogger;
+        if (al != null) {
+            String action = dangerous ? "console.exec.dangerous" : "console.exec";
+            String details = "durationMs=" + durationMs + (preview != null && !preview.isEmpty() ? (" " + preview) : "");
+            al.record("console", e.operator, "", action, command, details, ok);
         }
     }
 

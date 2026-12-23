@@ -3,8 +3,10 @@ package com.general000.griddeck.ext.vehicle;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
@@ -43,6 +45,7 @@ public final class VehicleExtension implements GridDeckExtension {
 
     private static volatile boolean registered = false;
 
+    private volatile boolean serverOnlyDegraded = false;
     private VehicleSettingsStore settingsStore;
     private VehicleWorldBridge worldBridge;
     private VehicleRtsAnchorSync anchorSync;
@@ -69,12 +72,20 @@ public final class VehicleExtension implements GridDeckExtension {
     }
 
     @Override
+    public boolean defaultEnabled() {
+        return false;
+    }
+
+    @Override
     public Set<String> optional() {
         return new LinkedHashSet<String>(Arrays.asList("rts.anchor.v1", "rts.marker.v1"));
     }
 
     @Override
     public void onRegister(RegistrationContext reg) {
+        if (reg != null && reg.isServerOnlyMode()) {
+            return;
+        }
         if (!registered) {
             registered = true;
             ItemScoutDrone item = new ItemScoutDrone();
@@ -89,6 +100,21 @@ public final class VehicleExtension implements GridDeckExtension {
 
     @Override
     public void onEnable(GridDeckContext ctx) {
+        if (ctx.isServerOnlyMode()) {
+            this.serverOnlyDegraded = true;
+            ctx.reportBridgeHealth(
+                "vehicle_entities",
+                "SKIPPED",
+                "serverOnlyMode",
+                "Skipped custom vehicle entities/items for vanilla client compatibility");
+            if (ctx.logger() != null) {
+                ctx.logger().info(
+                    "[ext.vehicle] compat.serverOnlyMode=true: custom vehicle entities/items skipped; running in noop mode.");
+            }
+            registerServerOnlyNoopHandlers(ctx);
+            return;
+        }
+        this.serverOnlyDegraded = false;
         this.settingsStore = new VehicleSettingsStore(ctx.dataDir(), ctx.logger());
         this.worldBridge = new Vehicle1_7_WorldBridge(ctx.logger());
         this.anchorSync = new VehicleRtsAnchorSync(ctx);
@@ -178,6 +204,71 @@ public final class VehicleExtension implements GridDeckExtension {
         });
 
         coordinator.start();
+        ctx.reportBridgeHealth(
+            "vehicle_entities",
+            "ACTIVE",
+            "mc1.7.10",
+            "ScoutDrone & GroundRover entities registered");
+    }
+
+    private void registerServerOnlyNoopHandlers(GridDeckContext ctx) {
+        ctx.contracts().provideWithContext("fleet", 1, ExecutionMode.MAIN_THREAD, (callCtx, payload) -> {
+            String action = "list";
+            if (payload instanceof Map) {
+                Object a = ((Map<?, ?>) payload).get("action");
+                if (a != null) action = String.valueOf(a).trim();
+            }
+            if ("list".equalsIgnoreCase(action)) {
+                return CompletableFuture.completedFuture(ContractResult.ok(emptyServerOnlyFleet()));
+            }
+            return CompletableFuture.completedFuture(ContractResult.error(
+                "server_only_mode",
+                "serverOnlyMode 已跳过自定义载具实体注册，无法调度实体载具"));
+        });
+
+        ctx.contracts().provide("ops.refresh", 1, ExecutionMode.MAIN_THREAD, payload -> {
+            ctx.recordCacheCount("vehicles", 0);
+            Map<String, Object> m = new LinkedHashMap<String, Object>();
+            m.put("vehicles", Integer.valueOf(0));
+            m.put("serverOnlyMode", Boolean.TRUE);
+            return CompletableFuture.completedFuture(ContractResult.ok(m));
+        });
+
+        ctx.registerHandler("fleet.list", (sid, user, op, payload) -> emptyServerOnlyFleet());
+        ctx.registerHandler("drone.spawn", (sid, user, op, payload) -> serverOnlyWriteRejected());
+        ctx.registerHandler("vehicle.drive", (sid, user, op, payload) -> serverOnlyWriteRejected());
+        ctx.registerHandler("drone.command", (sid, user, op, payload) -> serverOnlyWriteRejected());
+        ctx.registerHandler("drone.rename", (sid, user, op, payload) -> serverOnlyWriteRejected());
+        ctx.registerHandler("settings.get", (sid, user, op, payload) -> {
+            Map<String, Object> m = new LinkedHashMap<String, Object>();
+            m.put("serverOnlyMode", Boolean.TRUE);
+            m.put("degraded", Boolean.TRUE);
+            return m;
+        });
+        ctx.registerHandler("settings.set", (sid, user, op, payload) -> serverOnlyWriteRejected());
+    }
+
+    private static Map<String, Object> emptyServerOnlyFleet() {
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        out.put("ok", Boolean.TRUE);
+        out.put("drones", Collections.emptyList());
+        out.put("vehicles", Collections.emptyList());
+        out.put("total", Integer.valueOf(0));
+        out.put("airCount", Integer.valueOf(0));
+        out.put("groundCount", Integer.valueOf(0));
+        out.put("rtsAvailable", Boolean.FALSE);
+        out.put("serverOnlyMode", Boolean.TRUE);
+        out.put("degraded", Boolean.TRUE);
+        out.put("message", "compat.serverOnlyMode=true：已跳过自定义载具实体与物品注册，以兼容原版客户端");
+        return out;
+    }
+
+    private static Map<String, Object> serverOnlyWriteRejected() {
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        out.put("ok", Boolean.FALSE);
+        out.put("code", "server_only_mode");
+        out.put("message", "compat.serverOnlyMode=true：已跳过自定义载具实体注册，无法生成或控制载具");
+        return out;
     }
 
     @Override
@@ -189,6 +280,7 @@ public final class VehicleExtension implements GridDeckExtension {
 
     @Override
     public void onDisable() {
+        this.serverOnlyDegraded = false;
         if (coordinator != null) {
             coordinator.shutdown();
             coordinator = null;
@@ -205,6 +297,9 @@ public final class VehicleExtension implements GridDeckExtension {
 
     @Override
     public Set<String> capabilities() {
+        if (serverOnlyDegraded) {
+            return Collections.emptySet();
+        }
         Set<String> caps = new LinkedHashSet<String>();
         caps.add("vehicle.drone.mk1");
         caps.add("vehicle.drone.mk2");

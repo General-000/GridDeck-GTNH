@@ -21,6 +21,11 @@ public interface GridDeckExtension {
         return 1;
     }
 
+    /** Whether this extension is enabled by default on a fresh config (override false for experimental extensions). */
+    default boolean defaultEnabled() {
+        return true;
+    }
+
     /** Hard-required cross-extension contract keys (e.g. {@code "rts.anchor.v1"}). */
     default Set<String> requires() {
         return Collections.emptySet();

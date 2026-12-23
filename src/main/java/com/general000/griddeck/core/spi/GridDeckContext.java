@@ -134,4 +134,19 @@ public interface GridDeckContext {
     default void deleteSecret(String subKey) {
         // optional default for unit test mocks
     }
+
+    /** True when compat.serverOnlyMode is enabled in CoreConfig (extensions must not register Forge blocks/items/entities). */
+    default boolean isServerOnlyMode() {
+        return false;
+    }
+
+    /** Report reflection bridge health (status: ACTIVE | FALLBACK | FAILED | SKIPPED). */
+    default void reportBridgeHealth(String bridgeName, String status, String detectedVersion, String detail) {
+        // optional default for API v3 compatibility
+    }
+
+    /** Record a persistent append-only audit event (category: auth|ae|quest|ai|admin|console|ext). */
+    default void recordAudit(String category, String actor, String action, String target, String details) {
+        // optional default for API v3 compatibility
+    }
 }

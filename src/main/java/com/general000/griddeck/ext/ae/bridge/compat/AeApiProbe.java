@@ -1,5 +1,7 @@
 package com.general000.griddeck.ext.ae.bridge.compat;
 
+import java.util.Map;
+
 import org.apache.logging.log4j.Logger;
 
 import com.general000.griddeck.ext.ae.bridge.AeBridge;
@@ -12,6 +14,7 @@ import com.general000.griddeck.ext.ae.bridge.impl.Ae2_9x_TopologyBridge;
 import com.general000.griddeck.ext.ae.bridge.impl.Ae2_9x_WorkbenchBridge;
 
 import cpw.mods.fml.common.Loader;
+import cpw.mods.fml.common.ModContainer;
 
 /**
  * Runtime API probe verifying GTNH 2.9.x / 2.10 modern {@code IAEStack}, crafting, CPU control,
@@ -21,6 +24,26 @@ import cpw.mods.fml.common.Loader;
 public final class AeApiProbe {
 
     private AeApiProbe() {}
+
+    public static String detectAe2ModVersion() {
+        try {
+            Loader loader = Loader.instance();
+            if (loader != null) {
+                Map<String, ModContainer> mods = loader.getIndexedModList();
+                if (mods != null) {
+                    ModContainer mc = mods.get("appliedenergistics2");
+                    if (mc != null && mc.getVersion() != null && !mc.getVersion().trim().isEmpty()) {
+                        return mc.getVersion().trim();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        try {
+            return Loader.isModLoaded("appliedenergistics2") ? "unknown" : "not_loaded";
+        } catch (Throwable ignored) {
+            return "unknown";
+        }
+    }
 
     public static AeBridge createBridge(Logger log) {
         if (!Loader.isModLoaded("appliedenergistics2")) {

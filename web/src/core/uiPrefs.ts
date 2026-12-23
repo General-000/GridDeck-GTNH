@@ -61,6 +61,7 @@ export interface UiPrefs {
   fontSize: number; // 12 ~ 18 px
   density: DensityId;
   browsingMode: boolean;
+  simpleNavMode: boolean;
   sidebarCollapsed: boolean;
   compactDensity: boolean; // legacy mirror of density === 'compact'
   collapsedSections: Record<string, boolean>;
@@ -404,6 +405,7 @@ export function defaultUiPrefs(): UiPrefs {
     fontSize: 14,
     density: 'normal',
     browsingMode: false,
+    simpleNavMode: false,
     sidebarCollapsed: false,
     compactDensity: false,
     collapsedSections: {},
@@ -469,6 +471,7 @@ export function loadUiPrefs(): UiPrefs {
       fontSize: loadedFontSize,
       density,
       browsingMode: Boolean(parsed.browsingMode),
+      simpleNavMode: Boolean(parsed.simpleNavMode),
       sidebarCollapsed: Boolean(parsed.sidebarCollapsed),
       compactDensity: density === 'compact',
       collapsedSections:

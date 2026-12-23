@@ -221,6 +221,14 @@ public final class RecipeIndexService {
         long elapsedNs = System.nanoTime() - t0;
         ctx.recordStageTiming("snapshot", "recipe.index", elapsedNs);
         ctx.recordCacheCount("recipes", committed.totalRecipes);
+        ctx.reportBridgeHealth(
+            "gt_recipes",
+            committed.gtAvailable ? "ACTIVE" : "FALLBACK",
+            bridge.getDetectedVersion(),
+            "indexed=" + committed.totalRecipes
+                + ", gtRecipeMap=" + committed.gtAvailable
+                + ", vanilla=" + bridge.isAvailable()
+                + ", status=" + committed.status);
 
         RecipeIndexMeta view = committed.copy();
         overlayMeta(view, getAssets());

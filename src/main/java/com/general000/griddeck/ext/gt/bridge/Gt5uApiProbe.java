@@ -2,11 +2,15 @@ package com.general000.griddeck.ext.gt.bridge;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Map;
 import java.util.UUID;
 
 import org.apache.logging.log4j.Logger;
 
 import com.general000.griddeck.core.spi.AssetRegistry;
+
+import cpw.mods.fml.common.Loader;
+import cpw.mods.fml.common.ModContainer;
 
 /**
  * Startup-cached reflection probe for vanilla GTNH 2.9.0 GT5-Unofficial (including merged KekzTech LSC)
@@ -246,6 +250,56 @@ public final class Gt5uApiProbe {
             return new Gt5uReflectBridge(probe, assets, log);
         }
         return new FallbackGtWorldBridge(probe, assets, log);
+    }
+
+    public static String detectGregTechModVersion() {
+        try {
+            Loader loader = Loader.instance();
+            if (loader != null) {
+                Map<String, ModContainer> mods = loader.getIndexedModList();
+                if (mods != null) {
+                    ModContainer mc = mods.get("gregtech");
+                    if (mc != null && mc.getVersion() != null && !mc.getVersion().trim().isEmpty()) {
+                        return mc.getVersion().trim();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        try {
+            return Loader.isModLoaded("gregtech") ? "unknown" : "not_loaded";
+        } catch (Throwable ignored) {
+            return "unknown";
+        }
+    }
+
+    public String healthStatus() {
+        if (available && wirelessAvailable) {
+            return "ACTIVE";
+        }
+        if (available || wirelessAvailable || lscAvailable) {
+            return "FALLBACK";
+        }
+        return "FAILED";
+    }
+
+    public String detectedVersion() {
+        return detectGregTechModVersion();
+    }
+
+    public String healthDetail() {
+        if (available && wirelessAvailable) {
+            return "GT5U IGregTechTileEntity & WirelessNetworkManager resolved (lsc="
+                + lscAvailable + ", extendedPower=" + (fLEUt != null) + ")";
+        }
+        if (available) {
+            return "Partial GT5U reflection: IGregTechTileEntity resolved, WirelessNetworkManager unavailable (lsc="
+                + lscAvailable + ", extendedPower=" + (fLEUt != null) + ")";
+        }
+        if (wirelessAvailable || lscAvailable) {
+            return "Partial GT5U reflection: IGregTechTileEntity unavailable (wireless="
+                + wirelessAvailable + ", lsc=" + lscAvailable + ")";
+        }
+        return "GregTech 5U classes not detected; running FallbackGtWorldBridge";
     }
 
     boolean isLsc(Object mte) {

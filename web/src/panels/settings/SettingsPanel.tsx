@@ -568,6 +568,19 @@ export default function SettingsPanel({
             <label class="rts-check">
               <input
                 type="checkbox"
+                checked={prefs.simpleNavMode}
+                onChange={(e) => onUpdatePrefs({ ...prefs, simpleNavMode: (e.target as HTMLInputElement).checked })}
+              />
+              <span>
+                {isEn
+                  ? 'Simple Navigation Mode (keep Dashboard / Storage / Recipes / Questbook / Power / Alerts / Settings in sidebar, hiding advanced entries)'
+                  : '简洁导航模式（侧栏仅保留 仪表盘 / 存储 / 配方 / 任务书 / 电力 / 告警 / 设置，隐藏其余高频进阶入口）'}
+              </span>
+            </label>
+
+            <label class="rts-check">
+              <input
+                type="checkbox"
                 checked={prefs.browsingMode}
                 onChange={(e) => onUpdatePrefs({ ...prefs, browsingMode: (e.target as HTMLInputElement).checked })}
               />

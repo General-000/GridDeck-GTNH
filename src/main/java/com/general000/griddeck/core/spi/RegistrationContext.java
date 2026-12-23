@@ -23,4 +23,9 @@ public interface RegistrationContext {
 
     /** Returns true if the owning extension is currently ENABLED or DEGRADED (false if DISABLED/TRIPPED/WAITING_DEP). */
     boolean isOwnerActive();
+
+    /** True when compat.serverOnlyMode is enabled and Forge block/item/entity registration is suppressed. */
+    default boolean isServerOnlyMode() {
+        return false;
+    }
 }

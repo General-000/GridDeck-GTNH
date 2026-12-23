@@ -11,6 +11,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import com.general000.griddeck.core.asset.AssetCacheService;
+import com.general000.griddeck.core.audit.AuditLogger;
 import com.general000.griddeck.core.config.CoreConfig;
 import com.general000.griddeck.core.contract.ContractBus;
 import com.general000.griddeck.core.net.BinaryFrameCodec;
@@ -55,6 +56,8 @@ public final class ScopedContextImpl implements GridDeckContext {
     private final PerfDiagnosticsProbe perfProbe;
     private final NetworkRegistry networkRegistry;
     private final SecretVault secretVault;
+    private final ExtensionHost extensionHost;
+    private final AuditLogger auditLogger;
     private final Runnable capabilitiesChangedCallback;
     private final Logger extLogger;
 
@@ -62,7 +65,7 @@ public final class ScopedContextImpl implements GridDeckContext {
         CoreScheduler scheduler, SessionManager sessionManager, ContractBus contractBus,
         TierGovernor tierGovernor, AssetCacheService assetCache, Runnable capabilitiesChangedCallback) {
         this(coreApiVersion, container, config, scheduler, sessionManager, contractBus,
-            tierGovernor, assetCache, null, null, null, capabilitiesChangedCallback);
+            tierGovernor, assetCache, null, null, null, null, null, capabilitiesChangedCallback);
     }
 
     public ScopedContextImpl(int coreApiVersion, ExtensionContainer container, CoreConfig config,
@@ -70,13 +73,22 @@ public final class ScopedContextImpl implements GridDeckContext {
         TierGovernor tierGovernor, AssetCacheService assetCache, PerfDiagnosticsProbe perfProbe,
         NetworkRegistry networkRegistry, Runnable capabilitiesChangedCallback) {
         this(coreApiVersion, container, config, scheduler, sessionManager, contractBus,
-            tierGovernor, assetCache, perfProbe, networkRegistry, null, capabilitiesChangedCallback);
+            tierGovernor, assetCache, perfProbe, networkRegistry, null, null, null, capabilitiesChangedCallback);
     }
 
     public ScopedContextImpl(int coreApiVersion, ExtensionContainer container, CoreConfig config,
         CoreScheduler scheduler, SessionManager sessionManager, ContractBus contractBus,
         TierGovernor tierGovernor, AssetCacheService assetCache, PerfDiagnosticsProbe perfProbe,
         NetworkRegistry networkRegistry, SecretVault secretVault, Runnable capabilitiesChangedCallback) {
+        this(coreApiVersion, container, config, scheduler, sessionManager, contractBus,
+            tierGovernor, assetCache, perfProbe, networkRegistry, secretVault, null, null, capabilitiesChangedCallback);
+    }
+
+    public ScopedContextImpl(int coreApiVersion, ExtensionContainer container, CoreConfig config,
+        CoreScheduler scheduler, SessionManager sessionManager, ContractBus contractBus,
+        TierGovernor tierGovernor, AssetCacheService assetCache, PerfDiagnosticsProbe perfProbe,
+        NetworkRegistry networkRegistry, SecretVault secretVault, ExtensionHost extensionHost,
+        AuditLogger auditLogger, Runnable capabilitiesChangedCallback) {
         this.coreApiVersion = coreApiVersion;
         this.container = container;
         this.config = config;
@@ -88,6 +100,8 @@ public final class ScopedContextImpl implements GridDeckContext {
         this.perfProbe = perfProbe;
         this.networkRegistry = networkRegistry;
         this.secretVault = secretVault;
+        this.extensionHost = extensionHost;
+        this.auditLogger = auditLogger;
         this.capabilitiesChangedCallback = capabilitiesChangedCallback;
         this.extLogger = LogManager.getLogger("GridDeck:" + container.id);
     }
@@ -317,6 +331,27 @@ public final class ScopedContextImpl implements GridDeckContext {
     public void deleteSecret(String subKey) {
         if (secretVault != null) {
             secretVault.deleteSecret(scopedSecretKey(subKey));
+        }
+    }
+
+    @Override
+    public boolean isServerOnlyMode() {
+        return config != null && config.serverOnlyMode;
+    }
+
+    @Override
+    public void reportBridgeHealth(String bridgeName, String status, String detectedVersion, String detail) {
+        if (extensionHost != null) {
+            extensionHost.reportBridgeHealth(container.id, bridgeName, status, detectedVersion, detail);
+        }
+    }
+
+    @Override
+    public void recordAudit(String category, String actor, String action, String target, String details) {
+        if (auditLogger != null) {
+            String effCategory = (category == null || category.trim().isEmpty()) ? "ext" : category.trim();
+            String effActor = (actor == null || actor.trim().isEmpty()) ? ("ext:" + container.id) : actor.trim();
+            auditLogger.record(effCategory, effActor, "", action, target, details, true);
         }
     }
 }

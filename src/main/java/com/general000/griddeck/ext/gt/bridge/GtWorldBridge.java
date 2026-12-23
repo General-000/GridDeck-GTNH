@@ -15,6 +15,18 @@ public interface GtWorldBridge {
 
     boolean isGtAvailable();
 
+    default String getHealthStatus() {
+        return isGtAvailable() ? "ACTIVE" : "FAILED";
+    }
+
+    default String getDetectedVersion() {
+        return Gt5uApiProbe.detectGregTechModVersion();
+    }
+
+    default String getHealthDetail() {
+        return isGtAvailable() ? "GT5U bridge active" : "GT5U bridge unavailable";
+    }
+
     /**
      * Scans loaded worlds for LSC controllers, GT Battery Buffers, and queries GT5U Wireless EU.
      *

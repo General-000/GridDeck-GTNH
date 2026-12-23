@@ -77,6 +77,10 @@ public final class RtsExtension implements GridDeckExtension {
 
     @Override
     public void onRegister(RegistrationContext reg) {
+        if (reg != null && reg.isServerOnlyMode()) {
+            RtsChunkTicketManager.ensureForgeCallbackRegistered();
+            return;
+        }
         ItemRtsUpgradeCard card = new ItemRtsUpgradeCard();
         BlockRtsNode nodeBlock = new BlockRtsNode(reg, card);
         reg.registerItem(card, "rts_upgrade_card");
@@ -295,6 +299,19 @@ public final class RtsExtension implements GridDeckExtension {
         });
 
         coordinator.start();
+        if (ctx.isServerOnlyMode()) {
+            ctx.reportBridgeHealth(
+                "rts_nodes",
+                "SKIPPED",
+                "serverOnlyMode",
+                "Running in coordinate/chunk-only mode (no custom blocks registered)");
+        } else {
+            ctx.reportBridgeHealth(
+                "rts_nodes",
+                "ACTIVE",
+                "mc1.7.10",
+                "RTS node blocks & 3D voxel scanner ready");
+        }
     }
 
     @Override

@@ -104,13 +104,14 @@ interface NavItemDef {
   icon: string;
   section: 'overview' | 'ae' | 'gt' | 'collab' | 'system';
   opOnly?: boolean;
+  experimental?: boolean;
 }
 
 const NAV_ITEMS: NavItemDef[] = [
   // Overview & 3D Command
   { id: 'dashboard', icon: 'dashboard', section: 'overview' },
   { id: 'rts', icon: 'rts', section: 'overview' },
-  { id: 'vehicles', icon: 'vehicles', section: 'overview' },
+  { id: 'vehicles', icon: 'vehicles', section: 'overview', experimental: true },
   // AE2 & Logistics
   { id: 'storage', icon: 'storage', section: 'ae' },
   { id: 'fluids', icon: 'fluids', section: 'ae' },
@@ -136,8 +137,9 @@ const NAV_ITEMS: NavItemDef[] = [
   { id: 'settings', icon: 'settings', section: 'system' }
 ];
 
+const SIMPLE_NAV_IDS = new Set(['dashboard', 'storage', 'recipes', 'quests', 'power', 'alerts', 'admin', 'settings']);
 const TIER_ORDER: TierPreset[] = ['L1', 'L2', 'L3'];
-const UI_BUNDLE_VERSION = '2.3.1';
+const UI_BUNDLE_VERSION = '2.4.0';
 
 function PixelGdEmblem() {
   return (
@@ -585,7 +587,12 @@ export function App() {
 
         <nav class="gd-nav-scroll">
           {sections.map((sec) => {
-            const items = NAV_ITEMS.filter((it) => it.section === sec.key && (!it.opOnly || hello?.user.op));
+            const items = NAV_ITEMS.filter(
+              (it) =>
+                it.section === sec.key &&
+                (!it.opOnly || hello?.user.op) &&
+                (!prefs.simpleNavMode || SIMPLE_NAV_IDS.has(it.id))
+            );
             if (items.length === 0) return null;
             const isGroupCollapsed = !prefs.sidebarCollapsed && Boolean(prefs.collapsedSections[sec.key]);
             const hasActiveChild = items.some((it) => it.id === activeNav);
@@ -609,11 +616,22 @@ export function App() {
                       key={it.id}
                       type="button"
                       class={`gd-nav-item ${activeNav === it.id ? 'active' : ''}`}
-                      title={t(prefs.lang, `nav.${it.id}`)}
+                      title={
+                        it.experimental
+                          ? `${t(prefs.lang, `nav.${it.id}`)} (${isEn ? 'Experimental' : '实验'})`
+                          : t(prefs.lang, `nav.${it.id}`)
+                      }
                       onClick={() => navigate(it.id)}
                     >
                       <Icon name={it.icon} size={15} />
-                      {!prefs.sidebarCollapsed && <span class="gd-nav-label">{t(prefs.lang, `nav.${it.id}`)}</span>}
+                      {!prefs.sidebarCollapsed && (
+                        <>
+                          <span class="gd-nav-label">{t(prefs.lang, `nav.${it.id}`)}</span>
+                          {it.experimental && (
+                            <span class="gd-nav-exp-badge">{isEn ? 'Exp' : '实验'}</span>
+                          )}
+                        </>
+                      )}
                     </button>
                   ))}
               </div>
@@ -622,6 +640,33 @@ export function App() {
         </nav>
 
         <div class="gd-sidebar-footer">
+          {!prefs.sidebarCollapsed && (
+            <button
+              type="button"
+              class={`gd-collapse-btn ${prefs.simpleNavMode ? 'active' : ''}`}
+              title={
+                prefs.simpleNavMode
+                  ? isEn
+                    ? 'Show all 22 navigation entries'
+                    : '展开完整 22 项侧栏菜单'
+                  : isEn
+                    ? 'Switch to Simple Mode (keep essential pages only)'
+                    : '切换简洁模式（仅保留常用核心页面）'
+              }
+              onClick={() => setPrefs((p) => ({ ...p, simpleNavMode: !p.simpleNavMode }))}
+            >
+              <Icon name={prefs.simpleNavMode ? 'dashboard' : 'settings'} size={13} />
+              <span>
+                {prefs.simpleNavMode
+                  ? isEn
+                    ? `Full Menu (${NAV_ITEMS.length})`
+                    : `完整菜单 (${NAV_ITEMS.length})`
+                  : isEn
+                    ? 'Simple Mode'
+                    : '简洁模式'}
+              </span>
+            </button>
+          )}
           <button
             type="button"
             class="gd-collapse-btn"
@@ -844,6 +889,20 @@ export function App() {
                       {isEn ? 'C' : '自'}
                     </button>
                   </div>
+                </div>
+
+                <div class="gd-quick-row">
+                  <label class="rts-check" style="font-size:0.86rem">
+                    <input
+                      type="checkbox"
+                      checked={prefs.simpleNavMode}
+                      onChange={(e) => setPrefs((p) => ({ ...p, simpleNavMode: (e.target as HTMLInputElement).checked }))}
+                    />
+                    <span>{isEn ? 'Simple Nav Mode' : '简洁导航模式'}</span>
+                  </label>
+                  <span class="muted mono-sm" style="font-size:0.86rem">
+                    {prefs.simpleNavMode ? (isEn ? 'Core' : '精简') : isEn ? `All ${NAV_ITEMS.length}` : `全部 ${NAV_ITEMS.length}`}
+                  </span>
                 </div>
 
                 <div class="gd-quick-row">

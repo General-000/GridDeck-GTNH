@@ -84,6 +84,7 @@ public final class RecipeExtension implements GridDeckExtension {
             ? this.customBridge
             : VanillaGtRecipeBridge.create(ctx.assets(), ctx.logger());
         this.indexService = new RecipeIndexService(ctx, this.bridge);
+        reportRecipeBridgeHealth(ctx, this.indexService.getMeta());
 
         // ---- Cross-Extension Contracts ----
         ctx.contracts().provide("ops.refresh", 1, ExecutionMode.ASYNC, payload -> {
@@ -229,6 +230,30 @@ public final class RecipeExtension implements GridDeckExtension {
             indexService = null;
         }
         bridge = null;
+    }
+
+    private void reportRecipeBridgeHealth(GridDeckContext ctx, Map<String, Object> meta) {
+        boolean avail = bridge != null && bridge.isAvailable();
+        boolean gtAvail = bridge != null && bridge.isGtAvailable();
+        String status = (avail && gtAvail) ? "ACTIVE" : (avail ? "FALLBACK" : "FAILED");
+        String version = bridge != null ? bridge.getDetectedVersion() : "unavailable";
+        int indexed = 0;
+        String indexStatus = "idle";
+        if (meta != null) {
+            Object totalObj = meta.get("totalRecipes");
+            if (totalObj instanceof Number) {
+                indexed = ((Number) totalObj).intValue();
+            }
+            Object stObj = meta.get("status");
+            if (stObj != null) {
+                indexStatus = String.valueOf(stObj);
+            }
+        }
+        String detail = "indexed=" + indexed
+            + ", gtRecipeMap=" + gtAvail
+            + ", vanilla=" + avail
+            + ", status=" + indexStatus;
+        ctx.reportBridgeHealth("gt_recipes", status, version, detail);
     }
 
     // ---- JSON helpers ----

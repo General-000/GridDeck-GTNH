@@ -23,6 +23,18 @@ public interface QuestBridge {
 
     String unavailableReason();
 
+    default String getHealthStatus() {
+        return isAvailable() ? "ACTIVE" : "FAILED";
+    }
+
+    default String getDetectedVersion() {
+        return BqApiProbe.detectBetterQuestingModVersion();
+    }
+
+    default String getHealthDetail() {
+        return isAvailable() ? "BetterQuesting reflection bridge active" : unavailableReason();
+    }
+
     String resolvePlayerUuid(String playerName);
 
     List<QuestLineSummary> listQuestLinesOnMainThread(String playerName);

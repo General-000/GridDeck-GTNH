@@ -33,6 +33,11 @@ public interface RecipeCollectorBridge {
     /** Returns {@code true} if vanilla GTNH 2.9.0 GT5U {@code RecipeMap} reflection succeeded. */
     boolean isGtAvailable();
 
+    /** Returns detected GregTech/MC version string for bridge health reporting. */
+    default String getDetectedVersion() {
+        return isGtAvailable() ? "gt5u" : (isAvailable() ? "mc1.7.10" : "unavailable");
+    }
+
     /**
      * Collects up to {@code maxRecipes} normalized recipe records.
      * Intended to be called on the server main thread via {@code ctx.runOnMainThread(...)}.

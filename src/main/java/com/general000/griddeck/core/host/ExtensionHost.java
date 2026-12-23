@@ -3,9 +3,11 @@ package com.general000.griddeck.core.host;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.ServiceLoader;
 import java.util.Set;
@@ -15,6 +17,7 @@ import java.util.regex.Pattern;
 import org.apache.logging.log4j.Logger;
 
 import com.general000.griddeck.core.asset.AssetCacheService;
+import com.general000.griddeck.core.audit.AuditLogger;
 import com.general000.griddeck.core.config.CoreConfig;
 import com.general000.griddeck.core.contract.ContractBus;
 import com.general000.griddeck.core.network.NetworkRegistry;
@@ -39,6 +42,36 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
         void onCapabilitiesChanged();
     }
 
+    public static final class BridgeHealthEntry {
+        public final String extId;
+        public final String bridge;
+        public final String status;
+        public final String detectedVersion;
+        public final String detail;
+        public final long updatedAt;
+
+        public BridgeHealthEntry(String extId, String bridge, String status, String detectedVersion,
+            String detail, long updatedAt) {
+            this.extId = extId;
+            this.bridge = bridge;
+            this.status = status;
+            this.detectedVersion = detectedVersion;
+            this.detail = detail;
+            this.updatedAt = updatedAt;
+        }
+
+        public Map<String, Object> toMap() {
+            Map<String, Object> m = new LinkedHashMap<String, Object>();
+            m.put("extId", extId);
+            m.put("bridge", bridge);
+            m.put("status", status);
+            m.put("detectedVersion", detectedVersion);
+            m.put("detail", detail);
+            m.put("updatedAt", Long.valueOf(updatedAt));
+            return m;
+        }
+    }
+
     private final int coreApiVersion;
     private final Logger log;
     private final CoreConfig config;
@@ -50,8 +83,10 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
     private volatile PerfDiagnosticsProbe perfProbe;
     private volatile NetworkRegistry networkRegistry;
     private volatile SecretVault secretVault;
+    private volatile AuditLogger auditLogger;
 
     private final Map<String, ExtensionContainer> containers = new ConcurrentHashMap<String, ExtensionContainer>();
+    private final Map<String, BridgeHealthEntry> bridgeHealth = new ConcurrentHashMap<String, BridgeHealthEntry>();
     private final List<String> discoveryOrder = new ArrayList<String>();
     private volatile StateListener stateListener;
     private volatile boolean serverRunning = false;
@@ -74,14 +109,74 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
     }
 
     public void attachTelemetry(PerfDiagnosticsProbe perfProbe, NetworkRegistry networkRegistry) {
-        attachTelemetry(perfProbe, networkRegistry, null);
+        attachTelemetry(perfProbe, networkRegistry, null, null);
     }
 
     public void attachTelemetry(PerfDiagnosticsProbe perfProbe, NetworkRegistry networkRegistry,
         SecretVault secretVault) {
+        attachTelemetry(perfProbe, networkRegistry, secretVault, null);
+    }
+
+    public void attachTelemetry(PerfDiagnosticsProbe perfProbe, NetworkRegistry networkRegistry,
+        SecretVault secretVault, AuditLogger auditLogger) {
         this.perfProbe = perfProbe;
         this.networkRegistry = networkRegistry;
         this.secretVault = secretVault;
+        this.auditLogger = auditLogger;
+    }
+
+    public void reportBridgeHealth(String extId, String bridge, String status, String detectedVersion, String detail) {
+        if (extId == null || extId.trim().isEmpty() || bridge == null || bridge.trim().isEmpty()) {
+            return;
+        }
+        String cleanExt = extId.trim();
+        String cleanBridge = bridge.trim();
+        String normStatus = (status == null || status.trim().isEmpty())
+            ? "ACTIVE" : status.trim().toUpperCase(Locale.ROOT);
+        String ver = detectedVersion == null ? "" : detectedVersion.trim();
+        String det = detail == null ? "" : detail.trim();
+        BridgeHealthEntry entry = new BridgeHealthEntry(
+            cleanExt, cleanBridge, normStatus, ver, det, System.currentTimeMillis());
+        bridgeHealth.put(cleanExt + ":" + cleanBridge, entry);
+    }
+
+    public List<Map<String, Object>> getBridgeHealthList() {
+        List<BridgeHealthEntry> list = new ArrayList<BridgeHealthEntry>(bridgeHealth.values());
+        Collections.sort(list, new Comparator<BridgeHealthEntry>() {
+            @Override
+            public int compare(BridgeHealthEntry a, BridgeHealthEntry b) {
+                int c = a.extId.compareTo(b.extId);
+                return c != 0 ? c : a.bridge.compareTo(b.bridge);
+            }
+        });
+        List<Map<String, Object>> out = new ArrayList<Map<String, Object>>(list.size());
+        for (BridgeHealthEntry e : list) {
+            out.add(e.toMap());
+        }
+        return out;
+    }
+
+    public List<Map<String, Object>> getBridgeHealthForExtension(String extId) {
+        if (extId == null || extId.trim().isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<BridgeHealthEntry> matched = new ArrayList<BridgeHealthEntry>();
+        for (BridgeHealthEntry e : bridgeHealth.values()) {
+            if (extId.equals(e.extId)) {
+                matched.add(e);
+            }
+        }
+        Collections.sort(matched, new Comparator<BridgeHealthEntry>() {
+            @Override
+            public int compare(BridgeHealthEntry a, BridgeHealthEntry b) {
+                return a.bridge.compareTo(b.bridge);
+            }
+        });
+        List<Map<String, Object>> out = new ArrayList<Map<String, Object>>(matched.size());
+        for (BridgeHealthEntry e : matched) {
+            out.add(e.toMap());
+        }
+        return out;
     }
 
     public void setStateListener(StateListener listener) {
@@ -146,7 +241,8 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
             if (c == null || c.getState() == ExtensionState.REJECTED) {
                 continue;
             }
-            BlockPlaceholderGuard guard = new BlockPlaceholderGuard(id, () -> c.isActive());
+            BlockPlaceholderGuard guard = new BlockPlaceholderGuard(id, () -> c.isActive(), log);
+            guard.setServerOnlyMode(config.serverOnlyMode);
             c.setRegistrationGuard(guard);
             try {
                 c.extension.onRegister(guard);
@@ -173,16 +269,20 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
             if (c == null || c.getState() == ExtensionState.REJECTED) {
                 continue;
             }
-            boolean enabledInCfg = config.isExtensionEnabledInConfig(id, true);
+            boolean enabledInCfg = config.isExtensionEnabledInConfig(id, c.extension.defaultEnabled());
             c.setRuntimeOverride(false);
             if (!enabledInCfg) {
-                transition(c, ExtensionState.DISABLED, "Disabled in config/griddeck.cfg");
+                String disabledReason = c.extension.defaultEnabled()
+                    ? "Disabled in config/griddeck.cfg"
+                    : "Disabled by default (experimental; enable in config/griddeck.cfg or /gd ext enable)";
+                transition(c, ExtensionState.DISABLED, disabledReason);
             } else {
                 tryEnableInternal(c, false);
             }
         }
         // Final sweep in case extensions were discovered out-of-order
         reevaluateWaitingDeps();
+        logBridgeHealthSummary();
 
         // Start periodic circuit-breaker cooldown monitor
         scheduler.scheduleAsync("__core", "breaker_monitor", () -> checkBreakerAutoRetries(), 5000L);
@@ -256,7 +356,7 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
             config.persistExtensionEnabled(id, true);
             c.setRuntimeOverride(false);
         } else {
-            boolean cfgVal = config.isExtensionEnabledInConfig(id, true);
+            boolean cfgVal = config.isExtensionEnabledInConfig(id, c.extension.defaultEnabled());
             c.setRuntimeOverride(!cfgVal);
         }
         c.circuitBreaker.reset();
@@ -280,7 +380,7 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
             config.persistExtensionEnabled(id, false);
             c.setRuntimeOverride(false);
         } else {
-            boolean cfgVal = config.isExtensionEnabledInConfig(id, true);
+            boolean cfgVal = config.isExtensionEnabledInConfig(id, c.extension.defaultEnabled());
             c.setRuntimeOverride(cfgVal);
         }
         deactivateInternal(c, ExtensionState.DISABLED, persist ? "Disabled persistently" : "Disabled by runtime command");
@@ -373,6 +473,7 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
             m.put("autoRetries", Integer.valueOf(c.circuitBreaker.getAutoRetryCount()));
             m.put("quota", c.quota.snapshot(scheduler.getExtensionTaskCount(c.id)));
             m.put("recentErrors", c.getRecentErrors());
+            m.put("bridgeHealth", getBridgeHealthForExtension(c.id));
             if (c.getRegistrationGuard() != null) {
                 m.put("registeredBlocks", c.getRegistrationGuard().getRegisteredBlocks());
             }
@@ -442,7 +543,7 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
         }
         ScopedContextImpl ctx = new ScopedContextImpl(
             coreApiVersion, c, config, scheduler, sessionManager, contractBus, tierGovernor, assetCache,
-            perfProbe, networkRegistry, secretVault,
+            perfProbe, networkRegistry, secretVault, this, auditLogger,
             () -> {
                 StateListener l = stateListener;
                 if (l != null) l.onCapabilitiesChanged();
@@ -526,6 +627,51 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
             }
         }
         return missing;
+    }
+
+    private void logBridgeHealthSummary() {
+        List<Map<String, Object>> bridges = getBridgeHealthList();
+        if (bridges.isEmpty()) {
+            log.info("[GridDeck] Reflection bridge self-check: no bridges reported.");
+            return;
+        }
+        int active = 0;
+        int fallback = 0;
+        int failed = 0;
+        int skipped = 0;
+        StringBuilder details = new StringBuilder();
+        for (int i = 0; i < bridges.size(); i++) {
+            Map<String, Object> b = bridges.get(i);
+            String st = String.valueOf(b.get("status"));
+            if ("ACTIVE".equals(st)) {
+                active++;
+            } else if ("FALLBACK".equals(st)) {
+                fallback++;
+            } else if ("FAILED".equals(st)) {
+                failed++;
+            } else if ("SKIPPED".equals(st)) {
+                skipped++;
+            }
+            if (i > 0) {
+                details.append(", ");
+            }
+            details.append(b.get("extId")).append('/').append(b.get("bridge")).append('=').append(st);
+            String ver = String.valueOf(b.get("detectedVersion"));
+            if (!ver.isEmpty()) {
+                details.append('(').append(ver).append(')');
+            }
+        }
+        if (failed > 0) {
+            log.warn(
+                "[GridDeck] Reflection bridge self-check: total={} (ACTIVE={}, FALLBACK={}, FAILED={}, SKIPPED={}) [{}]",
+                Integer.valueOf(bridges.size()), Integer.valueOf(active), Integer.valueOf(fallback),
+                Integer.valueOf(failed), Integer.valueOf(skipped), details.toString());
+        } else {
+            log.info(
+                "[GridDeck] Reflection bridge self-check: total={} (ACTIVE={}, FALLBACK={}, FAILED={}, SKIPPED={}) [{}]",
+                Integer.valueOf(bridges.size()), Integer.valueOf(active), Integer.valueOf(fallback),
+                Integer.valueOf(failed), Integer.valueOf(skipped), details.toString());
+        }
     }
 
     private void transition(ExtensionContainer c, ExtensionState next, String reason) {

@@ -283,6 +283,18 @@ public final class AeCraftCoordinator {
         rec.status = outcome.submitted ? "submitted" : "failed";
         rec.message = outcome.message;
         history.record(rec);
+        if (ctx != null) {
+            ctx.recordAudit(
+                "ae",
+                rec.player,
+                "craft.submit",
+                cached.targetKey + " x" + cached.amount,
+                "bridge=" + cached.bridgeId
+                    + ", cpu=" + (outcome.cpuName != null && !outcome.cpuName.isEmpty() ? outcome.cpuName : "auto")
+                    + ", submitted=" + outcome.submitted
+                    + ", orderId=" + rec.id
+                    + ", msg=" + (outcome.message != null ? outcome.message : ""));
+        }
 
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("submitted", Boolean.valueOf(outcome.submitted));
@@ -509,6 +521,18 @@ public final class AeCraftCoordinator {
                         rec.status = outcome.submitted ? "submitted" : "failed";
                         rec.message = outcome.message;
                         history.record(rec);
+                        if (ctx != null) {
+                            ctx.recordAudit(
+                                "ae",
+                                rec.player,
+                                "craft.submit",
+                                cached.targetKey + " x" + cached.amount,
+                                "source=contract, bridge=" + cached.bridgeId
+                                    + ", cpu=" + (outcome.cpuName != null && !outcome.cpuName.isEmpty() ? outcome.cpuName : "auto")
+                                    + ", submitted=" + outcome.submitted
+                                    + ", orderId=" + rec.id
+                                    + ", msg=" + (outcome.message != null ? outcome.message : ""));
+                        }
 
                         if (!outcome.submitted) {
                             return ContractResult.error("busy", outcome.message);

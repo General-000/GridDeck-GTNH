@@ -2,6 +2,7 @@ package com.general000.griddeck.core.net;
 
 import java.io.ByteArrayOutputStream;
 import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -20,6 +21,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
+import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
@@ -29,10 +31,15 @@ import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
+import io.netty.handler.codec.http.DefaultFullHttpResponse;
 import io.netty.handler.codec.http.FullHttpRequest;
+import io.netty.handler.codec.http.FullHttpResponse;
 import io.netty.handler.codec.http.HttpHeaders;
+import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpObjectAggregator;
+import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.HttpServerCodec;
+import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.CloseWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.ContinuationWebSocketFrame;
@@ -59,6 +66,7 @@ public final class WebServerLayer {
     private final SessionManager sessionManager;
     private final HttpStaticHandler httpHandler;
     private final MessageRouter router;
+    private final HostOriginValidator hostOriginValidator;
 
     private EventLoopGroup bossGroup;
     private EventLoopGroup workerGroup;
@@ -72,6 +80,7 @@ public final class WebServerLayer {
         this.sessionManager = sessionManager;
         this.httpHandler = httpHandler;
         this.router = router;
+        this.hostOriginValidator = new HostOriginValidator(config);
     }
 
     public synchronized void start() throws Exception {
@@ -266,14 +275,37 @@ public final class WebServerLayer {
         }
 
         private void handleHttpOrUpgrade(ChannelHandlerContext ctx, FullHttpRequest req) {
+            String remoteIp = extractRemoteIp(ctx.channel());
+            String host = req.headers().get(HttpHeaders.Names.HOST);
+            if (!hostOriginValidator.isHostAllowed(host)) {
+                log.warn("[GridDeck] Rejected request with disallowed Host '{}' from {}", host, remoteIp);
+                sendForbidden(ctx, "Forbidden: disallowed Host header");
+                return;
+            }
+
             String uri = req.getUri();
             String path = uri;
             int q = uri.indexOf('?');
             if (q >= 0) path = uri.substring(0, q);
 
             String upgrade = req.headers().get(HttpHeaders.Names.UPGRADE);
-            if ("/ws".equals(path) && upgrade != null && "websocket".equalsIgnoreCase(upgrade.trim())) {
-                String host = req.headers().get(HttpHeaders.Names.HOST);
+            boolean isWsUpgrade = "/ws".equals(path)
+                && upgrade != null
+                && "websocket".equalsIgnoreCase(upgrade.trim());
+            HttpMethod method = req.getMethod();
+            boolean isMutating = HttpMethod.POST.equals(method)
+                || HttpMethod.PUT.equals(method)
+                || HttpMethod.DELETE.equals(method);
+
+            String origin = req.headers().get(HttpHeaders.Names.ORIGIN);
+            if ((isWsUpgrade || isMutating) && origin != null && !hostOriginValidator.isOriginAllowed(origin)) {
+                log.warn("[GridDeck] Rejected {} {} with disallowed Origin '{}' from {}",
+                    method, path, origin, remoteIp);
+                sendForbidden(ctx, "Forbidden: disallowed Origin header");
+                return;
+            }
+
+            if (isWsUpgrade) {
                 String wsUrl = "ws://" + (host != null ? host : (config.bindHost + ":" + config.port)) + "/ws";
                 WebSocketServerHandshakerFactory factory = new WebSocketServerHandshakerFactory(
                     wsUrl, null, false, MAX_WS_FRAME_LENGTH);
@@ -285,7 +317,6 @@ public final class WebServerLayer {
 
                 // Read HttpOnly session cookie during HTTP upgrade before Netty replaces HTTP codecs
                 String cookieSid = HttpStaticHandler.extractCookie(req, AuthLayer.SESSION_COOKIE_NAME);
-                String remoteIp = extractRemoteIp(ctx.channel());
 
                 handshaker.handshake(ctx.channel(), req).addListener(future -> {
                     if (future.isSuccess()) {
@@ -304,7 +335,18 @@ public final class WebServerLayer {
                 return;
             }
 
-            httpHandler.handleHttp(ctx, req, extractRemoteIp(ctx.channel()));
+            httpHandler.handleHttp(ctx, req, remoteIp);
+        }
+
+        private void sendForbidden(ChannelHandlerContext ctx, String message) {
+            byte[] bytes = message.getBytes(StandardCharsets.UTF_8);
+            FullHttpResponse resp = new DefaultFullHttpResponse(
+                HttpVersion.HTTP_1_1, HttpResponseStatus.FORBIDDEN, Unpooled.wrappedBuffer(bytes));
+            resp.headers().set(HttpHeaders.Names.CONTENT_TYPE, "text/plain; charset=utf-8");
+            resp.headers().set(HttpHeaders.Names.CACHE_CONTROL, "no-store");
+            HttpHeaders.setContentLength(resp, bytes.length);
+            HttpStaticHandler.applySecurityHeaders(resp);
+            ctx.writeAndFlush(resp).addListener(ChannelFutureListener.CLOSE);
         }
 
         private void handleWebSocketFrame(ChannelHandlerContext ctx, WebSocketFrame frame) {

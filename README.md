@@ -2,13 +2,14 @@
 
 # GridDeck（网格中枢）
 
-**面向 GT New Horizons 2.9.0+ 的全栈微内核网页与 3D RTS 基地指挥控制平台**
+**面向 GT New Horizons 2.9.0 的全栈微内核网页与 3D RTS 基地指挥控制平台（Beta 测试版）**
 
 [![Release](https://img.shields.io/github/v/release/General-000/GridDeck-GTNH?style=flat-square&color=0891b2&label=Release)](https://github.com/General-000/GridDeck-GTNH/releases/latest)
 [![CI Build](https://img.shields.io/github/actions/workflow/status/General-000/GridDeck-GTNH/build.yml?branch=main&style=flat-square&label=CI%20Build)](https://github.com/General-000/GridDeck-GTNH/actions/workflows/build.yml)
-[![GTNH](https://img.shields.io/badge/GTNH-2.9.0%2B%20%E7%BA%AF%E5%8E%9F%E7%89%88-10b981?style=flat-square)](https://github.com/GTNewHorizons/GT-New-Horizons-Modpack)
-[![MC](https://img.shields.io/badge/MC%201.7.10-Forge%20%C2%B7%20Java%2025-6366f1?style=flat-square)](#环境要求)
-[![Zero Mixin](https://img.shields.io/badge/%E9%9B%B6%20Mixin-%E5%8D%95%E5%8C%85%E5%8F%8C%E7%AB%AF%20JAR-f59e0b?style=flat-square)](#核心架构)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
+[![GTNH](https://img.shields.io/badge/GTNH-2.9.0%20%E5%AE%9E%E6%B5%8B%E5%AF%B9%E9%BD%90-10b981?style=flat-square)](#实测兼容矩阵)
+[![MC](https://img.shields.io/badge/MC%201.7.10-Forge%20%C2%B7%20Java%2025-6366f1?style=flat-square)](#实测兼容矩阵)
+[![Zero Mixin](https://img.shields.io/badge/%E9%9B%B6%20Mixin-%E5%8D%95%E5%8C%85%E5%8F%8C%E7%AB%AF%2F%E7%BA%AF%E6%9C%8D%E5%8A%A1%E7%AB%AF-f59e0b?style=flat-square)](#核心架构)
 
 > **核心理念**：主体只是稳定的微内核平台，所有业务能力均以零耦合扩展热插拔运行。  
 > **纯 GTNH 2.9.0 原版生态** · 零 Mixin · 零外部 CDN · 内置预压缩 PWA 前端 · 单端口 HTTP + WebSocket 双帧复用
@@ -31,16 +32,34 @@
 
 ## 🚀 快速上手
 
-### 环境要求
-- **整合包**：GT New Horizons **2.9.0+**（Minecraft `1.7.10` · Forge `10.13.4.1614` · lwjgl3ify / Java 25）
-- **安装方式**：**双端单包 JAR**（服务端与客户端均放入同一份 JAR，零额外前置 Mod）
+### 实测兼容矩阵
+
+当前版本仅对以下 **GTNH 2.9.0** 依赖环境完成字节码与实机测试（其他版本暂未实测，若降级可在「管理控制台 → 状态」查看反射桥自检报告）：
+
+| 组件 | 实测版本 / 说明 |
+|---|---|
+| 整合包 / Minecraft / Forge | GT New Horizons **2.9.0** · MC `1.7.10` · Forge `10.13.4.1614` · `lwjgl3ify` |
+| 运行时 JDK | **Java 25**（Jabel 编译输出 Java 8 字节码；CI 与本地统一使用 JDK 25） |
+| Applied Energistics 2 | `rv3-beta-1095-GTNH`（现代 `IAEStack` API） |
+| GregTech 5 Unofficial | `5.09.54.265`（GT5U + `RecipeMap.ALL_RECIPE_MAPS`） |
+| BetterQuesting | `3.8.92`（UUID Base64-URL 汉化键） |
+| 已知盲区 | 纯服务端模式下无 32×32 客户端物品图标、无客户端词典回传、无 3D 载具/视野节点自定义方块；未实测 GTNH 2.8.x 旧版 |
+
+### 两种部署方式（双端完整模式 vs 服务端 Only 模式）
+
+1. **双端完整模式（默认，`compat.serverOnlyMode = false`）**：
+   - 将 `griddeck-2.4.0.jar` 放入服务端与客户端 `mods/`，解锁全部功能（含 32×32 像素物品图标、`zh_CN` 自动回传、3D RTS 视野节点方块与实验性载具实体）。
+2. **服务端 Only 模式（允许无 Mod 原版客户端直接进服）**：
+   - 仅将 JAR 放入服务端 `mods/`，在 `config/griddeck.cfg` 中设置 `compat.serverOnlyMode = true` 后重启；
+   - 服务端将自动跳过全部自定义方块/物品/载具实体注册并放行无 Mod 客户端，对无 Mod 玩家静默跳过客户端同步包，网页端 AE / 配方 / 任务书 / 电力 / 告警 / AI / 管理控制台全部照常可用！
+   - ⚠️ 仅建议对**尚未放置过 GridDeck 自定义方块或载具的存档**开启 `serverOnlyMode = true`。
 
 ### 三步启用
-1. 前往 [**Releases**](https://github.com/General-000/GridDeck-GTNH/releases/latest) 下载最新的 `griddeck-2.3.1.jar`（Beta 测试版）。
-2. 将 JAR 放入服务端与客户端的 `mods/` 目录并启动游戏（默认监听 `http://127.0.0.1:8090`，可在 `config/griddeck.cfg` 修改绑定地址与端口）。
-3. 在游戏内（或服务端控制台）输入 `/gd code`（控制台使用 `/gd code <玩家名>`）获取 6 位一次性登录码，浏览器打开 **`http://127.0.0.1:8090`** 即可登录；也可使用 `/gd passwd <密码>` 或 `/gd token` 长期访问。
+1. 前往 [**Releases**](https://github.com/General-000/GridDeck-GTNH/releases/latest) 下载最新的 `griddeck-2.4.0.jar`（Beta 测试版）。
+2. 放入 `mods/` 启动游戏（默认仅监听回环 `http://127.0.0.1:8090`；如经反代域名或局域网访问，请在 `config/griddeck.cfg` 的 `core.network.publicHosts` 填写允许的域名或 IP，以通过 Host/Origin 防 DNS Rebinding 校验）。
+3. 在游戏内或服务端控制台输入 `/gd code [玩家名]` 获取 6 位一次性登录码，打开 **`http://127.0.0.1:8090`** 登录；也可使用 `/gd passwd <密码>` 或 `/gd token` 长期访问。
 
-> 💡 **单人存档**：在 `config/griddeck.cfg` 开启本地直连时可直接免密进入；**独立服务器**默认强制鉴权，建议配合反代 HTTPS 访问，支持主令牌 (`gdo_`) 与只读访客令牌 (`gdg_`) 权限隔离。
+> 💡 **实验性载具扩展 (`ext.vehicle`) 说明**：`ext.vehicle` 是唯一向存档写入实体的扩展，出于存档安全，新服默认关闭（`ext.vehicle.enabled = false`）。如需启用可在 `config/griddeck.cfg` 或「管理控制台 → 状态」一键开启；若日后停用或卸载，请先在游戏内或载具机库回收所有已部署无人机/履带车（或使用 `/kill @e[type=griddeck.scout_drone]` 清理残留实体）。
 
 ---
 
@@ -84,8 +103,8 @@ GridDeck 2.x 提供 **22 个正式侧边栏入口**（支持全站中文/英文�
 ## 🏛 核心架构
 
 - **严格微内核隔离（`verifyCoreBoundary` 编译期硬门禁）**：`core/` 零任何游戏 Mod 或业务扩展依赖；所有扩展间交互统一通过宿主校验的 `ContractBus` 异步契约总线完成，零跨扩展 Java 导入。
-- **高可用运行治理**：单扩展异常舱壁隔离、自动熔断与冷却重试、每 tick 2ms 全局 / 1ms 单扩展时间预算、50ms 主线程慢任务看门狗、零订阅休眠与 `L1 / L2 / L3 / Custom` 动态带宽限流。
-- **纵深安全设计**：Web 认证采用 `HttpOnly Cookie` + 访客只读路由器层强拦截；LLM API Key 与 Webhook URL 全部经由 Core `SecretVault`（AES-256-GCM）落盘加密且前端永不回传明文；AI 写操作与后台高危命令均强制二次确认与审计日志。
+- **高可用与可观测性能治理**：单扩展异常舱壁隔离、自动熔断与冷却重试、默认收紧至 **每 tick 1.0ms 全局 / 0.5ms 单扩展**时间预算（服主可调）、50ms 慢任务看门狗、管理控制台「每扩展 MSPT 账单」与「反射桥自检报告」、零订阅休眠与 `L1 / L2 / L3 / Custom` 动态带宽限流。
+- **纵深安全设计**：Web 认证采用 `HttpOnly Cookie` + 访客只读路由器强拦截；入口层强制 **Host / Origin 白名单校验**防 DNS Rebinding；全局响应自动追加 `nosniff` / `DENY` / `no-referrer` 与离线严格 CSP；全站写操作与登录事件写入持久化轮转审计日志（`config/griddeck/audit/audit.jsonl`，5 MiB × 3）；LLM API Key 与 Webhook URL 全部经 Core `SecretVault`（AES-256-GCM）加密落盘。
 
 ---
 
@@ -118,6 +137,7 @@ cd web && npm install && npm run build && cd ..
 
 - 📖 **[文档中心索引](docs/README.md)** — 架构蓝图、需求基线 v1.4、GTNH 多版本调研及历史迭代任务书
 - 📝 **[完整更新日志](CHANGELOG.md)** — `v2.1.0` 及全部历史迭代记录
-- 🌿 **分支说明**：
-  - `main`：GridDeck 2.x 当前开发/测试主线（最新版 [`v2.2.0`](https://github.com/General-000/GridDeck-GTNH/releases/tag/v2.2.0)，处于实机测试与持续打磨阶段）
+- 🌿 **分支与开源协议**：
+  - `main`：GridDeck 2.x 当前开发/测试主线（最新版 [`v2.4.0`](https://github.com/General-000/GridDeck-GTNH/releases/tag/v2.4.0)，Beta 测试阶段）
   - `legacy/v0.3`：早期单体型 WebAE 原型归档（标签 [`v0.3.0`](https://github.com/General-000/GridDeck-GTNH/releases/tag/v0.3.0)）
+  - 📄 **开源协议**：本项目基于 [MIT License](LICENSE) 开源。

@@ -1,6 +1,31 @@
 # Changelog
 
-All notable changes to **GridDeck（网格中枢）** are documented in this file.
+> **TL;DR（最近 3 版速览）**
+> - **`v2.4.0 (Beta)`**：修复 `.gitignore` 吞源码导致 CI 失败并升级 CI 至 JDK 25 + 补 MIT `LICENSE`；补齐安全三件套（Host/Origin 校验、安全头/CSP、持久化 JSONL 审计）；新增真正可让无 Mod 客户端进服的 `compat.serverOnlyMode`；收紧默认预算至 `1.0 / 0.5ms` 并上线每扩展 MSPT 账单、反射桥自检、`ext.vehicle` 默认关闭与侧栏简洁模式。
+> - **`v2.3.0–v2.3.1 (Beta)`**：全站中文枚举彻底补全，新增 10 套浅/柔/深主题 + 自定义调色工坊 + 字体与 `12.5–20px` 全站 `rem` 等比字号缩放 + 防旧版前端缓存自动刷新。
+> - **`v2.1.0–v2.2.0 (Beta)`**：全量 `zh_CN` 词条同步与实时 32×32 图标管道、游戏内级 BetterQuesting 任务书与 NEI 配方查询、WebSocket 分片重组与聊天内联图片、GTNH 像素工业风全面重构。
+
+---
+
+## [2.4.0] - 2026-12-23 (CI 绿灯与仓库修复 · 安全三件套 · 服务端 Only 模式 · 性能可观测与简洁模式 · Beta)
+
+### Fixed (P0 — 仓库与 CI 完整性)
+- **修复 `.gitignore` 误忽略源码包**：将 `.gitignore` 第 7 行 `griddeck/` 改为 `/griddeck/`，补提交自 `v2.1.0` 起被静默吞掉的 5 个核心 Java 源码文件与 2 个单测目录，彻底恢复 GitHub Actions 绿灯与全新 clone 可编译性。
+- **CI 环境与协议对齐**：`.github/workflows/build.yml` 升级至 **JDK 25**（与本地和文档完全一致）并保留 `*-sources.jar` 构建产物；新增根目录 **MIT `LICENSE`**。
+
+### Security (P1 — 安全三件套)
+- **Host / Origin 白名单校验 (`HostOriginValidator` + `WebServerLayer`)**：防御 DNS Rebinding，默认放行 `127.0.0.1`/`localhost`/`[::1]` 与显式绑定地址，支持通过 `config/griddeck.cfg` 的 `core.network.publicHosts` 配置反代域名或局域网 IP；非法 Host 或跨站 WS/POST Origin 直接返回 `403 Forbidden`。
+- **统一安全响应头 (`HttpStaticHandler.finishResponse`)**：全站响应追加 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`，HTML 响应附加离线严格 CSP。
+- **全站持久化 JSONL 审计日志 (`AuditLogger`)**：写入 `config/griddeck/audit/audit.jsonl`（5 MiB × 3 自动轮转），统一记录登录成败+IP、AE 下单/样板/取货、任务提交/领奖、扩展启停与令牌管理、AI 确认写操作及控制台命令，并在管理控制台新增可按分类筛选的实时审计查询面板（`platform.audit.recent`）。
+
+### Added & Changed (P1–P3 — 服务端 Only、性能可观测与产品体验)
+- **真正可用的「服务端 Only 模式」(`compat.serverOnlyMode`)**：开启后通过 `@NetworkCheckHandler` 动态放行无 Mod 原版客户端，自动跳过全部自定义方块/物品/载具实体注册（杜绝 1.7.10 FML `Fatally missing blocks and items` 拒连），并对无 Mod 玩家静默跳过客户端图标/词典同步包。
+- **默认 Tick 预算收紧 + 每扩展 MSPT 账单**：默认主线程预算由 `2.0 / 1.0ms` 收紧至 **`1.0 / 0.5ms`**（支持服主在线调整与扫描频率档位 `1s / 5s / paused`）；管理控制台「性能诊断」新增「每扩展 MSPT 账单」与一键停用入口。
+- **反射桥自检报告 + 实测兼容矩阵**：新增 `GridDeckContext.reportBridgeHealth(...)`，启动日志、`/gd ext list` 与管理控制台「状态」页实时展示 AE2 / GT5U / BetterQuesting / Recipe / RTS / Vehicle 反射桥的 `正常 / 降级回退 / 失败 / 已跳过` 与探测版本号；`README.md` 更新精确 GTNH 2.9.0 实测矩阵。
+- **风险分层与简洁导航**：`ext.vehicle` 默认配置调整为 `false`（标「实验」，新服默认不写入载具实体，可一键开启）；侧栏/顶栏齿轮/设置页新增一键 **「简洁模式 / 完整模式」** 切换（简洁模式聚焦仪表盘/存储/配方/任务书/电力/告警/设置）。
+
+<details>
+<summary><strong>展开查看 v2.1.0 ~ v2.3.1 历史版本详单</strong></summary>
 
 ## [2.3.1] - 2026-12-23 (全站字号统一 `rem` 缩放、修复偏小字体与防旧版前端缓存 · Beta)
 
@@ -83,6 +108,8 @@ All notable changes to **GridDeck（网格中枢）** are documented in this fil
 - **管理控制台联动与离线 PWA**：
   - 管理控制台「性能分析」页新增 **「🤖 AI 瓶颈解读」** 快捷入口，一键携带当前热点采样报告跳转 AI 指挥官分析卡顿根因。
   - 新增零外链离线 PWA 清单 `manifest.webmanifest`（内嵌 SVG 图标零 404）与移动端小屏响应式适配，20+2 侧边栏入口全部接入可用。
+
+</details>
 
 ---
 

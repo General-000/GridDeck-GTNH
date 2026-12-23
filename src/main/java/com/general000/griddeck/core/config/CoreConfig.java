@@ -21,7 +21,9 @@ public final class CoreConfig {
 
     public String bindHost = "127.0.0.1";
     public int port = 8090;
+    public String publicHosts = "";
     public String backendWebsocketEndpoint = "";
+    public boolean serverOnlyMode = false;
     /**
      * Only effective on singleplayer integrated server unless explicitly enabled by admin on dedicated server.
      * Defaults to false on dedicated servers (D-P0-2).
@@ -29,9 +31,9 @@ public final class CoreConfig {
     public boolean allowLocalNoAuth = false;
     public boolean allowSingleplayerLocalNoAuth = true;
 
-    public ServerLimits serverLimits = new ServerLimits(TierLevel.L3, 524288, 2.0D, 64);
+    public ServerLimits serverLimits = new ServerLimits(TierLevel.L3, 524288, 1.0D, 64);
 
-    public double defaultExtTickQuotaMs = 1.0D;
+    public double defaultExtTickQuotaMs = 0.5D;
     public int defaultExtMaxTasks = 32;
     public long defaultContractTimeoutMs = 3000L;
 
@@ -40,6 +42,7 @@ public final class CoreConfig {
     public boolean serverConsoleEnabled = true;
     public int profilerDefaultDurationSec = 30;
     public int profilerMaxHistory = 50;
+    public String scanCadence = "5s";
 
     private final Map<String, Boolean> extensionEnabledDefaults = new ConcurrentHashMap<String, Boolean>();
 
@@ -61,11 +64,21 @@ public final class CoreConfig {
             1024,
             65535,
             "Single TCP port serving both HTTP and WebSocket /ws.");
+        this.publicHosts = config.getString(
+            "publicHosts",
+            "core.network",
+            "",
+            "Comma-separated reverse-proxy hostnames or LAN IPs allowed in Host/Origin headers in addition to localhost/127.0.0.1/[::1] and explicit bindHost, e.g. \"grid.example.com,192.168.1.10\".");
         this.backendWebsocketEndpoint = config.getString(
             "backendWebsocketEndpoint",
             "core.network",
             "",
             "Optional override WebSocket URL (leave empty to follow page host/protocol automatically).");
+        this.serverOnlyMode = config.getBoolean(
+            "serverOnlyMode",
+            "compat",
+            false,
+            "When true, allows vanilla clients without GridDeck to join by skipping custom block/item/entity registration and silencing client sync packets for non-mod players.");
         this.allowLocalNoAuth = config.getBoolean(
             "allowLocalNoAuth",
             "core.auth",
@@ -92,8 +105,8 @@ public final class CoreConfig {
         double maxTickMs = config.getFloat(
             "maxTickBudgetMs",
             "serverLimits",
-            2.0F,
-            0.5F,
+            1.0F,
+            0.2F,
             15.0F,
             "Global per-tick main-thread slicing budget in milliseconds.");
         int maxSubs = config.getInt(
@@ -113,8 +126,8 @@ public final class CoreConfig {
         this.defaultExtTickQuotaMs = config.getFloat(
             "defaultExtTickQuotaMs",
             "core.quota",
-            1.0F,
-            0.2F,
+            0.5F,
+            0.1F,
             10.0F,
             "Default per-extension tick time budget in milliseconds.");
         this.defaultExtMaxTasks = config.getInt(
@@ -163,6 +176,11 @@ public final class CoreConfig {
             5,
             100,
             "Maximum number of JVM hotspot profiling reports retained in memory.");
+        this.scanCadence = normalizeScanCadence(config.getString(
+            "scanCadence",
+            "core.ops",
+            "5s",
+            "Background scan cadence preset: \"1s\", \"5s\", or \"paused\"."));
 
         if (config.hasChanged()) {
             config.save();
@@ -173,6 +191,9 @@ public final class CoreConfig {
         java.util.Map<String, Object> m = new java.util.LinkedHashMap<String, Object>();
         m.put("bindHost", bindHost);
         m.put("port", Integer.valueOf(port));
+        m.put("publicHosts", publicHosts == null ? "" : publicHosts);
+        m.put("serverOnlyMode", Boolean.valueOf(serverOnlyMode));
+        m.put("scanCadence", normalizeScanCadence(scanCadence));
         m.put("enablePerfLog", Boolean.valueOf(enablePerfLog));
         m.put("maxNetworksDisplayed", Integer.valueOf(maxNetworksDisplayed));
         m.put("serverConsoleEnabled", Boolean.valueOf(serverConsoleEnabled));
@@ -186,6 +207,11 @@ public final class CoreConfig {
 
     public synchronized void updateOpsSettings(Boolean perfLog, Integer maxNets, Boolean consoleEnabled,
         Integer profDurSec) {
+        updateOpsSettings(perfLog, maxNets, consoleEnabled, profDurSec, null, null, null);
+    }
+
+    public synchronized void updateOpsSettings(Boolean perfLog, Integer maxNets, Boolean consoleEnabled,
+        Integer profDurSec, String scanCadence, Double maxTickBudgetMs, Double defaultExtTickQuotaMs) {
         if (perfLog != null) {
             this.enablePerfLog = perfLog.booleanValue();
             if (config != null) {
@@ -210,9 +236,44 @@ public final class CoreConfig {
                 config.get("core.ops", "profilerDefaultDurationSec", 30).set(this.profilerDefaultDurationSec);
             }
         }
+        if (scanCadence != null) {
+            this.scanCadence = normalizeScanCadence(scanCadence);
+            if (config != null) {
+                config.get("core.ops", "scanCadence", "5s").set(this.scanCadence);
+            }
+        }
+        if (maxTickBudgetMs != null) {
+            double clamped = Math.max(0.2D, Math.min(15.0D, maxTickBudgetMs.doubleValue()));
+            this.serverLimits = new ServerLimits(
+                serverLimits.maxTier,
+                serverLimits.maxBytesPerSecPerSession,
+                clamped,
+                serverLimits.maxSubscriptionsPerSession);
+            if (config != null) {
+                config.get("serverLimits", "maxTickBudgetMs", 1.0D).set(clamped);
+            }
+        }
+        if (defaultExtTickQuotaMs != null) {
+            double clamped = Math.max(0.1D, Math.min(10.0D, defaultExtTickQuotaMs.doubleValue()));
+            this.defaultExtTickQuotaMs = clamped;
+            if (config != null) {
+                config.get("core.quota", "defaultExtTickQuotaMs", 0.5D).set(clamped);
+            }
+        }
         if (config != null && config.hasChanged()) {
             config.save();
         }
+    }
+
+    public static String normalizeScanCadence(String raw) {
+        if (raw == null) {
+            return "5s";
+        }
+        String t = raw.trim().toLowerCase(java.util.Locale.ROOT);
+        if ("1s".equals(t) || "5s".equals(t) || "paused".equals(t)) {
+            return t;
+        }
+        return "5s";
     }
 
     public File getConfigDir() {

@@ -34,6 +34,8 @@ import com.general000.griddeck.ext.recipe.model.RecipeCategoryL10n;
 import com.general000.griddeck.ext.recipe.model.RecipeRecord;
 import com.general000.griddeck.ext.recipe.model.RecipeStackRef;
 
+import cpw.mods.fml.common.Loader;
+import cpw.mods.fml.common.ModContainer;
 import cpw.mods.fml.common.registry.GameData;
 import cpw.mods.fml.common.registry.GameRegistry;
 
@@ -183,6 +185,31 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
     @Override
     public boolean isGtAvailable() {
         return gtAvailable;
+    }
+
+    @Override
+    public String getDetectedVersion() {
+        return gtAvailable ? detectGregTechModVersion() : "mc1.7.10";
+    }
+
+    public static String detectGregTechModVersion() {
+        try {
+            Loader loader = Loader.instance();
+            if (loader != null) {
+                Map<String, ModContainer> mods = loader.getIndexedModList();
+                if (mods != null) {
+                    ModContainer mc = mods.get("gregtech");
+                    if (mc != null && mc.getVersion() != null && !mc.getVersion().trim().isEmpty()) {
+                        return mc.getVersion().trim();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        try {
+            return Loader.isModLoaded("gregtech") ? "gt5u" : "mc1.7.10";
+        } catch (Throwable ignored) {
+            return "gt5u";
+        }
     }
 
     @Override

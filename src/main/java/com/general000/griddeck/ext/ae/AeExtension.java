@@ -24,6 +24,8 @@ import com.general000.griddeck.ext.ae.bridge.block.BlockAeBridge;
 import com.general000.griddeck.ext.ae.bridge.block.ItemBlockAeBridge;
 import com.general000.griddeck.ext.ae.bridge.block.TileAeBridge;
 import com.general000.griddeck.ext.ae.bridge.compat.AeApiProbe;
+import com.general000.griddeck.ext.ae.model.AePatternEncodeResult;
+import com.general000.griddeck.ext.ae.model.AeWorkbenchCraftResult;
 import com.general000.griddeck.ext.ae.service.AeCraftCoordinator;
 import com.general000.griddeck.ext.ae.service.AeNetworkManager;
 import com.general000.griddeck.ext.ae.service.AeSettingsStore;
@@ -71,6 +73,9 @@ public final class AeExtension implements GridDeckExtension {
 
     @Override
     public void onRegister(RegistrationContext reg) {
+        if (reg != null && reg.isServerOnlyMode()) {
+            return;
+        }
         BlockAeBridge block = new BlockAeBridge(reg);
         reg.registerBlock(block, ItemBlockAeBridge.class, "ae_bridge");
         if (Loader.isModLoaded("appliedenergistics2")) {
@@ -85,6 +90,7 @@ public final class AeExtension implements GridDeckExtension {
         this.craftBridge = AeApiProbe.createCraftBridge(ctx.logger());
         this.workbenchBridge = AeApiProbe.createWorkbenchBridge(ctx.logger());
         this.topologyBridge = AeApiProbe.createTopologyBridge(ctx.logger());
+        reportAeBridgeHealth(ctx);
         this.settingsStore = new AeSettingsStore(ctx.dataDir(), ctx.logger());
         this.manager = new AeNetworkManager(ctx, bridge);
         this.manager.attachActivityListeners();
@@ -203,7 +209,18 @@ public final class AeExtension implements GridDeckExtension {
             String simId = str(obj, "simId");
             int cpuIndex = intVal(obj, "cpuIndex", -1);
             if (simId == null) throw new IllegalArgumentException("缺少 simId");
-            return craftCoordinator.submitBlocking(bridgeId, simId, cpuIndex, user, "web");
+            try {
+                return craftCoordinator.submitBlocking(bridgeId, simId, cpuIndex, user, "web");
+            } catch (Exception e) {
+                ctx.recordAudit(
+                    "ae",
+                    user,
+                    "craft.submit",
+                    safeAudit(bridgeId, "auto") + ":sim=" + simId,
+                    "cpuIndex=" + cpuIndex + ", submitted=false, error="
+                        + safeAudit(e.getMessage(), e.getClass().getSimpleName()));
+                throw e;
+            }
         });
 
         ctx.registerHandler("craft.tree", (sid, user, op, payload) -> {
@@ -230,9 +247,26 @@ public final class AeExtension implements GridDeckExtension {
             String bridgeId = str(obj, "bridgeId");
             int cpuIndex = intVal(obj, "cpuIndex", -1);
             if (bridgeId == null || cpuIndex < 0) throw new IllegalArgumentException("缺少 bridgeId 或有效 cpuIndex");
-            Map<String, Object> m = new LinkedHashMap<String, Object>();
-            m.put("cancelled", Boolean.valueOf(craftCoordinator.cancelCpu(bridgeId, cpuIndex)));
-            return m;
+            try {
+                boolean cancelled = craftCoordinator.cancelCpu(bridgeId, cpuIndex);
+                ctx.recordAudit(
+                    "ae",
+                    user,
+                    "craft.cancel",
+                    bridgeId + ":cpu#" + cpuIndex,
+                    "cancelled=" + cancelled);
+                Map<String, Object> m = new LinkedHashMap<String, Object>();
+                m.put("cancelled", Boolean.valueOf(cancelled));
+                return m;
+            } catch (Exception e) {
+                ctx.recordAudit(
+                    "ae",
+                    user,
+                    "craft.cancel",
+                    bridgeId + ":cpu#" + cpuIndex,
+                    "cancelled=false, error=" + safeAudit(e.getMessage(), e.getClass().getSimpleName()));
+                throw e;
+            }
         });
 
         ctx.registerHandler("cpu.suspend", (sid, user, op, payload) -> {
@@ -283,7 +317,26 @@ public final class AeExtension implements GridDeckExtension {
             String bridgeId = str(obj, "bridgeId");
             if (bridgeId == null) throw new IllegalArgumentException("缺少 bridgeId");
             int times = intVal(obj, "times", 1);
-            return workbenchService.craftWorkbench(bridgeId, parseSlots(obj.get("slots")), times);
+            try {
+                AeWorkbenchCraftResult res = workbenchService.craftWorkbench(bridgeId, parseSlots(obj.get("slots")), times);
+                String outKey = (res != null && res.output != null) ? safeAudit(res.output.key, "workbench") : "workbench";
+                ctx.recordAudit(
+                    "ae",
+                    user,
+                    "workbench.craft",
+                    bridgeId + ":" + outKey,
+                    "times=" + times + ", produced=" + (res != null ? res.totalProduced : 0L)
+                        + ", ok=" + (res != null && res.ok));
+                return res;
+            } catch (Exception e) {
+                ctx.recordAudit(
+                    "ae",
+                    user,
+                    "workbench.craft",
+                    bridgeId + ":workbench",
+                    "times=" + times + ", ok=false, error=" + safeAudit(e.getMessage(), e.getClass().getSimpleName()));
+                throw e;
+            }
         });
 
         ctx.registerHandler("workbench.recipes", (sid, user, op, payload) -> {
@@ -322,8 +375,32 @@ public final class AeExtension implements GridDeckExtension {
             String interfaceId = str(obj, "interfaceId");
             List<AeWorkbenchBridge.SlotInput> ins = parseSlots(obj.get("inputs"));
             List<AeWorkbenchBridge.SlotInput> outs = parseSlots(obj.get("outputs"));
-            return workbenchService.encodePattern(
-                bridgeId, mode, ins, outs, substitute, beSubstitute, destination, interfaceId, user);
+            try {
+                AePatternEncodeResult res = workbenchService.encodePattern(
+                    bridgeId, mode, ins, outs, substitute, beSubstitute, destination, interfaceId, user);
+                String ifaceRef = (res != null && res.interfaceId != null && !res.interfaceId.isEmpty())
+                    ? res.interfaceId : safeAudit(interfaceId, safeAudit(destination, "storage"));
+                String target = ifaceRef + (res != null && res.slot >= 0 ? ("#" + res.slot) : "");
+                ctx.recordAudit(
+                    "ae",
+                    user,
+                    "pattern.write",
+                    target,
+                    "op=encode, bridge=" + bridgeId + ", mode=" + safeAudit(mode, "processing")
+                        + ", dest=" + safeAudit(res != null ? res.destination : destination, "storage")
+                        + ", encoded=" + (res != null && res.encoded)
+                        + ", msg=" + safeAudit(res != null ? res.message : null, ""));
+                return res;
+            } catch (Exception e) {
+                ctx.recordAudit(
+                    "ae",
+                    user,
+                    "pattern.write",
+                    safeAudit(interfaceId, safeAudit(destination, "storage")),
+                    "op=encode, bridge=" + bridgeId + ", encoded=false, error="
+                        + safeAudit(e.getMessage(), e.getClass().getSimpleName()));
+                throw e;
+            }
         });
 
         ctx.registerHandler("interfaces.remove_pattern", (sid, user, op, payload) -> {
@@ -335,7 +412,27 @@ public final class AeExtension implements GridDeckExtension {
             if (bridgeId == null || interfaceId == null || slot < 0) {
                 throw new IllegalArgumentException("缺少 bridgeId、interfaceId 或有效 slot");
             }
-            return workbenchService.removeInterfacePattern(bridgeId, interfaceId, slot, clearToBlank);
+            try {
+                Map<String, Object> res = workbenchService.removeInterfacePattern(bridgeId, interfaceId, slot, clearToBlank);
+                ctx.recordAudit(
+                    "ae",
+                    user,
+                    "pattern.delete",
+                    interfaceId + "#" + slot,
+                    "op=remove, bridge=" + bridgeId + ", clearToBlank=" + clearToBlank
+                        + ", removed=" + res.get("removed")
+                        + ", returnedToStorage=" + res.get("returnedToStorage"));
+                return res;
+            } catch (Exception e) {
+                ctx.recordAudit(
+                    "ae",
+                    user,
+                    "pattern.delete",
+                    interfaceId + "#" + slot,
+                    "op=remove, bridge=" + bridgeId + ", removed=false, error="
+                        + safeAudit(e.getMessage(), e.getClass().getSimpleName()));
+                throw e;
+            }
         });
 
         // ---- Wave 2: Multi-Network Overview, Fluid Trend, Essentia Aspect, CPU Analytics, Pattern Buffer & Topology ----
@@ -403,8 +500,28 @@ public final class AeExtension implements GridDeckExtension {
             boolean beSubstitute = bool(obj, "beSubstitute", false);
             List<AeWorkbenchBridge.SlotInput> ins = parseSlots(obj.get("inputs"));
             List<AeWorkbenchBridge.SlotInput> outs = parseSlots(obj.get("outputs"));
-            return workbenchService.overwritePattern(
-                bridgeId, interfaceId, slot, mode, ins, outs, allowSubstitute, beSubstitute, user);
+            try {
+                AePatternEncodeResult res = workbenchService.overwritePattern(
+                    bridgeId, interfaceId, slot, mode, ins, outs, allowSubstitute, beSubstitute, user);
+                ctx.recordAudit(
+                    "ae",
+                    user,
+                    "pattern.write",
+                    interfaceId + "#" + slot,
+                    "op=overwrite, bridge=" + bridgeId + ", mode=" + safeAudit(mode, "processing")
+                        + ", encoded=" + (res != null && res.encoded)
+                        + ", msg=" + safeAudit(res != null ? res.message : null, ""));
+                return res;
+            } catch (Exception e) {
+                ctx.recordAudit(
+                    "ae",
+                    user,
+                    "pattern.write",
+                    interfaceId + "#" + slot,
+                    "op=overwrite, bridge=" + bridgeId + ", encoded=false, error="
+                        + safeAudit(e.getMessage(), e.getClass().getSimpleName()));
+                throw e;
+            }
         });
 
         ctx.registerHandler("pattern.swap", (sid, user, op, payload) -> {
@@ -417,7 +534,28 @@ public final class AeExtension implements GridDeckExtension {
             if (bridgeId == null || srcInterfaceId == null || dstInterfaceId == null || srcSlot < 0 || dstSlot < 0) {
                 throw new IllegalArgumentException("缺少 bridgeId、源/目标接口或有效槽位");
             }
-            return workbenchService.swapInterfacePatternSlots(bridgeId, srcInterfaceId, srcSlot, dstInterfaceId, dstSlot);
+            String target = srcInterfaceId + "#" + srcSlot + " <-> " + dstInterfaceId + "#" + dstSlot;
+            try {
+                Map<String, Object> res = workbenchService.swapInterfacePatternSlots(
+                    bridgeId, srcInterfaceId, srcSlot, dstInterfaceId, dstSlot);
+                ctx.recordAudit(
+                    "ae",
+                    user,
+                    "pattern.swap",
+                    target,
+                    "bridge=" + bridgeId + ", swapped=" + res.get("swapped")
+                        + ", msg=" + safeAudit(res.get("message"), ""));
+                return res;
+            } catch (Exception e) {
+                ctx.recordAudit(
+                    "ae",
+                    user,
+                    "pattern.swap",
+                    target,
+                    "bridge=" + bridgeId + ", swapped=false, error="
+                        + safeAudit(e.getMessage(), e.getClass().getSimpleName()));
+                throw e;
+            }
         });
 
         ctx.registerHandler("pattern.buffer.list", (sid, user, op, payload) -> {
@@ -435,7 +573,25 @@ public final class AeExtension implements GridDeckExtension {
             if (bridgeId == null || interfaceId == null || slot < 0) {
                 throw new IllegalArgumentException("缺少 bridgeId、interfaceId 或有效 slot");
             }
-            return workbenchService.stashPatternToBuffer(user, bridgeId, interfaceId, slot);
+            try {
+                Map<String, Object> res = workbenchService.stashPatternToBuffer(user, bridgeId, interfaceId, slot);
+                ctx.recordAudit(
+                    "ae",
+                    user,
+                    "pattern.delete",
+                    interfaceId + "#" + slot,
+                    "op=buffer.stash, bridge=" + bridgeId + ", stashed=" + res.get("stashed"));
+                return res;
+            } catch (Exception e) {
+                ctx.recordAudit(
+                    "ae",
+                    user,
+                    "pattern.delete",
+                    interfaceId + "#" + slot,
+                    "op=buffer.stash, bridge=" + bridgeId + ", stashed=false, error="
+                        + safeAudit(e.getMessage(), e.getClass().getSimpleName()));
+                throw e;
+            }
         });
 
         ctx.registerHandler("pattern.buffer.pop", (sid, user, op, payload) -> {
@@ -447,7 +603,27 @@ public final class AeExtension implements GridDeckExtension {
             if (bridgeId == null || bufferId == null || interfaceId == null) {
                 throw new IllegalArgumentException("缺少 bridgeId、bufferId 或 interfaceId");
             }
-            return workbenchService.popPatternFromBuffer(user, bridgeId, bufferId, interfaceId, slot);
+            try {
+                Map<String, Object> res = workbenchService.popPatternFromBuffer(user, bridgeId, bufferId, interfaceId, slot);
+                Object outSlot = res.get("slot");
+                String slotStr = outSlot != null ? String.valueOf(outSlot) : String.valueOf(slot);
+                ctx.recordAudit(
+                    "ae",
+                    user,
+                    "pattern.write",
+                    interfaceId + "#" + slotStr,
+                    "op=buffer.pop, bridge=" + bridgeId + ", bufferId=" + bufferId + ", popped=" + res.get("popped"));
+                return res;
+            } catch (Exception e) {
+                ctx.recordAudit(
+                    "ae",
+                    user,
+                    "pattern.write",
+                    interfaceId + "#" + slot,
+                    "op=buffer.pop, bridge=" + bridgeId + ", bufferId=" + bufferId + ", popped=false, error="
+                        + safeAudit(e.getMessage(), e.getClass().getSimpleName()));
+                throw e;
+            }
         });
 
         ctx.registerHandler("topology.snapshot", (sid, user, op, payload) -> {
@@ -481,7 +657,7 @@ public final class AeExtension implements GridDeckExtension {
             payload -> CompletableFuture.completedFuture(ContractResult.ok(manager.queryPowerOnMainThread(payload))));
 
         // 4. Storage transfer contract: ae.storage.transfer.v1 (MAIN_THREAD, for Questbook Escrow / Rewards & AI Withdraw)
-        ctx.contracts().provide("storage.transfer", 1, ExecutionMode.MAIN_THREAD, payload -> {
+        ctx.contracts().provideWithContext("storage.transfer", 1, ExecutionMode.MAIN_THREAD, (callCtx, payload) -> {
             if (!(payload instanceof Map)) {
                 return CompletableFuture.completedFuture(ContractResult.error("INVALID_PAYLOAD", "Expected Map payload"));
             }
@@ -491,13 +667,77 @@ public final class AeExtension implements GridDeckExtension {
             String key = mp.get("key") != null ? String.valueOf(mp.get("key")) : null;
             long cnt = mp.get("count") instanceof Number ? ((Number) mp.get("count")).longValue() : 1L;
             String nbtB64 = mp.get("nbtBase64") != null ? String.valueOf(mp.get("nbtBase64")) : null;
+            String callerExt = (callCtx != null && callCtx.callerExtId() != null && !callCtx.callerExtId().isEmpty())
+                ? callCtx.callerExtId() : "contract";
+            String actor = resolveTransferActor(mp, callerExt);
+            boolean isExtract = "extract".equalsIgnoreCase(action);
+            boolean isInject = "inject".equalsIgnoreCase(action);
             try {
-                return CompletableFuture.completedFuture(
-                    ContractResult.ok(workbenchBridge.transferStorageOnMainThread(bId, action, key, cnt, nbtB64)));
+                Map<String, Object> res = workbenchBridge.transferStorageOnMainThread(bId, action, key, cnt, nbtB64);
+                if (isExtract || isInject) {
+                    ctx.recordAudit(
+                        "ae",
+                        actor,
+                        isExtract ? "withdraw" : "deposit",
+                        safeAudit(key, "unknown") + " x" + cnt,
+                        "bridge=" + safeAudit(bId, "auto")
+                            + ", caller=" + callerExt
+                            + ", transferred=" + (res != null ? res.get("transferred") : Integer.valueOf(0))
+                            + ", ok=" + (res != null ? res.get("ok") : Boolean.FALSE));
+                }
+                return CompletableFuture.completedFuture(ContractResult.ok(res));
             } catch (Exception e) {
+                if (isExtract || isInject) {
+                    ctx.recordAudit(
+                        "ae",
+                        actor,
+                        isExtract ? "withdraw" : "deposit",
+                        safeAudit(key, "unknown") + " x" + cnt,
+                        "bridge=" + safeAudit(bId, "auto")
+                            + ", caller=" + callerExt
+                            + ", ok=false, error=" + safeAudit(e.getMessage(), e.getClass().getSimpleName()));
+                }
                 return CompletableFuture.completedFuture(ContractResult.error("TRANSFER_FAILED", e.getMessage()));
             }
         });
+    }
+
+    private void reportAeBridgeHealth(GridDeckContext ctx) {
+        boolean baseOk = bridge != null && bridge.isAvailable();
+        boolean craftOk = craftBridge != null && craftBridge.isAvailable();
+        boolean wbOk = workbenchBridge != null && workbenchBridge.isAvailable();
+        boolean topoOk = topologyBridge != null && topologyBridge.isAvailable();
+        String status;
+        String detail;
+        if (baseOk && craftOk && wbOk && topoOk) {
+            status = "ACTIVE";
+            detail = "AE2 storage, crafting, workbench/pattern & topology bridges active";
+        } else if (baseOk || craftOk || wbOk || topoOk) {
+            status = "FALLBACK";
+            detail = "Partial AE2 bridges (storage=" + baseOk + ", craft=" + craftOk
+                + ", workbench=" + wbOk + ", topology=" + topoOk + ")";
+        } else {
+            status = "FAILED";
+            detail = "appliedenergistics2 not loaded or API probe failed; running fallback bridges";
+        }
+        ctx.reportBridgeHealth("ae2", status, AeApiProbe.detectAe2ModVersion(), detail);
+    }
+
+    private static String resolveTransferActor(Map<?, ?> mp, String callerExt) {
+        Object p = mp.get("player");
+        if (p == null) p = mp.get("actor");
+        if (p == null) p = mp.get("username");
+        if (p != null) {
+            String s = String.valueOf(p).trim();
+            if (!s.isEmpty()) return s;
+        }
+        return "ext:" + callerExt;
+    }
+
+    private static String safeAudit(Object val, String def) {
+        if (val == null) return def;
+        String s = String.valueOf(val).trim();
+        return s.isEmpty() ? def : s;
     }
 
     @Override

@@ -37,6 +37,21 @@ public final class FallbackQuestBridge implements QuestBridge {
     }
 
     @Override
+    public String getHealthStatus() {
+        return "FAILED";
+    }
+
+    @Override
+    public String getDetectedVersion() {
+        return BqApiProbe.detectBetterQuestingModVersion();
+    }
+
+    @Override
+    public String getHealthDetail() {
+        return reason;
+    }
+
+    @Override
     public String resolvePlayerUuid(String playerName) {
         if (playerName == null || playerName.trim().isEmpty()) {
             return null;

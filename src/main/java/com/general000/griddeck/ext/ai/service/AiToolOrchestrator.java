@@ -700,6 +700,7 @@ public final class AiToolOrchestrator {
             extractReq.put("action", "extract");
             extractReq.put("key", key);
             extractReq.put("count", Long.valueOf(reqCount));
+            extractReq.put("player", cleanUser);
 
             long extracted = 0L;
             String nbtBase64 = null;
@@ -765,6 +766,7 @@ public final class AiToolOrchestrator {
                 refundReq.put("action", "inject");
                 refundReq.put("key", key);
                 refundReq.put("count", Long.valueOf(overflow));
+                refundReq.put("player", cleanUser);
                 if (finalNbt != null) {
                     refundReq.put("nbtBase64", finalNbt);
                 }

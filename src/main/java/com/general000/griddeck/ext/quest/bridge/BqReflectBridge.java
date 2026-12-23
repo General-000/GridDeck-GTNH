@@ -100,6 +100,21 @@ public final class BqReflectBridge implements QuestBridge {
     }
 
     @Override
+    public String getHealthStatus() {
+        return probe != null ? probe.healthStatus() : "FAILED";
+    }
+
+    @Override
+    public String getDetectedVersion() {
+        return BqApiProbe.detectBetterQuestingModVersion();
+    }
+
+    @Override
+    public String getHealthDetail() {
+        return probe != null ? probe.healthDetail() : unavailableReason();
+    }
+
+    @Override
     public String resolvePlayerUuid(String playerName) {
         UUID u = resolvePlayerUuidInternal(playerName);
         return u != null ? u.toString() : null;

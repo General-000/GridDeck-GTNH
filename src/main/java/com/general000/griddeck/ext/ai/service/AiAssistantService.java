@@ -507,6 +507,15 @@ public final class AiAssistantService {
 
         Map<String, Object> res = orchestrator.executeConfirmation(pending, isOp);
 
+        if (ctx != null) {
+            String toolName = notBlank(pending.actionType) ? pending.actionType.trim() : "unknown";
+            String targetSummary = notBlank(pending.summary)
+                ? pending.summary.trim()
+                : (notBlank(pending.title) ? pending.title.trim() : toolName);
+            String resultMsg = res.get("resultMessage") != null ? String.valueOf(res.get("resultMessage")) : "";
+            String outcome = "ok=" + res.get("ok") + ", msg=" + truncate(resultMsg, 300);
+            ctx.recordAudit("ai", cleanUser, "confirm." + toolName, truncate(targetSummary, 240), outcome);
+        }
         if (ctx != null && ctx.logger() != null) {
             ctx.logger().info("[ext.ai][AUDIT] confirm user={} action={} ok={} msg={}",
                 cleanUser, pending.actionType, res.get("ok"), res.get("resultMessage"));

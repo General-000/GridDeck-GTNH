@@ -49,6 +49,21 @@ public final class FallbackGtWorldBridge implements GtWorldBridge {
     }
 
     @Override
+    public String getHealthStatus() {
+        return probe != null ? probe.healthStatus() : "FAILED";
+    }
+
+    @Override
+    public String getDetectedVersion() {
+        return probe != null ? probe.detectedVersion() : Gt5uApiProbe.detectGregTechModVersion();
+    }
+
+    @Override
+    public String getHealthDetail() {
+        return probe != null ? probe.healthDetail() : "GregTech 5U classes not detected; running FallbackGtWorldBridge";
+    }
+
+    @Override
     public GtPowerScanResult scanPower(String requestedOwner, String callerUser) {
         GtPowerScanResult res = new GtPowerScanResult();
         res.gtAvailable = false;

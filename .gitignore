@@ -4,7 +4,7 @@ run/
 logs/
 out/
 dist-out/
-griddeck/
+/griddeck/
 .idea/
 *.iml
 *.ipr

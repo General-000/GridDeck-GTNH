@@ -17,6 +17,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
+import com.general000.griddeck.core.config.CoreConfig;
+import com.general000.griddeck.core.host.ExtensionContainer;
+import com.general000.griddeck.core.host.ExtensionHost;
+
 /**
  * Zero-dependency real-time performance & tick phase probe for GridDeck Core.
  * Tracks real server TPS/MSPT, per-phase tick timings, snapshot collector durations,
@@ -77,6 +81,54 @@ public final class PerfDiagnosticsProbe {
         }
     }
 
+    private static final class ExtTickStats {
+        final double[] ring = new double[STAGE_WINDOW];
+        int cursor = 0;
+        int filled = 0;
+        double lastMs = 0.0D;
+        double maxMs = 0.0D;
+        long executions = 0L;
+        long overBudgetCount = 0L;
+
+        synchronized void record(double ms, boolean overBudget) {
+            if (ms < 0.0D) {
+                ms = 0.0D;
+            }
+            lastMs = ms;
+            if (ms > maxMs) {
+                maxMs = ms;
+            }
+            ring[cursor] = ms;
+            cursor = (cursor + 1) % STAGE_WINDOW;
+            if (filled < STAGE_WINDOW) {
+                filled++;
+            }
+            executions++;
+            if (overBudget) {
+                overBudgetCount++;
+            }
+        }
+
+        synchronized Map<String, Object> toBillRow(String extId, String extName, double quotaMs, String state) {
+            double sum = 0.0D;
+            for (int i = 0; i < filled; i++) {
+                sum += ring[i];
+            }
+            double avg = filled > 0 ? (sum / filled) : 0.0D;
+            Map<String, Object> m = new LinkedHashMap<String, Object>();
+            m.put("extId", extId);
+            m.put("extName", extName);
+            m.put("lastMs", Double.valueOf(round2(lastMs)));
+            m.put("avgMs", Double.valueOf(round2(avg)));
+            m.put("maxMs", Double.valueOf(round2(maxMs)));
+            m.put("quotaMs", Double.valueOf(round2(quotaMs)));
+            m.put("executions", Long.valueOf(executions));
+            m.put("overBudgetCount", Long.valueOf(overBudgetCount));
+            m.put("state", state);
+            return m;
+        }
+    }
+
     private final long startedAtMs = System.currentTimeMillis();
     private final double[] tickDurationRing = new double[TICK_WINDOW];
     private final long[] tickIntervalRing = new long[TICK_WINDOW];
@@ -89,6 +141,7 @@ public final class PerfDiagnosticsProbe {
 
     private final Map<String, StageStats> tickStages = new ConcurrentHashMap<String, StageStats>();
     private final Map<String, StageStats> snapshotStages = new ConcurrentHashMap<String, StageStats>();
+    private final Map<String, ExtTickStats> extTickStats = new ConcurrentHashMap<String, ExtTickStats>();
     private final Map<String, Integer> cacheCounts = new ConcurrentHashMap<String, Integer>();
 
     private volatile File perfLogFile;
@@ -158,6 +211,60 @@ public final class PerfDiagnosticsProbe {
         } else {
             recordTickStage(stage, elapsedNs);
         }
+    }
+
+    public void recordExtExecution(String extId, long elapsedNs, boolean overBudget) {
+        if (extId == null || extId.trim().isEmpty()) {
+            return;
+        }
+        String key = extId.trim();
+        ExtTickStats st = extTickStats.computeIfAbsent(key, k -> new ExtTickStats());
+        st.record(elapsedNs / 1_000_000.0D, overBudget);
+    }
+
+    public List<Map<String, Object>> buildExtMsptBill(ExtensionHost host, CoreConfig config) {
+        List<Map<String, Object>> rows = new ArrayList<Map<String, Object>>();
+        if (host == null) {
+            return rows;
+        }
+        double quotaMs = config != null ? config.defaultExtTickQuotaMs : 0.5D;
+        for (ExtensionContainer c : host.listContainers()) {
+            ExtTickStats st = extTickStats.get(c.id);
+            if (st != null) {
+                rows.add(st.toBillRow(c.id, c.extension.displayName(), quotaMs, c.getState().name()));
+            } else {
+                Map<String, Object> m = new LinkedHashMap<String, Object>();
+                m.put("extId", c.id);
+                m.put("extName", c.extension.displayName());
+                m.put("lastMs", Double.valueOf(0.0D));
+                m.put("avgMs", Double.valueOf(0.0D));
+                m.put("maxMs", Double.valueOf(0.0D));
+                m.put("quotaMs", Double.valueOf(round2(quotaMs)));
+                m.put("executions", Long.valueOf(0L));
+                m.put("overBudgetCount", Long.valueOf(0L));
+                m.put("state", c.getState().name());
+                rows.add(m);
+            }
+        }
+        Collections.sort(rows, new Comparator<Map<String, Object>>() {
+            @Override
+            public int compare(Map<String, Object> a, Map<String, Object> b) {
+                int cmp = Double.compare(
+                    ((Number) b.get("avgMs")).doubleValue(),
+                    ((Number) a.get("avgMs")).doubleValue());
+                if (cmp != 0) {
+                    return cmp;
+                }
+                cmp = Double.compare(
+                    ((Number) b.get("maxMs")).doubleValue(),
+                    ((Number) a.get("maxMs")).doubleValue());
+                if (cmp != 0) {
+                    return cmp;
+                }
+                return String.valueOf(a.get("extId")).compareTo(String.valueOf(b.get("extId")));
+            }
+        });
+        return rows;
     }
 
     public void recordCacheCount(String key, int entries) {

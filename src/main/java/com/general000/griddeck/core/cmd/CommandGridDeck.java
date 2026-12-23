@@ -2,6 +2,7 @@ package com.general000.griddeck.core.cmd;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 import net.minecraft.command.CommandBase;
 import net.minecraft.command.ICommandSender;
@@ -167,6 +168,18 @@ public final class CommandGridDeck extends CommandBase {
                 String reason = c.getStatusReason().isEmpty() ? "" : " - " + c.getStatusReason();
                 reply(sender, String.format("  - %s v%s : %s%s%s",
                     c.id, c.extension.version(), c.getState().name(), tag, reason));
+            }
+            List<Map<String, Object>> bridges = core.getExtensionHost().getBridgeHealthList();
+            if (!bridges.isEmpty()) {
+                reply(sender, "=== 反射桥接健康状态 (" + bridges.size() + ") ===");
+                for (Map<String, Object> b : bridges) {
+                    String ver = b.get("detectedVersion") == null ? "" : String.valueOf(b.get("detectedVersion"));
+                    String det = b.get("detail") == null ? "" : String.valueOf(b.get("detail"));
+                    String verPart = ver.isEmpty() ? "" : " (" + ver + ")";
+                    String detPart = det.isEmpty() ? "" : " - " + det;
+                    reply(sender, String.format("  - [%s] %s/%s%s%s",
+                        b.get("status"), b.get("extId"), b.get("bridge"), verPart, detPart));
+                }
             }
             return;
         }

@@ -90,6 +90,21 @@ public final class Gt5uReflectBridge implements GtWorldBridge {
     }
 
     @Override
+    public String getHealthStatus() {
+        return probe.healthStatus();
+    }
+
+    @Override
+    public String getDetectedVersion() {
+        return probe.detectedVersion();
+    }
+
+    @Override
+    public String getHealthDetail() {
+        return probe.healthDetail();
+    }
+
+    @Override
     public GtPowerScanResult scanPower(String requestedOwner, String callerUser) {
         GtPowerScanResult res = new GtPowerScanResult();
         res.gtAvailable = probe.available;

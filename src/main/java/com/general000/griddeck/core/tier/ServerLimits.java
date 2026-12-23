@@ -19,7 +19,7 @@ public final class ServerLimits {
         int maxSubscriptionsPerSession) {
         this.maxTier = maxTier == null ? TierLevel.L3 : maxTier;
         this.maxBytesPerSecPerSession = Math.max(16384, maxBytesPerSecPerSession);
-        this.maxTickBudgetMs = Math.max(0.5D, maxTickBudgetMs);
+        this.maxTickBudgetMs = Math.max(0.2D, maxTickBudgetMs);
         this.maxSubscriptionsPerSession = Math.max(4, Math.min(1024, maxSubscriptionsPerSession));
     }
 

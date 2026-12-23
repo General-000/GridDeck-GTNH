@@ -1,7 +1,10 @@
 package com.general000.griddeck.core.scheduler;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
@@ -18,13 +21,15 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.logging.log4j.Logger;
 
 import com.general000.griddeck.core.config.CoreConfig;
+import com.general000.griddeck.core.host.ExtensionContainer;
+import com.general000.griddeck.core.host.ExtensionHost;
 import com.general000.griddeck.core.perf.PerfDiagnosticsProbe;
 import com.general000.griddeck.core.spi.TickSliceJob;
 
 /**
  * Unified Core scheduler enforcing:
  * - Bounded server main-thread task queue with 50ms slow-task watchdog
- * - Global per-tick slicing budget (default 2.0ms) and per-extension tick quota (default 1.0ms)
+ * - Global per-tick slicing budget (default 1.0ms) and per-extension tick quota (default 0.5ms)
  * - Shared daemon ScheduledExecutorService (extensions never spawn raw threads)
  */
 public final class CoreScheduler {
@@ -65,6 +70,55 @@ public final class CoreScheduler {
         }
     }
 
+    private static final class ExtExecStats {
+        private static final int WINDOW = 120;
+        final double[] ring = new double[WINDOW];
+        int cursor = 0;
+        int filled = 0;
+        double lastMs = 0.0D;
+        double maxMs = 0.0D;
+        long executions = 0L;
+        long overBudgetCount = 0L;
+
+        synchronized void record(double ms, boolean overBudget) {
+            if (ms < 0.0D) {
+                ms = 0.0D;
+            }
+            lastMs = ms;
+            if (ms > maxMs) {
+                maxMs = ms;
+            }
+            ring[cursor] = ms;
+            cursor = (cursor + 1) % WINDOW;
+            if (filled < WINDOW) {
+                filled++;
+            }
+            executions++;
+            if (overBudget) {
+                overBudgetCount++;
+            }
+        }
+
+        synchronized Map<String, Object> toBillRow(String extId, String extName, double quotaMs, String state) {
+            double sum = 0.0D;
+            for (int i = 0; i < filled; i++) {
+                sum += ring[i];
+            }
+            double avg = filled > 0 ? (sum / filled) : 0.0D;
+            Map<String, Object> m = new LinkedHashMap<String, Object>();
+            m.put("extId", extId);
+            m.put("extName", extName);
+            m.put("lastMs", Double.valueOf(Math.round(lastMs * 100.0D) / 100.0D));
+            m.put("avgMs", Double.valueOf(Math.round(avg * 100.0D) / 100.0D));
+            m.put("maxMs", Double.valueOf(Math.round(maxMs * 100.0D) / 100.0D));
+            m.put("quotaMs", Double.valueOf(Math.round(quotaMs * 100.0D) / 100.0D));
+            m.put("executions", Long.valueOf(executions));
+            m.put("overBudgetCount", Long.valueOf(overBudgetCount));
+            m.put("state", state);
+            return m;
+        }
+    }
+
     private final Logger log;
     private final CoreConfig config;
     private final ConcurrentLinkedQueue<MainTask<?>> mainQueue = new ConcurrentLinkedQueue<MainTask<?>>();
@@ -72,6 +126,7 @@ public final class CoreScheduler {
     private final Map<String, SliceEntry> sliceJobs = new ConcurrentHashMap<String, SliceEntry>();
     private final Map<String, ScheduledFuture<?>> asyncTasks = new ConcurrentHashMap<String, ScheduledFuture<?>>();
     private final Map<String, AtomicInteger> extTaskCounts = new ConcurrentHashMap<String, AtomicInteger>();
+    private final Map<String, ExtExecStats> extExecStats = new ConcurrentHashMap<String, ExtExecStats>();
 
     private volatile Thread serverMainThread;
     private volatile ScheduledExecutorService asyncPool;
@@ -333,6 +388,7 @@ public final class CoreScheduler {
                 long sliceElapsed = System.nanoTime() - sliceStart;
                 long totalExtNs = extUsed + sliceElapsed;
                 usedPerExt.put(se.extId, Long.valueOf(totalExtNs));
+                recordExtTickExecution(se.extId, sliceElapsed, totalExtNs > extBudgetNs);
 
                 ExtensionFaultSink sink = faultSink;
                 if (sink != null) {
@@ -381,11 +437,77 @@ public final class CoreScheduler {
             }
         } finally {
             long elapsed = System.nanoTime() - start;
+            if (extId != null && !extId.isEmpty()) {
+                long extBudgetNs = (long) (config.defaultExtTickQuotaMs * 1_000_000.0D);
+                recordExtTickExecution(extId, elapsed, elapsed > extBudgetNs);
+            }
             ExtensionFaultSink sink = faultSink;
             if (sink != null && extId != null && elapsed > WATCHDOG_THRESHOLD_NS) {
                 sink.onExtensionWatchdogSlow(extId, label, elapsed / 1_000_000.0D);
             }
         }
+    }
+
+    private void recordExtTickExecution(String extId, long elapsedNs, boolean overBudget) {
+        if (extId == null || extId.isEmpty()) {
+            return;
+        }
+        ExtExecStats st = extExecStats.computeIfAbsent(extId, k -> new ExtExecStats());
+        st.record(elapsedNs / 1_000_000.0D, overBudget);
+        PerfDiagnosticsProbe probe = perfProbe;
+        if (probe != null) {
+            probe.recordExtExecution(extId, elapsedNs, overBudget);
+        }
+    }
+
+    public List<Map<String, Object>> buildExtMsptBill(ExtensionHost host, CoreConfig cfg) {
+        PerfDiagnosticsProbe probe = perfProbe;
+        if (probe != null) {
+            return probe.buildExtMsptBill(host, cfg);
+        }
+        List<Map<String, Object>> rows = new ArrayList<Map<String, Object>>();
+        if (host == null) {
+            return rows;
+        }
+        double quotaMs = cfg != null ? cfg.defaultExtTickQuotaMs : config.defaultExtTickQuotaMs;
+        double roundedQuota = Math.round(quotaMs * 100.0D) / 100.0D;
+        for (ExtensionContainer c : host.listContainers()) {
+            ExtExecStats st = extExecStats.get(c.id);
+            if (st != null) {
+                rows.add(st.toBillRow(c.id, c.extension.displayName(), quotaMs, c.getState().name()));
+            } else {
+                Map<String, Object> m = new LinkedHashMap<String, Object>();
+                m.put("extId", c.id);
+                m.put("extName", c.extension.displayName());
+                m.put("lastMs", Double.valueOf(0.0D));
+                m.put("avgMs", Double.valueOf(0.0D));
+                m.put("maxMs", Double.valueOf(0.0D));
+                m.put("quotaMs", Double.valueOf(roundedQuota));
+                m.put("executions", Long.valueOf(0L));
+                m.put("overBudgetCount", Long.valueOf(0L));
+                m.put("state", c.getState().name());
+                rows.add(m);
+            }
+        }
+        Collections.sort(rows, new Comparator<Map<String, Object>>() {
+            @Override
+            public int compare(Map<String, Object> a, Map<String, Object> b) {
+                int cmp = Double.compare(
+                    ((Number) b.get("avgMs")).doubleValue(),
+                    ((Number) a.get("avgMs")).doubleValue());
+                if (cmp != 0) {
+                    return cmp;
+                }
+                cmp = Double.compare(
+                    ((Number) b.get("maxMs")).doubleValue(),
+                    ((Number) a.get("maxMs")).doubleValue());
+                if (cmp != 0) {
+                    return cmp;
+                }
+                return String.valueOf(a.get("extId")).compareTo(String.valueOf(b.get("extId")));
+            }
+        });
+        return rows;
     }
 
     private void checkAndIncrementTaskQuota(String extId) {

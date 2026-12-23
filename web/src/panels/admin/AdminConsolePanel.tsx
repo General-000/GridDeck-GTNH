@@ -41,6 +41,46 @@ interface StageRow {
   totalCount: number;
 }
 
+type ScanCadence = '1s' | '5s' | 'paused';
+
+interface ExtMsptRow {
+  extId: string;
+  extName: string;
+  lastMs: number;
+  avgMs: number;
+  maxMs: number;
+  quotaMs: number;
+  executions: number;
+  overBudgetCount: number;
+  state: string;
+}
+
+interface BridgeHealthRow {
+  extId: string;
+  bridge: string;
+  status: 'ACTIVE' | 'FALLBACK' | 'FAILED' | 'SKIPPED' | string;
+  detectedVersion: string;
+  detail: string;
+  updatedAt: number;
+}
+
+interface AuditEntry {
+  ts: number;
+  category: string;
+  actor: string;
+  ip?: string;
+  action: string;
+  target: string;
+  details: string;
+  ok: boolean;
+}
+
+interface AuditRecentPayload {
+  entries: AuditEntry[];
+  filePath: string;
+  totalBytes: number;
+}
+
 interface DiagPayload {
   tps: number;
   mspt: number;
@@ -49,10 +89,14 @@ interface DiagPayload {
   activeNetworks: number;
   snapshotCacheEntries: number;
   uptimeSeconds: number;
-  configSummary: Record<string, unknown>;
+  config?: Record<string, unknown>;
+  configSummary?: Record<string, unknown>;
+  opsConfig?: Record<string, unknown>;
   tickStages: StageRow[];
   snapshotStages: StageRow[];
   networkHealth: NetworkDirectoryItem[];
+  extMsptBill?: ExtMsptRow[];
+  bridgeHealth?: BridgeHealthRow[];
 }
 
 interface ProfilerReport {
@@ -118,6 +162,46 @@ const ADMIN_TABS: Array<{ id: AdminTab; icon: string; i18nKey: string }> = [
   { id: 'resources', icon: 'globe', i18nKey: 'admin.tab.resources' }
 ];
 
+const AUDIT_CATEGORIES: Array<{ id: string; zh: string; en: string }> = [
+  { id: 'all', zh: '全部', en: 'All' },
+  { id: 'auth', zh: '登录鉴权', en: 'Auth' },
+  { id: 'ae', zh: 'AE 物流', en: 'AE Logistics' },
+  { id: 'quest', zh: '任务书', en: 'Questbook' },
+  { id: 'ai', zh: 'AI 写操作', en: 'AI Writes' },
+  { id: 'admin', zh: '运维管理', en: 'Admin Ops' },
+  { id: 'console', zh: '控制台', en: 'Console' }
+];
+
+const SCAN_CADENCE_OPTIONS: Array<{ id: ScanCadence; zh: string; en: string }> = [
+  { id: '1s', zh: '极速 1 秒', en: 'Fast 1s' },
+  { id: '5s', zh: '标准 5 秒', en: 'Standard 5s' },
+  { id: 'paused', zh: '节能暂停', en: 'Paused' }
+];
+
+function isUnknownActionError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return (
+    msg.includes('[NOT_FOUND]') ||
+    msg.includes('Unknown platform admin action') ||
+    msg.includes('Unknown message type')
+  );
+}
+
+async function requestAdminAction(
+  primary: string,
+  fallback: string,
+  extra: Record<string, unknown> = {}
+): Promise<Record<string, unknown>> {
+  try {
+    return await socket.request(primary, extra);
+  } catch (e) {
+    if (isUnknownActionError(e)) {
+      return await socket.request(fallback, extra);
+    }
+    throw e;
+  }
+}
+
 function msBadgeClass(ms: number): string {
   if (ms >= 8.0) return 'gd-pill pill-err';
   if (ms >= 2.5) return 'gd-pill pill-warn';
@@ -134,6 +218,61 @@ function fmtTime(ts: number): string {
   if (!ts) return '—';
   const d = new Date(ts);
   return d.toTimeString().slice(0, 8);
+}
+
+function fmtDateTime(ts: number): string {
+  if (!ts) return '—';
+  const d = new Date(ts);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function fmtBytes(bytes: number): string {
+  const b = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+  return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function bridgeStatusInfo(isEn: boolean, status: string): { cls: string; label: string } {
+  const s = String(status || '').toUpperCase();
+  if (s === 'ACTIVE') return { cls: 'badge b-ok', label: isEn ? 'Active' : '正常' };
+  if (s === 'FALLBACK') return { cls: 'badge b-warn', label: isEn ? 'Fallback' : '降级回退' };
+  if (s === 'FAILED') return { cls: 'badge b-err', label: isEn ? 'Failed' : '失败' };
+  if (s === 'SKIPPED') return { cls: 'badge', label: isEn ? 'Skipped' : '已跳过' };
+  return { cls: 'badge', label: status || '—' };
+}
+
+function cadenceLabel(isEn: boolean, cadence: string): string {
+  const found = SCAN_CADENCE_OPTIONS.find((c) => c.id === cadence);
+  if (found) return isEn ? found.en : found.zh;
+  return isEn ? 'Standard 5s' : '标准 5 秒';
+}
+
+function labelAuditCategory(isEn: boolean, category: string): string {
+  const key = String(category || '').toLowerCase();
+  const found = AUDIT_CATEGORIES.find((c) => c.id === key);
+  if (found) return isEn ? found.en : found.zh;
+  const extraZh: Record<string, string> = {
+    gt: '格雷科技',
+    rts: '指挥沙盘',
+    vehicle: '载具编队',
+    social: '聊天协同',
+    alerts: '告警规则',
+    planner: '计划器',
+    recipe: '配方库',
+    monitor: '监视器'
+  };
+  if (isEn) return category || 'other';
+  return extraZh[key] || category || '其他';
+}
+
+function auditCategoryBadge(category: string): string {
+  const key = String(category || '').toLowerCase();
+  if (key === 'auth' || key === 'ae') return 'badge b-info';
+  if (key === 'quest') return 'badge b-ok';
+  if (key === 'ai' || key === 'console') return 'badge b-warn';
+  return 'badge';
 }
 
 export default function AdminConsolePanel({ lang, routeHint, onNavigate }: PanelProps) {
@@ -168,6 +307,18 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
   const [newPresetLabel, setNewPresetLabel] = useState('');
   const [newPresetCmd, setNewPresetCmd] = useState('');
 
+  // Persistent audit.jsonl viewer state
+  const [auditCategory, setAuditCategory] = useState<string>('all');
+  const [auditLimit, setAuditLimit] = useState<number>(100);
+  const [persistentAudit, setPersistentAudit] = useState<AuditRecentPayload | null>(null);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditErr, setAuditErr] = useState('');
+
+  // Diagnostics cadence & budget editor state
+  const [budgetInput, setBudgetInput] = useState('2.0');
+  const [quotaInput, setQuotaInput] = useState('1.0');
+  const [budgetDirty, setBudgetDirty] = useState(false);
+
   // Networks & Resources state
   const [networks, setNetworks] = useState<NetworkDirectoryItem[]>([]);
   const [editNetId, setEditNetId] = useState<string | null>(null);
@@ -188,15 +339,45 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
     }
   }, [routeHint?.adminTab]);
 
-  async function loadTab(activeTab: AdminTab) {
-    setBusy(true);
-    setNotice('');
+  async function loadPersistentAudit(category = auditCategory, limit = auditLimit) {
+    setAuditLoading(true);
+    setAuditErr('');
+    try {
+      const payload: Record<string, unknown> = { limit };
+      if (category && category !== 'all') {
+        payload.category = category;
+      }
+      const res = await socket.request('platform.audit.recent', { payload });
+      const p = (res.payload || {}) as Partial<AuditRecentPayload>;
+      setPersistentAudit({
+        entries: Array.isArray(p.entries) ? p.entries : [],
+        filePath: typeof p.filePath === 'string' && p.filePath ? p.filePath : 'logs/griddeck/audit.jsonl',
+        totalBytes: typeof p.totalBytes === 'number' ? p.totalBytes : 0
+      });
+    } catch (e) {
+      setAuditErr((e as Error).message);
+    } finally {
+      setAuditLoading(false);
+    }
+  }
+
+  async function loadTab(activeTab: AdminTab, silent = false) {
+    if (!silent) {
+      setBusy(true);
+      setNotice('');
+    }
     try {
       if (activeTab === 'status') {
-        const res = await socket.request('platform.status');
-        setStatusData((res.payload as Record<string, unknown>) || null);
+        const [stRes, dgRes] = await Promise.all([
+          socket.request('platform.status'),
+          requestAdminAction('platform.admin.diagnostics', 'platform.diagnostics').catch(() => null)
+        ]);
+        setStatusData((stRes.payload as Record<string, unknown>) || null);
+        if (dgRes?.payload) {
+          setDiag(dgRes.payload as DiagPayload);
+        }
       } else if (activeTab === 'diagnostics') {
-        const res = await socket.request('platform.diagnostics');
+        const res = await requestAdminAction('platform.admin.diagnostics', 'platform.diagnostics');
         setDiag((res.payload as DiagPayload) || null);
       } else if (activeTab === 'service') {
         const res = await socket.request('platform.service.config.get');
@@ -218,8 +399,9 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
         setPresets(pp.presets || []);
         setAudit(pp.audit || []);
         setPlayers(((plRes.payload || {}) as { players?: PlayerInfo[] }).players || []);
+        void loadPersistentAudit(auditCategory, auditLimit);
       } else if (activeTab === 'networks') {
-        const res = await socket.request('platform.diagnostics');
+        const res = await requestAdminAction('platform.admin.diagnostics', 'platform.diagnostics');
         const dp = (res.payload || {}) as { networkHealth?: NetworkDirectoryItem[] };
         setNetworks(dp.networkHealth || []);
       } else if (activeTab === 'resources') {
@@ -227,16 +409,16 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
         setResStats((res.payload as Record<string, unknown>) || null);
       }
     } catch (e) {
-      setNotice((e as Error).message);
+      if (!silent) setNotice((e as Error).message);
     } finally {
-      setBusy(false);
+      if (!silent) setBusy(false);
     }
   }
 
   useEffect(() => {
     loadTab(tab);
     if (tab === 'diagnostics' || tab === 'profiler') {
-      const iv = window.setInterval(() => loadTab(tab), tab === 'profiler' ? 2000 : 3000);
+      const iv = window.setInterval(() => loadTab(tab, true), tab === 'profiler' ? 2000 : 3000);
       return () => window.clearInterval(iv);
     }
   }, [tab]);
@@ -248,13 +430,38 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
       .catch(() => {});
   }, [playerFilter]);
 
-  async function extAction(type: string, payload: Record<string, unknown> = {}) {
+  useEffect(() => {
+    if (tab !== 'console') return;
+    void loadPersistentAudit(auditCategory, auditLimit);
+  }, [auditCategory, auditLimit]);
+
+  useEffect(() => {
+    if (budgetDirty) return;
+    const cfg = (diag?.config ||
+      diag?.configSummary ||
+      diag?.opsConfig ||
+      serviceData?.opsConfig ||
+      statusData?.opsConfig ||
+      {}) as Record<string, unknown>;
+    if (typeof cfg.maxTickBudgetMs === 'number' && Number.isFinite(cfg.maxTickBudgetMs)) {
+      setBudgetInput(String(cfg.maxTickBudgetMs));
+    }
+    if (typeof cfg.defaultExtTickQuotaMs === 'number' && Number.isFinite(cfg.defaultExtTickQuotaMs)) {
+      setQuotaInput(String(cfg.defaultExtTickQuotaMs));
+    }
+  }, [diag, serviceData, statusData, budgetDirty]);
+
+  async function extAction(
+    type: string,
+    payload: Record<string, unknown> = {},
+    reloadTarget: AdminTab = 'status'
+  ) {
     setBusy(true);
     try {
       const res = await socket.request(type, { payload });
       const p = (res.payload || {}) as { message?: string };
+      await loadTab(reloadTarget, true);
       if (p.message) setNotice(p.message);
-      await loadTab('status');
     } catch (e) {
       setNotice((e as Error).message);
     } finally {
@@ -277,13 +484,18 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
     }
   }
 
-  async function saveOpsSetting(patch: Record<string, unknown>) {
+  async function saveOpsSetting(patch: Record<string, unknown>, reloadTarget: AdminTab = 'service') {
     setBusy(true);
     try {
-      const res = await socket.request('platform.service.config.set', { payload: patch });
+      const res = await requestAdminAction(
+        'platform.admin.config.update',
+        'platform.service.config.set',
+        { payload: patch }
+      );
       const p = (res.payload || {}) as { message?: string };
-      if (p.message) setNotice(p.message);
-      await loadTab('service');
+      setBudgetDirty(false);
+      await loadTab(reloadTarget, true);
+      setNotice(p.message || (isEn ? 'Configuration saved.' : '配置已保存并生效。'));
     } catch (e) {
       setNotice((e as Error).message);
     } finally {
@@ -316,6 +528,7 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
         ...(p.lines && p.lines.length > 0 ? p.lines : ['(命令已执行，无文本输出)'])
       ]);
       if (p.audit) setAudit(p.audit);
+      void loadPersistentAudit(auditCategory, auditLimit);
     } catch (e) {
       setNotice((e as Error).message);
     } finally {
@@ -417,8 +630,21 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
     return 'badge';
   }
 
-  const opsCfg = ((serviceData?.opsConfig || diag?.configSummary || {}) as Record<string, unknown>);
+  const diagCfg = (diag?.config || diag?.configSummary || diag?.opsConfig || {}) as Record<string, unknown>;
+  const statusCfg = (statusData?.config || statusData?.opsConfig || {}) as Record<string, unknown>;
+  const serviceCfg = (serviceData?.opsConfig || {}) as Record<string, unknown>;
+  const opsCfg: Record<string, unknown> =
+    tab === 'service'
+      ? { ...diagCfg, ...statusCfg, ...serviceCfg }
+      : tab === 'diagnostics'
+        ? { ...serviceCfg, ...statusCfg, ...diagCfg }
+        : { ...serviceCfg, ...diagCfg, ...statusCfg };
   const exts = ((statusData?.extensions || []) as ExtDiag[]);
+  const bridgeHealth = ((statusData?.bridgeHealth || diag?.bridgeHealth || []) as BridgeHealthRow[]);
+  const extMsptBill = ((diag?.extMsptBill || statusData?.extMsptBill || []) as ExtMsptRow[]);
+  const currentCadence = String(opsCfg.scanCadence || '5s') as ScanCadence;
+  const serverOnlyMode = Boolean(opsCfg.serverOnlyMode);
+  const publicHostsStr = String(opsCfg.publicHosts ?? '').trim();
 
   return (
     <div>
@@ -491,6 +717,58 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
             </div>
           )}
 
+          {/* Server Runtime & Deployment Info Card */}
+          <div class="card" style="padding:12px 16px">
+            <div class="row" style="justify-content:space-between;margin-bottom:8px">
+              <div class="gd-section-sub" style="margin:0">
+                {isEn ? 'Server Runtime & Deployment Profile' : '服务端运行模式与部署信息'}
+              </div>
+              <span class="muted mono-sm" style="font-size:0.86rem">
+                {isEn
+                  ? `Listen: ${String(opsCfg.bindHost || '127.0.0.1')}:${String(opsCfg.port || 8090)}`
+                  : `监听地址：${String(opsCfg.bindHost || '127.0.0.1')}:${String(opsCfg.port || 8090)}`}
+              </span>
+            </div>
+            <div class="row" style="gap:8px">
+              <span class={`badge ${serverOnlyMode ? 'b-info' : 'b-ok'}`}>
+                {serverOnlyMode
+                  ? isEn
+                    ? 'Server-Only Mode: Enabled'
+                    : '服务端直连模式：已开启'
+                  : isEn
+                    ? 'Deployment: Dual-Side Full Mode'
+                    : '服务端直连模式：双端完整模式'}
+              </span>
+              <span class={`badge ${publicHostsStr ? 'b-info' : ''}`}>
+                {publicHostsStr
+                  ? isEn
+                    ? `Public Hosts: ${publicHostsStr}`
+                    : `公网主机白名单：${publicHostsStr}`
+                  : isEn
+                    ? 'Public Hosts: Default (Local)'
+                    : '公网主机白名单：默认（仅本机/内网）'}
+              </span>
+              <span class="badge">
+                {isEn ? 'Scan Cadence' : '扫描频率'}：{cadenceLabel(isEn, currentCadence)}
+              </span>
+              <span class="badge">
+                {isEn ? 'Tick Budget' : '全局预算'}：{String(opsCfg.maxTickBudgetMs ?? 2.0)} ms
+              </span>
+              <span class="badge">
+                {isEn ? 'Ext Quota' : '单扩展配额'}：{String(opsCfg.defaultExtTickQuotaMs ?? 1.0)} ms
+              </span>
+            </div>
+            <div class="muted" style="margin-top:8px;font-size:0.88rem">
+              {serverOnlyMode
+                ? isEn
+                  ? 'Server-only direct mode is active: clients do not need the mod installed; localized icons & lang sync use server caches.'
+                  : '当前处于服务端直连模式：玩家客户端无需安装本模组即可访问网页端，图标与本地化名称优先由服务端缓存提供。'
+                : isEn
+                  ? 'Dual-side full mode: online clients with GridDeck automatically synchronize localized names and item/fluid icons.'
+                  : '当前为双端完整模式：已安装模组的在线客户端会自动向服务端同步中文名称与物品/流体高清图标。'}
+            </div>
+          </div>
+
           <div class="card">
             <div class="row" style="justify-content:space-between;margin-bottom:10px">
               <h3 style="margin:0">{isEn ? 'Extensions & Circuit Breakers' : '已发现扩展与熔断稳定性监控'}</h3>
@@ -498,43 +776,129 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
                 {isEn ? 'Re-check WAITING_DEP' : '重检等待依赖扩展'}
               </button>
             </div>
-            <table>
-              <thead>
-                <tr>
-                  <th>{isEn ? 'Extension' : '扩展'}</th>
-                  <th>{isEn ? 'State' : '状态'}</th>
-                  <th>{isEn ? 'Faults / Quota' : '故障 / 配额'}</th>
-                  <th>{isEn ? 'Retained Blocks' : '保留方块'}</th>
-                  <th>{isEn ? 'Actions' : '操作'}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {exts.map((e) => (
-                  <tr key={e.id}>
-                    <td>
-                      <strong>{labelExtName(lang, e.id, e.name)}</strong> <code>{e.id}</code> v{e.version}
-                      {e.runtimeOverride && <span class="badge b-warn" style="margin-left:6px">{isEn ? 'Runtime Override' : '运行时覆盖'}</span>}
-                      {e.reason && <div class="muted">{e.reason}</div>}
-                    </td>
-                    <td><span class={stateBadge(e.state)}>{labelExtState(lang, e.state)}</span></td>
-                    <td class="muted">
-                      异常: {e.recentFailures} · 重试: {e.autoRetries} · 任务: {String(e.quota?.scheduledTasks ?? 0)} · 看门狗: {String(e.quota?.watchdogAlerts ?? 0)}
-                      {e.recentErrors.length > 0 && (
-                        <div style="color:var(--red);margin-top:3px">{e.recentErrors[e.recentErrors.length - 1]}</div>
-                      )}
-                    </td>
-                    <td class="muted">{(e.registeredBlocks || []).join(', ') || '—'}</td>
-                    <td>
-                      <div class="row">
-                        <button class="btn btn-xs" disabled={busy || e.state === 'REJECTED'} onClick={() => extAction('platform.ext.enable', { id: e.id, persist: false })}>启用</button>
-                        <button class="btn btn-xs" disabled={busy || e.state === 'REJECTED'} onClick={() => extAction('platform.ext.disable', { id: e.id, persist: false })}>关闭</button>
-                        <button class="btn btn-xs" disabled={busy || e.state === 'REJECTED'} onClick={() => extAction('platform.ext.reset', { id: e.id })}>重置</button>
-                      </div>
-                    </td>
+            <div class="gd-table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>{isEn ? 'Extension' : '扩展'}</th>
+                    <th>{isEn ? 'State' : '状态'}</th>
+                    <th>{isEn ? 'Faults / Quota' : '故障 / 配额'}</th>
+                    <th>{isEn ? 'Retained Blocks' : '保留方块'}</th>
+                    <th>{isEn ? 'Actions' : '操作'}</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {exts.map((e) => (
+                    <tr key={e.id}>
+                      <td>
+                        <strong>{labelExtName(lang, e.id, e.name)}</strong> <code>{e.id}</code> v{e.version}
+                        {e.id === 'vehicle' && (
+                          <span class="badge b-warn" style="margin-left:6px">
+                            {isEn ? 'Experimental' : '实验'}
+                          </span>
+                        )}
+                        {e.runtimeOverride && (
+                          <span class="badge b-warn" style="margin-left:6px">
+                            {isEn ? 'Runtime Override' : '运行时覆盖'}
+                          </span>
+                        )}
+                        {e.reason && <div class="muted">{e.reason}</div>}
+                        {e.id === 'vehicle' && e.state === 'DISABLED' && (
+                          <div class="muted" style="font-size:0.86rem;margin-top:2px">
+                            {isEn
+                              ? 'Disabled by default: Experimental vehicle & drone fleet is off by default to save tick & entity sync overhead; click Enable to try.'
+                              : '默认停用原因：载具与无人机编队当前处于实验阶段，默认关闭以节省主线程与实体同步开销；如需体验可点击右侧「启用」。'}
+                          </div>
+                        )}
+                      </td>
+                      <td><span class={stateBadge(e.state)}>{labelExtState(lang, e.state)}</span></td>
+                      <td class="muted">
+                        {isEn
+                          ? `Errors: ${e.recentFailures} · Retries: ${e.autoRetries} · Tasks: ${String(e.quota?.scheduledTasks ?? 0)} · Watchdog: ${String(e.quota?.watchdogAlerts ?? 0)}`
+                          : `异常: ${e.recentFailures} · 重试: ${e.autoRetries} · 任务: ${String(e.quota?.scheduledTasks ?? 0)} · 看门狗: ${String(e.quota?.watchdogAlerts ?? 0)}`}
+                        {e.recentErrors.length > 0 && (
+                          <div style="color:var(--red);margin-top:3px">{e.recentErrors[e.recentErrors.length - 1]}</div>
+                        )}
+                      </td>
+                      <td class="muted">{(e.registeredBlocks || []).join(', ') || '—'}</td>
+                      <td>
+                        <div class="row">
+                          <button class="btn btn-xs" disabled={busy || e.state === 'REJECTED'} onClick={() => extAction('platform.ext.enable', { id: e.id, persist: false })}>{isEn ? 'Enable' : '启用'}</button>
+                          <button class="btn btn-xs" disabled={busy || e.state === 'REJECTED'} onClick={() => extAction('platform.ext.disable', { id: e.id, persist: false })}>{isEn ? 'Disable' : '关闭'}</button>
+                          <button class="btn btn-xs" disabled={busy || e.state === 'REJECTED'} onClick={() => extAction('platform.ext.reset', { id: e.id })}>{isEn ? 'Reset' : '重置'}</button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Reflection Bridge Health Self-Check Report */}
+          <div class="card">
+            <div class="row" style="justify-content:space-between;margin-bottom:10px">
+              <h3 style="margin:0">{isEn ? 'Reflection Bridge Self-Check Report' : '反射桥自检报告'}</h3>
+              <div class="row" style="gap:6px">
+                <span class="badge b-ok">
+                  {isEn ? 'Active' : '正常'} {bridgeHealth.filter((b) => String(b.status).toUpperCase() === 'ACTIVE').length}
+                </span>
+                <span class="badge b-warn">
+                  {isEn ? 'Fallback' : '降级回退'} {bridgeHealth.filter((b) => String(b.status).toUpperCase() === 'FALLBACK').length}
+                </span>
+                <span class="badge b-err">
+                  {isEn ? 'Failed' : '失败'} {bridgeHealth.filter((b) => String(b.status).toUpperCase() === 'FAILED').length}
+                </span>
+                <span class="badge">
+                  {isEn ? 'Skipped' : '已跳过'} {bridgeHealth.filter((b) => String(b.status).toUpperCase() === 'SKIPPED').length}
+                </span>
+              </div>
+            </div>
+            {bridgeHealth.length === 0 ? (
+              <div class="muted">
+                {isEn
+                  ? 'No reflection bridge self-check records reported yet (populated automatically once extensions initialize).'
+                  : '暂未收到反射桥自检记录（各扩展初始化完成后会自动上报兼容状态）。'}
+              </div>
+            ) : (
+              <div class="gd-table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>{isEn ? 'Extension' : '扩展'}</th>
+                      <th>{isEn ? 'Bridge' : '反射桥'}</th>
+                      <th>{isEn ? 'Status' : '状态'}</th>
+                      <th>{isEn ? 'Detected Version' : '探测版本'}</th>
+                      <th>{isEn ? 'Detail' : '详情'}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {bridgeHealth.map((b, idx) => {
+                      const st = bridgeStatusInfo(isEn, b.status);
+                      return (
+                        <tr key={`${b.extId}-${b.bridge}-${idx}`}>
+                          <td>
+                            <strong>{labelExtName(lang, b.extId)}</strong>{' '}
+                            <code class="muted">{b.extId}</code>
+                          </td>
+                          <td><code>{b.bridge}</code></td>
+                          <td><span class={st.cls}>{st.label}</span></td>
+                          <td class="mono-sm">{b.detectedVersion || '—'}</td>
+                          <td style="word-break:break-word;max-width:380px">
+                            <span>{b.detail || '—'}</span>
+                            {b.updatedAt > 0 && (
+                              <span class="muted mono-sm" style="margin-left:8px;font-size:0.86rem">
+                                {fmtTime(b.updatedAt)}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -710,13 +1074,199 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
             </div>
           </div>
 
-          <div class="card" style="padding:12px 16px">
-            <div class="gd-section-sub">相关配置</div>
-            <code class="muted" style="font-size:0.92rem">
+          {/* Scan Cadence & Tick Budget Controls */}
+          <div class="card" style="padding:14px 16px">
+            <div class="row" style="justify-content:space-between;margin-bottom:10px">
+              <h3 style="margin:0">{isEn ? 'Scan Cadence & Tick Budget Governance' : '扫描频率档位与主线程预算配置'}</h3>
+              <span class="badge b-info">
+                {isEn ? 'Current Cadence' : '当前档位'}：{cadenceLabel(isEn, currentCadence)}
+              </span>
+            </div>
+
+            <div class="row" style="justify-content:space-between;gap:12px;margin-bottom:10px">
+              <div class="row" style="gap:8px">
+                <span style="font-weight:600;font-size:0.92rem">{isEn ? 'Scan Cadence' : '扫描频率档位'}</span>
+                <div class="gd-seg">
+                  {SCAN_CADENCE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      class={`gd-seg-btn ${currentCadence === opt.id ? 'active' : ''}`}
+                      disabled={busy}
+                      onClick={() => void saveOpsSetting({ scanCadence: opt.id }, 'diagnostics')}
+                    >
+                      {isEn ? opt.en : opt.zh}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div class="row" style="gap:8px">
+                <label class="row" style="gap:5px;font-size:0.9rem">
+                  <span class="muted">{isEn ? 'Global Budget (ms)' : '全局预算 (ms)'}</span>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0.5"
+                    max="15"
+                    style="width:78px;padding:4px 7px"
+                    value={budgetInput}
+                    onInput={(e) => {
+                      setBudgetInput((e.target as HTMLInputElement).value);
+                      setBudgetDirty(true);
+                    }}
+                  />
+                </label>
+                <label class="row" style="gap:5px;font-size:0.9rem">
+                  <span class="muted">{isEn ? 'Per-Ext Quota (ms)' : '单扩展配额 (ms)'}</span>
+                  <input
+                    type="number"
+                    step="0.2"
+                    min="0.2"
+                    max="10"
+                    style="width:78px;padding:4px 7px"
+                    value={quotaInput}
+                    onInput={(e) => {
+                      setQuotaInput((e.target as HTMLInputElement).value);
+                      setBudgetDirty(true);
+                    }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  class="btn primary btn-xs"
+                  disabled={busy}
+                  onClick={() => {
+                    const maxTickBudgetMs = parseFloat(budgetInput);
+                    const defaultExtTickQuotaMs = parseFloat(quotaInput);
+                    if (!Number.isFinite(maxTickBudgetMs) || !Number.isFinite(defaultExtTickQuotaMs)) {
+                      setNotice(isEn ? 'Please enter valid millisecond numbers.' : '请输入有效的毫秒数值。');
+                      return;
+                    }
+                    void saveOpsSetting(
+                      {
+                        maxTickBudgetMs: Math.max(0.5, Math.min(15, maxTickBudgetMs)),
+                        defaultExtTickQuotaMs: Math.max(0.2, Math.min(10, defaultExtTickQuotaMs))
+                      },
+                      'diagnostics'
+                    );
+                  }}
+                >
+                  {isEn ? 'Apply Budget' : '保存预算'}
+                </button>
+              </div>
+            </div>
+
+            <code class="muted" style="font-size:0.88rem">
               {isEn
-                ? `tickBudget=${String(opsCfg.maxTickBudgetMs ?? 2.0)}ms · extQuota=${String(opsCfg.defaultExtTickQuotaMs ?? 1.0)}ms · maxTier=${labelTier(lang, String(opsCfg.maxTier ?? 'L3'))} · maxNetworks=${String(opsCfg.maxNetworksDisplayed ?? 16)} · perfLog=${opsCfg.enablePerfLog ? 'on' : 'off'}`
-                : `Tick 预算=${String(opsCfg.maxTickBudgetMs ?? 2.0)}ms · 单扩展配额=${String(opsCfg.defaultExtTickQuotaMs ?? 1.0)}ms · 最高档位=${labelTier(lang, String(opsCfg.maxTier ?? 'L3'))} · 最大网络数=${String(opsCfg.maxNetworksDisplayed ?? 16)} · 性能日志=${opsCfg.enablePerfLog ? '开启' : '关闭'}`}
+                ? `tickBudget=${String(opsCfg.maxTickBudgetMs ?? 2.0)}ms · extQuota=${String(opsCfg.defaultExtTickQuotaMs ?? 1.0)}ms · scanCadence=${cadenceLabel(true, currentCadence)} · maxTier=${labelTier(lang, String(opsCfg.maxTier ?? 'L3'))} · maxNetworks=${String(opsCfg.maxNetworksDisplayed ?? 16)} · perfLog=${opsCfg.enablePerfLog ? 'on' : 'off'}`
+                : `全局预算=${String(opsCfg.maxTickBudgetMs ?? 2.0)}ms · 单扩展配额=${String(opsCfg.defaultExtTickQuotaMs ?? 1.0)}ms · 扫描频率=${cadenceLabel(false, currentCadence)} · 最高档位=${labelTier(lang, String(opsCfg.maxTier ?? 'L3'))} · 最大网络数=${String(opsCfg.maxNetworksDisplayed ?? 16)} · 性能日志=${opsCfg.enablePerfLog ? '开启' : '关闭'}`}
             </code>
+          </div>
+
+          {/* Per-Extension MSPT Bill */}
+          <div class="card">
+            <div class="row" style="justify-content:space-between;margin-bottom:8px">
+              <h3 style="margin:0">{isEn ? 'Per-Extension MSPT Bill' : '每扩展 MSPT 账单'}</h3>
+              <span class="muted" style="font-size:0.88rem">
+                {isEn
+                  ? 'Tip: Disabling unused extensions immediately frees main-thread budget.'
+                  : '提示：关闭未使用的扩展可立即释放主线程预算。'}
+              </span>
+            </div>
+            {extMsptBill.length === 0 ? (
+              <div class="muted">
+                {isEn
+                  ? 'No per-extension MSPT billing samples recorded yet.'
+                  : '暂无各扩展主线程耗时账单数据（待扩展执行调度任务后自动汇总）。'}
+              </div>
+            ) : (
+              <div class="gd-table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>{isEn ? 'Extension' : '扩展'}</th>
+                      <th>{isEn ? 'State' : '状态'}</th>
+                      <th>{isEn ? 'Last ms' : '最近 ms'}</th>
+                      <th>{isEn ? 'Avg ms' : '平均 ms'}</th>
+                      <th>{isEn ? 'Max ms' : '最大 ms'}</th>
+                      <th>{isEn ? 'Ext Quota ms' : '单扩展配额 ms'}</th>
+                      <th>{isEn ? 'Over Budget' : '超限次数'}</th>
+                      <th>{isEn ? 'Quick Action' : '快捷操作'}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {extMsptBill.map((row) => {
+                      const stUpper = String(row.state || '').toUpperCase();
+                      const isActiveExt = stUpper === 'ENABLED' || stUpper === 'DEGRADED';
+                      const isEssential = row.extId === 'core' || row.extId === 'platform';
+                      const lastMs = Number(row.lastMs ?? 0);
+                      const avgMs = Number(row.avgMs ?? 0);
+                      const maxMs = Number(row.maxMs ?? 0);
+                      const quotaMs = Number(row.quotaMs ?? 0);
+                      const overCount = Number(row.overBudgetCount ?? 0);
+                      return (
+                        <tr key={row.extId}>
+                          <td>
+                            <strong>{labelExtName(lang, row.extId, row.extName)}</strong>{' '}
+                            <code class="muted">{row.extId}</code>
+                          </td>
+                          <td>
+                            <span class={stateBadge(row.state)}>{labelExtState(lang, row.state)}</span>
+                          </td>
+                          <td>
+                            <span class={msBadgeClass(lastMs)}>{lastMs.toFixed(2)} ms</span>
+                          </td>
+                          <td class="mono-sm">{avgMs.toFixed(2)}</td>
+                          <td class="mono-sm">{maxMs.toFixed(2)}</td>
+                          <td class="mono-sm">{quotaMs.toFixed(2)}</td>
+                          <td>
+                            <span class={overCount > 0 ? 'gd-pill pill-err' : 'mono-sm muted'} title={`${isEn ? 'Executions' : '累计执行'}: ${row.executions ?? 0}`}>
+                              {overCount}
+                            </span>
+                          </td>
+                          <td>
+                            {isActiveExt && !isEssential ? (
+                              <button
+                                type="button"
+                                class="btn btn-xs danger"
+                                disabled={busy}
+                                onClick={() =>
+                                  void extAction(
+                                    'platform.ext.disable',
+                                    { id: row.extId, persist: false },
+                                    'diagnostics'
+                                  )
+                                }
+                              >
+                                {isEn ? 'Disable to Save MSPT' : '停用省开销'}
+                              </button>
+                            ) : stUpper === 'DISABLED' ? (
+                              <button
+                                type="button"
+                                class="btn btn-xs"
+                                disabled={busy}
+                                onClick={() =>
+                                  void extAction(
+                                    'platform.ext.enable',
+                                    { id: row.extId, persist: false },
+                                    'diagnostics'
+                                  )
+                                }
+                              >
+                                {isEn ? 'Enable' : '重新启用'}
+                              </button>
+                            ) : (
+                              <span class="muted">—</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
 
           <div class="card">
@@ -1085,23 +1635,140 @@ export default function AdminConsolePanel({ lang, routeHint, onNavigate }: Panel
           </div>
 
           <div class="card">
-            <h3>有界执行审计日志（最近 {audit.length} 条）</h3>
-            <table>
-              <thead>
-                <tr><th>时间</th><th>操作者</th><th>命令</th><th>耗时</th><th>输出摘要</th></tr>
-              </thead>
-              <tbody>
-                {audit.slice(0, 30).map((a, i) => (
-                  <tr key={`${a.ts}-${i}`}>
-                    <td class="mono-sm">{fmtTime(a.ts)}</td>
-                    <td>{a.operator}</td>
-                    <td><code>/{a.command}</code> {a.dangerous && <span class="badge b-err">高危</span>}</td>
-                    <td class="mono-sm">{a.durationMs}ms</td>
-                    <td class="muted">{a.outputPreview}</td>
+            <h3>{isEn ? `Console Command Audit (Recent ${audit.length})` : `有界执行审计日志（最近 ${audit.length} 条）`}</h3>
+            <div class="gd-table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>{isEn ? 'Time' : '时间'}</th>
+                    <th>{isEn ? 'Operator' : '操作者'}</th>
+                    <th>{isEn ? 'Command' : '命令'}</th>
+                    <th>{isEn ? 'Duration' : '耗时'}</th>
+                    <th>{isEn ? 'Output Preview' : '输出摘要'}</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {audit.slice(0, 30).map((a, i) => (
+                    <tr key={`${a.ts}-${i}`}>
+                      <td class="mono-sm">{fmtTime(a.ts)}</td>
+                      <td>{a.operator}</td>
+                      <td><code>/{a.command}</code> {a.dangerous && <span class="badge b-err">{isEn ? 'Danger' : '高危'}</span>}</td>
+                      <td class="mono-sm">{a.durationMs}ms</td>
+                      <td class="muted">{a.outputPreview}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Persistent Site-Wide Audit Log Viewer (audit.jsonl) */}
+          <div class="card">
+            <div class="row" style="justify-content:space-between;margin-bottom:8px">
+              <div class="row" style="gap:8px">
+                <h3 style="margin:0">
+                  {isEn ? 'Site-Wide Persistent Audit Log' : '全站持久化审计日志'}
+                </h3>
+                <code>{persistentAudit?.filePath || 'logs/griddeck/audit.jsonl'}</code>
+                <span class="badge">
+                  {isEn ? 'Size' : '文件大小'}：{fmtBytes(persistentAudit?.totalBytes ?? 0)}
+                </span>
+              </div>
+              <div class="row" style="gap:6px">
+                <select
+                  style="padding:3px 7px;font-size:0.86rem"
+                  value={auditLimit}
+                  onChange={(e) => setAuditLimit(parseInt((e.target as HTMLSelectElement).value, 10) || 100)}
+                >
+                  <option value={50}>{isEn ? 'Last 50' : '最近 50 条'}</option>
+                  <option value={100}>{isEn ? 'Last 100' : '最近 100 条'}</option>
+                  <option value={200}>{isEn ? 'Last 200' : '最近 200 条'}</option>
+                </select>
+                <button
+                  type="button"
+                  class="btn btn-xs"
+                  disabled={auditLoading}
+                  onClick={() => void loadPersistentAudit(auditCategory, auditLimit)}
+                >
+                  <Icon name="refresh" size={12} />
+                  <span>{isEn ? 'Refresh' : '刷新日志'}</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="row" style="gap:6px;margin-bottom:10px">
+              {AUDIT_CATEGORIES.map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  class={`btn btn-xs ${auditCategory === cat.id ? 'active' : ''}`}
+                  disabled={auditLoading}
+                  onClick={() => setAuditCategory(cat.id)}
+                >
+                  {isEn ? cat.en : cat.zh}
+                </button>
+              ))}
+            </div>
+
+            {auditErr && (
+              <div class="rts-err-box" style="margin-bottom:10px">
+                {auditErr}
+              </div>
+            )}
+
+            {!persistentAudit || persistentAudit.entries.length === 0 ? (
+              <div class="muted">
+                {auditLoading
+                  ? isEn
+                    ? 'Loading persistent audit log…'
+                    : '正在读取全站持久化审计日志…'
+                  : isEn
+                    ? 'No persistent audit entries matched the selected category.'
+                    : '当前分类下暂无持久化审计记录。'}
+              </div>
+            ) : (
+              <div class="gd-table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>{isEn ? 'Timestamp' : '时间'}</th>
+                      <th>{isEn ? 'Category' : '分类'}</th>
+                      <th>{isEn ? 'Actor / IP' : '操作者 / IP'}</th>
+                      <th>{isEn ? 'Action' : '动作'}</th>
+                      <th>{isEn ? 'Target' : '目标'}</th>
+                      <th>{isEn ? 'Details' : '详情'}</th>
+                      <th>{isEn ? 'Result' : '结果'}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {persistentAudit.entries.map((entry, idx) => (
+                      <tr key={`${entry.ts}-${entry.action}-${idx}`}>
+                        <td class="mono-sm" style="white-space:nowrap">{fmtDateTime(entry.ts)}</td>
+                        <td>
+                          <span class={auditCategoryBadge(entry.category)}>
+                            {labelAuditCategory(isEn, entry.category)}
+                          </span>
+                        </td>
+                        <td style="white-space:nowrap">
+                          <strong>{entry.actor || '—'}</strong>
+                          {entry.ip && (
+                            <div class="muted mono-sm" style="font-size:0.86rem">{entry.ip}</div>
+                          )}
+                        </td>
+                        <td><code>{entry.action || '—'}</code></td>
+                        <td style="word-break:break-word;max-width:200px">{entry.target || '—'}</td>
+                        <td class="muted" style="word-break:break-word;max-width:300px">{entry.details || '—'}</td>
+                        <td>
+                          <span class={`badge ${entry.ok ? 'b-ok' : 'b-err'}`}>
+                            {entry.ok ? (isEn ? 'OK' : '成功') : isEn ? 'Failed' : '失败'}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
 
           {confirmCmd && (

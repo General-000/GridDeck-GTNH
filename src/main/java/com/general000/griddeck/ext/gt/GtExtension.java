@@ -84,6 +84,9 @@ public final class GtExtension implements GridDeckExtension {
 
     @Override
     public void onRegister(RegistrationContext reg) {
+        if (reg != null && reg.isServerOnlyMode()) {
+            return;
+        }
         if (!registered) {
             registered = true;
             reg.registerItem(new ItemLinkScanner(), "link_scanner");
@@ -94,34 +97,41 @@ public final class GtExtension implements GridDeckExtension {
     public void onEnable(GridDeckContext ctx) {
         this.ctx = ctx;
         this.worldBridge = Gt5uApiProbe.createBridge(ctx.assets(), ctx.logger());
+        ctx.reportBridgeHealth(
+            "gt5u",
+            worldBridge.getHealthStatus(),
+            worldBridge.getDetectedVersion(),
+            worldBridge.getHealthDetail());
         this.powerService = new GtPowerService(ctx, worldBridge);
         this.machineService = new GtMachineMonitorService(ctx, worldBridge);
         this.scannerStore = new GtScannerStore(ctx, worldBridge);
 
-        // Attach in-game ItemLinkScanner listener
-        final GtScannerStore storeRef = this.scannerStore;
-        ItemLinkScanner.setListener(new ItemLinkScanner.ScanListener() {
-            @Override
-            public ItemLinkScanner.ScanOutcome onBlockScanned(String playerName, int dim, int x, int y, int z) {
-                GtScannerStore.InGameScanResult res = storeRef.recordInGameScan(playerName, dim, x, y, z);
-                if (res == null || !res.ok || res.bookmark == null) {
+        // Attach in-game ItemLinkScanner listener (skip when custom item was suppressed by serverOnlyMode)
+        if (!ctx.isServerOnlyMode()) {
+            final GtScannerStore storeRef = this.scannerStore;
+            ItemLinkScanner.setListener(new ItemLinkScanner.ScanListener() {
+                @Override
+                public ItemLinkScanner.ScanOutcome onBlockScanned(String playerName, int dim, int x, int y, int z) {
+                    GtScannerStore.InGameScanResult res = storeRef.recordInGameScan(playerName, dim, x, y, z);
+                    if (res == null || !res.ok || res.bookmark == null) {
+                        return new ItemLinkScanner.ScanOutcome(
+                            false, false, "", "other", res != null ? res.message : "扫描失败");
+                    }
                     return new ItemLinkScanner.ScanOutcome(
-                        false, false, "", "other", res != null ? res.message : "扫描失败");
+                        true, res.updated, res.bookmark.label, res.bookmark.category, res.message);
                 }
-                return new ItemLinkScanner.ScanOutcome(
-                    true, res.updated, res.bookmark.label, res.bookmark.category, res.message);
-            }
 
-            @Override
-            public int getBookmarkCountForPlayer(String playerName) {
-                return storeRef.countForOwner(playerName);
-            }
+                @Override
+                public int getBookmarkCountForPlayer(String playerName) {
+                    return storeRef.countForOwner(playerName);
+                }
 
-            @Override
-            public int getTotalBookmarkCount() {
-                return storeRef.totalCount();
-            }
-        });
+                @Override
+                public int getTotalBookmarkCount() {
+                    return storeRef.totalCount();
+                }
+            });
+        }
 
         // Periodic background sampler so power history warms up automatically (skips when panel actively polls)
         ctx.scheduleAsync(POWER_POLL_TASK_ID, () -> {

@@ -82,6 +82,11 @@ public final class QuestExtension implements GridDeckExtension {
     public void onEnable(GridDeckContext ctx) {
         this.ctx = ctx;
         this.bridge = BqApiProbe.createBridge(ctx.assets(), ctx.logger());
+        ctx.reportBridgeHealth(
+            "betterquesting",
+            bridge.getHealthStatus(),
+            bridge.getDetectedVersion(),
+            bridge.getHealthDetail());
         this.coordinator = new QuestCoordinatorService(ctx, bridge);
 
         // ---- Cross-Extension Contracts ----
@@ -140,7 +145,34 @@ public final class QuestExtension implements GridDeckExtension {
             boolean chainPrereqs = boolVal(obj, "chainPrereqs", false);
             boolean isGuest = isGuestSession(ctx, sid, user, op);
             String actorPlayer = resolveWritePlayer(str(obj, "player"), user, op);
-            return coordinator.submitQuestTask(questId, taskIndex, bridgeId, chainPrereqs, actorPlayer, isGuest);
+            String auditActor = auditActor(user, actorPlayer);
+            try {
+                Map<String, Object> res = coordinator.submitQuestTask(
+                    questId, taskIndex, bridgeId, chainPrereqs, actorPlayer, isGuest);
+                ctx.recordAudit(
+                    "quest",
+                    auditActor,
+                    "submit",
+                    questId.trim(),
+                    "player=" + actorPlayer
+                        + ", taskIndex=" + taskIndex
+                        + ", chain=" + chainPrereqs
+                        + ", bridge=" + safeAudit(bridgeId, "auto")
+                        + ", ok=" + (res != null ? res.get("ok") : Boolean.FALSE)
+                        + ", state=" + safeAudit(res != null ? res.get("state") : null, "")
+                        + ", msg=" + safeAudit(res != null ? res.get("message") : null, ""));
+                return res;
+            } catch (Exception e) {
+                ctx.recordAudit(
+                    "quest",
+                    auditActor,
+                    "submit",
+                    questId.trim(),
+                    "player=" + actorPlayer
+                        + ", taskIndex=" + taskIndex
+                        + ", ok=false, error=" + safeAudit(e.getMessage(), e.getClass().getSimpleName()));
+                throw e;
+            }
         });
 
         ctx.registerHandler("claim", (sid, user, op, payload) -> {
@@ -153,7 +185,33 @@ public final class QuestExtension implements GridDeckExtension {
             Map<Integer, Integer> choices = parseChoiceSelections(obj);
             boolean isGuest = isGuestSession(ctx, sid, user, op);
             String actorPlayer = resolveWritePlayer(str(obj, "player"), user, op);
-            return coordinator.claimQuestRewardToAe(questId, bridgeId, choices, actorPlayer, isGuest);
+            String auditActor = auditActor(user, actorPlayer);
+            try {
+                Map<String, Object> res = coordinator.claimQuestRewardToAe(
+                    questId, bridgeId, choices, actorPlayer, isGuest);
+                ctx.recordAudit(
+                    "quest",
+                    auditActor,
+                    "claim",
+                    questId.trim(),
+                    "player=" + actorPlayer
+                        + ", bridge=" + safeAudit(bridgeId, "auto")
+                        + ", choices=" + choices.size()
+                        + ", ok=" + (res != null ? res.get("ok") : Boolean.FALSE)
+                        + ", state=" + safeAudit(res != null ? res.get("state") : null, "")
+                        + ", msg=" + safeAudit(res != null ? res.get("message") : null, ""));
+                return res;
+            } catch (Exception e) {
+                ctx.recordAudit(
+                    "quest",
+                    auditActor,
+                    "claim",
+                    questId.trim(),
+                    "player=" + actorPlayer
+                        + ", bridge=" + safeAudit(bridgeId, "auto")
+                        + ", ok=false, error=" + safeAudit(e.getMessage(), e.getClass().getSimpleName()));
+                throw e;
+            }
         });
 
         ctx.registerHandler("search", (sid, user, op, payload) -> {
@@ -172,7 +230,32 @@ public final class QuestExtension implements GridDeckExtension {
             String lineId = str(obj, "lineId");
             boolean isGuest = isGuestSession(ctx, sid, user, op);
             String actorPlayer = resolveWritePlayer(str(obj, "player"), user, op);
-            return coordinator.claimAllUnclaimedToAe(bridgeId, lineId, actorPlayer, isGuest);
+            String auditActor = auditActor(user, actorPlayer);
+            String target = (lineId != null && !lineId.trim().isEmpty()) ? lineId.trim() : "all";
+            try {
+                Map<String, Object> res = coordinator.claimAllUnclaimedToAe(bridgeId, lineId, actorPlayer, isGuest);
+                ctx.recordAudit(
+                    "quest",
+                    auditActor,
+                    "claim.all",
+                    target,
+                    "player=" + actorPlayer
+                        + ", bridge=" + safeAudit(bridgeId, "auto")
+                        + ", ok=" + (res != null ? res.get("ok") : Boolean.FALSE)
+                        + ", claimedCount=" + (res != null ? res.get("claimedCount") : Integer.valueOf(0))
+                        + ", msg=" + safeAudit(res != null ? res.get("message") : null, ""));
+                return res;
+            } catch (Exception e) {
+                ctx.recordAudit(
+                    "quest",
+                    auditActor,
+                    "claim.all",
+                    target,
+                    "player=" + actorPlayer
+                        + ", bridge=" + safeAudit(bridgeId, "auto")
+                        + ", ok=false, error=" + safeAudit(e.getMessage(), e.getClass().getSimpleName()));
+                throw e;
+            }
         });
     }
 
@@ -200,6 +283,19 @@ public final class QuestExtension implements GridDeckExtension {
             return requested.trim();
         }
         return sessionUser != null ? sessionUser.trim() : "";
+    }
+
+    private static String auditActor(String sessionUser, String fallbackPlayer) {
+        if (sessionUser != null && !sessionUser.trim().isEmpty()) {
+            return sessionUser.trim();
+        }
+        return fallbackPlayer != null ? fallbackPlayer.trim() : "";
+    }
+
+    private static String safeAudit(Object val, String def) {
+        if (val == null) return def;
+        String s = String.valueOf(val).trim();
+        return s.isEmpty() ? def : s;
     }
 
     private static boolean isGuestSession(GridDeckContext ctx, String sid, String user, boolean op) {

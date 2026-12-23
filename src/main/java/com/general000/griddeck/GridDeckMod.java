@@ -1,5 +1,7 @@
 package com.general000.griddeck;
 
+import java.util.Map;
+
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -10,15 +12,17 @@ import cpw.mods.fml.common.SidedProxy;
 import cpw.mods.fml.common.event.FMLInitializationEvent;
 import cpw.mods.fml.common.event.FMLPreInitializationEvent;
 import cpw.mods.fml.common.event.FMLServerStartingEvent;
-import cpw.mods.fml.common.event.FMLServerStoppingEvent;
 import cpw.mods.fml.common.event.FMLServerStoppedEvent;
+import cpw.mods.fml.common.event.FMLServerStoppingEvent;
+import cpw.mods.fml.common.network.NetworkCheckHandler;
+import cpw.mods.fml.relauncher.Side;
 
 @Mod(
     modid = GridDeckMod.MODID,
     name = GridDeckMod.NAME,
     version = Tags.VERSION,
     acceptedMinecraftVersions = "[1.7.10]",
-    acceptableRemoteVersions = "[2.1.0,2.4.0)")
+    acceptableRemoteVersions = "*")
 public final class GridDeckMod {
 
     public static final String MODID = "griddeck";
@@ -65,6 +69,39 @@ public final class GridDeckMod {
         if (this.core != null) {
             this.core.onServerStopped();
         }
+    }
+
+    @NetworkCheckHandler
+    public boolean checkModLists(Map<String, String> remoteMods, Side remoteSide) {
+        return isRemoteCompatible(
+            remoteMods,
+            remoteSide,
+            core != null && core.getConfig() != null && core.getConfig().serverOnlyMode);
+    }
+
+    public static boolean isRemoteCompatible(Map<String, String> remoteMods, Side remoteSide, boolean serverOnlyMode) {
+        String remoteVer = remoteMods != null ? remoteMods.get(MODID) : null;
+        if (remoteSide == Side.CLIENT) {
+            if (serverOnlyMode) {
+                return true;
+            }
+            return isCompatibleVersion(remoteVer);
+        }
+        if (remoteSide == Side.SERVER) {
+            if (remoteVer == null) {
+                return true;
+            }
+            return isCompatibleVersion(remoteVer);
+        }
+        return serverOnlyMode || isCompatibleVersion(remoteVer);
+    }
+
+    private static boolean isCompatibleVersion(String ver) {
+        if (ver == null) {
+            return false;
+        }
+        String trimmed = ver.trim();
+        return trimmed.startsWith("2.") || "GRADLETOKEN_VERSION".equals(trimmed);
     }
 
     public GridDeckCore getCore() {

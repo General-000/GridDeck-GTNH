@@ -1,6 +1,7 @@
 package com.general000.griddeck.core;
 
 import java.io.File;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -13,11 +14,13 @@ import org.apache.logging.log4j.Logger;
 
 import com.general000.griddeck.core.asset.AssetCacheService;
 import com.general000.griddeck.core.asset.IconSyncNetwork;
+import com.general000.griddeck.core.audit.AuditLogger;
 import com.general000.griddeck.core.auth.AuthLayer;
 import com.general000.griddeck.core.auth.OpResolver;
 import com.general000.griddeck.core.cmd.CommandGridDeck;
 import com.general000.griddeck.core.config.CoreConfig;
 import com.general000.griddeck.core.contract.ContractBus;
+import com.general000.griddeck.core.host.BlockPlaceholderGuard;
 import com.general000.griddeck.core.host.ExtensionHost;
 import com.general000.griddeck.core.net.HttpStaticHandler;
 import com.general000.griddeck.core.net.WebServerLayer;
@@ -63,6 +66,7 @@ public final class GridDeckCore {
     private final JvmHotspotProfiler jvmProfiler;
     private final ServerConsoleService consoleService;
     private final QqBotSpiRegistry qqBotSpi;
+    private final AuditLogger auditLogger;
     private final ExtensionHost extensionHost;
     private final MessageRouter messageRouter;
     private final HttpStaticHandler httpHandler;
@@ -91,21 +95,25 @@ public final class GridDeckCore {
         this.jvmProfiler = new JvmHotspotProfiler(perfProbe, config.profilerMaxHistory);
         this.consoleService = new ServerConsoleService(log, config, scheduler);
         this.qqBotSpi = new QqBotSpiRegistry();
+        this.auditLogger = new AuditLogger(log);
 
         this.scheduler.setPerfProbe(perfProbe);
+        this.consoleService.setAuditLogger(auditLogger);
 
         this.extensionHost = new ExtensionHost(
             API_VERSION, log, config, scheduler, sessionManager, contractBus, tierGovernor, assetCache);
-        this.extensionHost.attachTelemetry(perfProbe, networkRegistry, secretVault);
+        this.extensionHost.attachTelemetry(perfProbe, networkRegistry, secretVault, auditLogger);
         this.messageRouter = new MessageRouter(
             API_VERSION, PROTOCOL_VERSION, modVersion, log, config, authLayer,
             sessionManager, extensionHost, tierGovernor, scheduler);
         this.messageRouter.attachOpsServices(
             perfProbe, networkRegistry, secretVault, jvmProfiler, consoleService, qqBotSpi, assetCache, contractBus);
+        this.messageRouter.setAuditLogger(auditLogger);
         this.messageRouter.setClientLangSyncTrigger(() -> triggerClientLangSync(true));
         this.httpHandler = new HttpStaticHandler(
             PROTOCOL_VERSION, API_VERSION, modVersion, config, authLayer,
             sessionManager, extensionHost, assetCache, scheduler);
+        this.httpHandler.setAuditLogger(auditLogger);
         this.webServer = new WebServerLayer(
             log, config, authLayer, sessionManager, httpHandler, messageRouter);
 
@@ -128,6 +136,11 @@ public final class GridDeckCore {
 
     public void onPreInit(File configDir, ClassLoader classLoader) {
         config.load(configDir);
+        BlockPlaceholderGuard.setGlobalServerOnlyMode(config.serverOnlyMode);
+        if (config.serverOnlyMode) {
+            log.info("[GridDeck] compat.serverOnlyMode=true: vanilla clients without GridDeck are allowed to join.");
+        }
+        auditLogger.init(configDir);
         assetCache.init(configDir);
         authLayer.init(configDir);
         perfProbe.initLogDir(configDir);
@@ -224,7 +237,7 @@ public final class GridDeckCore {
         String fp = assetCache.translationFingerprint();
         int sent = 0;
         for (EntityPlayerMP p : players) {
-            if (p != null) {
+            if (p != null && AssetCacheService.hasGridDeckClientMod(p)) {
                 IconSyncNetwork.CHANNEL.sendTo(new IconSyncNetwork.PacketLangSyncCheck(fp, force), p);
                 sent++;
             }
@@ -250,7 +263,7 @@ public final class GridDeckCore {
             }
             pendingLangCheckTicks.remove(entry.getKey());
             EntityPlayerMP player = server.getConfigurationManager().func_152612_a(entry.getKey());
-            if (player != null) {
+            if (player != null && AssetCacheService.hasGridDeckClientMod(player)) {
                 IconSyncNetwork.CHANNEL.sendTo(
                     new IconSyncNetwork.PacketLangSyncCheck(assetCache.translationFingerprint(), false), player);
             }
@@ -295,7 +308,16 @@ public final class GridDeckCore {
         if (players == null || players.isEmpty()) {
             return;
         }
-        EntityPlayerMP target = players.get(Math.abs(playerRoundRobin++) % players.size());
+        List<EntityPlayerMP> modPlayers = new ArrayList<EntityPlayerMP>(players.size());
+        for (EntityPlayerMP p : players) {
+            if (p != null && AssetCacheService.hasGridDeckClientMod(p)) {
+                modPlayers.add(p);
+            }
+        }
+        if (modPlayers.isEmpty()) {
+            return;
+        }
+        EntityPlayerMP target = modPlayers.get(Math.abs(playerRoundRobin++) % modPlayers.size());
         List<AssetCacheService.IconDescriptor> batch = assetCache.pollPending(24);
         if (!batch.isEmpty()) {
             IconSyncNetwork.CHANNEL.sendTo(new IconSyncNetwork.PacketRequestIcons(batch), target);
@@ -344,5 +366,9 @@ public final class GridDeckCore {
 
     public QqBotSpiRegistry getQqBotSpi() {
         return qqBotSpi;
+    }
+
+    public AuditLogger getAuditLogger() {
+        return auditLogger;
     }
 }

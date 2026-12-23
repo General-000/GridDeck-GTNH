@@ -14,6 +14,9 @@ import org.apache.logging.log4j.Logger;
 
 import com.general000.griddeck.core.spi.AssetRegistry;
 
+import cpw.mods.fml.common.Loader;
+import cpw.mods.fml.common.ModContainer;
+
 /**
  * Pure reflection probe for vanilla GTNH 2.9.0 {@code BetterQuesting-3.8.92-GTNH.jar}
  * and {@code bq_standard}. Zero compile-time imports of {@code betterquesting.*} or
@@ -128,6 +131,56 @@ public final class BqApiProbe {
             return new BqReflectBridge(probe, assets, log);
         }
         return new FallbackQuestBridge(probe.failureReason);
+    }
+
+    public static String detectBetterQuestingModVersion() {
+        try {
+            Loader loader = Loader.instance();
+            if (loader != null) {
+                Map<String, ModContainer> mods = loader.getIndexedModList();
+                if (mods != null) {
+                    ModContainer mc = mods.get("betterquesting");
+                    if (mc != null && mc.getVersion() != null && !mc.getVersion().trim().isEmpty()) {
+                        return mc.getVersion().trim();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        try {
+            return Loader.isModLoaded("betterquesting") ? "unknown" : "not_loaded";
+        } catch (Throwable ignored) {
+            return "unknown";
+        }
+    }
+
+    public String healthStatus() {
+        if (!available) {
+            return "FAILED";
+        }
+        boolean hasRetrieval = cTaskRetrieval != null && mRetrievalSubmitItem != null;
+        boolean hasRewards = cRewardItem != null;
+        if (hasRetrieval && hasRewards) {
+            return "ACTIVE";
+        }
+        return "FALLBACK";
+    }
+
+    public String healthDetail() {
+        if (!available) {
+            return failureReason != null && !failureReason.trim().isEmpty()
+                ? failureReason.trim()
+                : "BetterQuesting reflection probe unavailable";
+        }
+        boolean hasRetrieval = cTaskRetrieval != null && mRetrievalSubmitItem != null;
+        boolean hasFluid = cTaskFluid != null && mFluidSubmitFluid != null;
+        boolean hasCheckbox = cTaskCheckbox != null;
+        boolean hasRewards = cRewardItem != null;
+        boolean hasPartySync = mPartySyncQuests != null;
+        return "BetterQuesting reflection ready (retrieval=" + hasRetrieval
+            + ", fluid=" + hasFluid
+            + ", checkbox=" + hasCheckbox
+            + ", rewards=" + hasRewards
+            + ", partySync=" + hasPartySync + ")";
     }
 
     public static BqApiProbe probe(Logger log) {

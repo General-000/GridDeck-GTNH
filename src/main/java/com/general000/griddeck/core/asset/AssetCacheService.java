@@ -5,6 +5,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -13,6 +14,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+
+import net.minecraft.entity.player.EntityPlayerMP;
+import net.minecraft.network.NetworkManager;
 
 import org.apache.logging.log4j.Logger;
 
@@ -409,6 +413,37 @@ public final class AssetCacheService implements AssetRegistry {
         pendingNameQueue.clear();
         saveNames();
         return removed;
+    }
+
+    /**
+     * Returns {@code true} only if the target player's client advertised the {@code griddeck} mod
+     * in FML's handshake mod list. Safely returns {@code false} for vanilla/non-GridDeck clients
+     * or null/mocked players so server logs stay clean in server-only mode.
+     */
+    public static boolean hasGridDeckClientMod(EntityPlayerMP player) {
+        if (player == null || player.playerNetServerHandler == null) {
+            return false;
+        }
+        try {
+            NetworkManager netManager = player.playerNetServerHandler.netManager;
+            if (netManager == null) {
+                return false;
+            }
+            Class<?> ndClass = Class.forName("cpw.mods.fml.common.network.handshake.NetworkDispatcher");
+            Method getMethod = ndClass.getMethod("get", NetworkManager.class);
+            Object dispatcher = getMethod.invoke(null, netManager);
+            if (dispatcher == null) {
+                return netManager.isLocalChannel();
+            }
+            Method getModList = ndClass.getMethod("getModList");
+            Object modListObj = getModList.invoke(dispatcher);
+            if (modListObj instanceof Map) {
+                return ((Map<?, ?>) modListObj).containsKey("griddeck");
+            }
+            return false;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private static boolean isValidPng(byte[] b) {

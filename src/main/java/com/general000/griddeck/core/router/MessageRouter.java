@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit;
 import org.apache.logging.log4j.Logger;
 
 import com.general000.griddeck.core.asset.AssetCacheService;
+import com.general000.griddeck.core.audit.AuditLogger;
 import com.general000.griddeck.core.auth.AuthLayer;
 import com.general000.griddeck.core.auth.OpResolver;
 import com.general000.griddeck.core.config.CoreConfig;
@@ -71,10 +72,15 @@ public final class MessageRouter {
     private volatile QqBotSpiRegistry qqBotSpi;
     private volatile AssetCacheService assetCache;
     private volatile ContractBus contractBus;
+    private volatile AuditLogger auditLogger;
     private volatile java.util.function.IntSupplier clientLangSyncTrigger;
 
     public void setClientLangSyncTrigger(java.util.function.IntSupplier trigger) {
         this.clientLangSyncTrigger = trigger;
+    }
+
+    public void setAuditLogger(AuditLogger auditLogger) {
+        this.auditLogger = auditLogger;
     }
 
     public MessageRouter(int coreApiVersion, String protocolVersion, String modVersion, Logger log,
@@ -436,7 +442,10 @@ public final class MessageRouter {
             int ttlHours = payload.has("ttlHours") ? payload.get("ttlHours").getAsInt() : 0;
             String owner = session.isOp() && getString(payload, "ownerName") != null
                 ? getString(payload, "ownerName") : session.getUsername();
-            result.put("issued", authLayer.issueAccessToken(owner, role, guestName, label, ttlHours));
+            Map<String, Object> issued = authLayer.issueAccessToken(owner, role, guestName, label, ttlHours);
+            recordAdminAudit(session, "tokens.issue", String.valueOf(issued.get("id")),
+                "role=" + issued.get("role") + " owner=" + owner + " ttlHours=" + ttlHours, true);
+            result.put("issued", issued);
             result.put("tokens", authLayer.listTokens(session.getUsername(), session.isOp()));
             sendPlatformOk(session, reqId, type, result);
             return;
@@ -449,10 +458,13 @@ public final class MessageRouter {
             String tokenId = getString(payload, "id");
             try {
                 boolean revoked = authLayer.revokeToken(tokenId, session.getUsername(), session.isOp());
+                recordAdminAudit(session, "tokens.revoke", tokenId == null ? "" : tokenId,
+                    "revoked=" + revoked, revoked);
                 result.put("revoked", Boolean.valueOf(revoked));
                 result.put("tokens", authLayer.listTokens(session.getUsername(), session.isOp()));
                 sendPlatformOk(session, reqId, type, result);
             } catch (SecurityException se) {
+                recordAdminAudit(session, "tokens.revoke", tokenId == null ? "" : tokenId, se.getMessage(), false);
                 sendError(session, reqId, ErrorCodes.FORBIDDEN, se.getMessage());
             }
             return;
@@ -483,7 +495,11 @@ public final class MessageRouter {
                 result.put("serverLimits", config.serverLimits.toMap());
                 result.put("opsConfig", config.toOpsConfigMap());
                 result.put("extensions", extensionHost.buildAdminDiagnostics());
-            } else if ("platform.diagnostics".equals(type)) {
+                result.put("bridgeHealth", extensionHost.getBridgeHealthList());
+                result.put("extMsptBill", perfProbe != null
+                    ? perfProbe.buildExtMsptBill(extensionHost, config)
+                    : scheduler.buildExtMsptBill(extensionHost, config));
+            } else if ("platform.diagnostics".equals(type) || "platform.admin.diagnostics".equals(type)) {
                 int extraCache = assetCache != null ? ((Number) assetCache.getStats().get("memoryIcons")).intValue() : 0;
                 int netCnt = networkRegistry != null ? networkRegistry.activeNetworkCount() : 0;
                 if (perfProbe != null) {
@@ -493,6 +509,10 @@ public final class MessageRouter {
                 result.put("networkHealth", networkRegistry != null
                     ? networkRegistry.listNetworksFor(session.getUsername(), true, "OP", "", 128)
                     : Collections.emptyList());
+                result.put("extMsptBill", perfProbe != null
+                    ? perfProbe.buildExtMsptBill(extensionHost, config)
+                    : scheduler.buildExtMsptBill(extensionHost, config));
+                result.put("bridgeHealth", extensionHost.getBridgeHealthList());
             } else if ("platform.ops.refresh".equals(type)) {
                 String targetExt = getString(payload, "ext");
                 List<Map<String, Object>> results = new ArrayList<Map<String, Object>>();
@@ -525,13 +545,25 @@ public final class MessageRouter {
                 result.put("serverLimits", config.serverLimits.toMap());
                 result.put("secrets", secretVault != null ? secretVault.listMaskedMetadata() : Collections.emptyList());
                 result.put("tokens", authLayer.listTokens(session.getUsername(), true));
-            } else if ("platform.service.config.set".equals(type)) {
+            } else if ("platform.service.config.set".equals(type) || "platform.admin.config.update".equals(type)) {
                 Boolean perfLog = payload.has("enablePerfLog") ? Boolean.valueOf(payload.get("enablePerfLog").getAsBoolean()) : null;
                 Integer maxNets = payload.has("maxNetworksDisplayed") ? Integer.valueOf(payload.get("maxNetworksDisplayed").getAsInt()) : null;
                 Boolean consoleEn = payload.has("serverConsoleEnabled") ? Boolean.valueOf(payload.get("serverConsoleEnabled").getAsBoolean()) : null;
                 Integer profDur = payload.has("profilerDefaultDurationSec") ? Integer.valueOf(payload.get("profilerDefaultDurationSec").getAsInt()) : null;
-                config.updateOpsSettings(perfLog, maxNets, consoleEn, profDur);
+                String scanCadence = getString(payload, "scanCadence");
+                Double maxTickBudgetMs = (payload.has("maxTickBudgetMs") && !payload.get("maxTickBudgetMs").isJsonNull())
+                    ? Double.valueOf(payload.get("maxTickBudgetMs").getAsDouble()) : null;
+                Double defaultExtTickQuotaMs = (payload.has("defaultExtTickQuotaMs") && !payload.get("defaultExtTickQuotaMs").isJsonNull())
+                    ? Double.valueOf(payload.get("defaultExtTickQuotaMs").getAsDouble()) : null;
+                config.updateOpsSettings(
+                    perfLog, maxNets, consoleEn, profDur, scanCadence, maxTickBudgetMs, defaultExtTickQuotaMs);
+                recordAdminAudit(session, "config.update", "core.ops",
+                    "scanCadence=" + config.scanCadence
+                        + " maxTickBudgetMs=" + config.serverLimits.maxTickBudgetMs
+                        + " defaultExtTickQuotaMs=" + config.defaultExtTickQuotaMs,
+                    true);
                 result.put("opsConfig", config.toOpsConfigMap());
+                result.put("serverLimits", config.serverLimits.toMap());
                 result.put("message", "运维配置已更新并持久化到 config/griddeck.cfg");
             } else if ("platform.profiler.status".equals(type)) {
                 if (jvmProfiler != null) {
@@ -583,7 +615,7 @@ public final class MessageRouter {
                 result.put("presets", consoleService.deletePreset(id));
             } else if ("platform.console.audit".equals(type)) {
                 result.put("audit", consoleService.listAuditLog());
-            } else if ("platform.networks.update".equals(type)) {
+            } else if ("platform.networks.update".equals(type) || "platform.admin.networks.update".equals(type)) {
                 String networkId = getString(payload, "networkId");
                 if (payload.has("alias")) {
                     networkRegistry.setAlias(networkId, getString(payload, "alias"));
@@ -601,6 +633,8 @@ public final class MessageRouter {
                     }
                     networkRegistry.setAllowedGuests(networkId, guests);
                 }
+                recordAdminAudit(session, "networks.update", networkId == null ? "" : networkId,
+                    "updated network metadata", true);
                 result.put("networks", networkRegistry.listNetworksFor(session.getUsername(), true, "OP", "", 128));
             } else if ("platform.resources.stats".equals(type)) {
                 result.put("assets", assetCache != null ? assetCache.getStats() : Collections.emptyMap());
@@ -642,24 +676,44 @@ public final class MessageRouter {
                 result.put("message", notified > 0
                     ? ("已向 " + notified + " 名在线客户端触发中文汉化与图标同步")
                     : "已重置同步队列，当中文客户端进服后将自动上传汉化与图标");
-            } else if ("platform.ext.enable".equals(type)) {
+            } else if ("platform.ext.enable".equals(type) || "platform.admin.ext.enable".equals(type)) {
                 String id = getString(payload, "id");
                 boolean persist = payload.has("persist") && payload.get("persist").getAsBoolean();
-                result.put("message", extensionHost.enableExtension(id, persist));
+                String msg = extensionHost.enableExtension(id, persist);
+                recordAdminAudit(session, "ext.enable", id == null ? "" : id, "persist=" + persist + " " + msg, true);
+                result.put("message", msg);
                 result.put("extensions", extensionHost.buildAdminDiagnostics());
-            } else if ("platform.ext.disable".equals(type)) {
+            } else if ("platform.ext.disable".equals(type) || "platform.admin.ext.disable".equals(type)) {
                 String id = getString(payload, "id");
                 boolean persist = payload.has("persist") && payload.get("persist").getAsBoolean();
-                result.put("message", extensionHost.disableExtension(id, persist));
+                String msg = extensionHost.disableExtension(id, persist);
+                recordAdminAudit(session, "ext.disable", id == null ? "" : id, "persist=" + persist + " " + msg, true);
+                result.put("message", msg);
                 result.put("extensions", extensionHost.buildAdminDiagnostics());
-            } else if ("platform.ext.reset".equals(type)) {
+            } else if ("platform.ext.reset".equals(type) || "platform.admin.ext.reset".equals(type)) {
                 String id = getString(payload, "id");
-                result.put("message", extensionHost.resetExtension(id));
+                String msg = extensionHost.resetExtension(id);
+                recordAdminAudit(session, "ext.reset", id == null ? "" : id, msg, true);
+                result.put("message", msg);
                 result.put("extensions", extensionHost.buildAdminDiagnostics());
-            } else if ("platform.ext.reload".equals(type)) {
+            } else if ("platform.ext.reload".equals(type) || "platform.admin.ext.reload".equals(type)) {
                 int n = extensionHost.reloadWaiting();
+                recordAdminAudit(session, "ext.reload", "waiting_dep", "activated=" + n, true);
                 result.put("activated", Integer.valueOf(n));
                 result.put("extensions", extensionHost.buildAdminDiagnostics());
+            } else if ("platform.audit.recent".equals(type)) {
+                int limit = (payload.has("limit") && !payload.get("limit").isJsonNull())
+                    ? payload.get("limit").getAsInt() : 50;
+                String category = getString(payload, "category");
+                if (auditLogger != null) {
+                    result.put("entries", auditLogger.recent(limit, category));
+                    result.put("filePath", auditLogger.getFilePath());
+                    result.put("totalBytes", Long.valueOf(auditLogger.getTotalBytes()));
+                } else {
+                    result.put("entries", Collections.emptyList());
+                    result.put("filePath", "");
+                    result.put("totalBytes", Long.valueOf(0L));
+                }
             } else {
                 sendError(session, reqId, ErrorCodes.NOT_FOUND, "Unknown platform admin action: " + type);
                 return;
@@ -672,6 +726,15 @@ public final class MessageRouter {
         } catch (Exception e) {
             sendError(session, reqId, ErrorCodes.INTERNAL_ERROR,
                 e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+        }
+    }
+
+    private void recordAdminAudit(ClientSession session, String action, String target, String details, boolean ok) {
+        AuditLogger al = auditLogger;
+        if (al != null) {
+            String actor = session != null && session.getUsername() != null ? session.getUsername() : "OP";
+            String ip = session != null && session.remoteIp != null ? session.remoteIp : "";
+            al.record("admin", actor, ip, action, target, details, ok);
         }
     }
 
