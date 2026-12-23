@@ -21,6 +21,7 @@ import com.general000.griddeck.ext.ae.bridge.AeCraftBridge;
 import com.general000.griddeck.ext.ae.bridge.AeTopologyBridge;
 import com.general000.griddeck.ext.ae.bridge.AeWorkbenchBridge;
 import com.general000.griddeck.ext.ae.bridge.block.BlockAeBridge;
+import com.general000.griddeck.ext.ae.bridge.block.BridgeAnchorRegistry;
 import com.general000.griddeck.ext.ae.bridge.block.ItemBlockAeBridge;
 import com.general000.griddeck.ext.ae.bridge.block.TileAeBridge;
 import com.general000.griddeck.ext.ae.bridge.compat.AeApiProbe;
@@ -86,6 +87,7 @@ public final class AeExtension implements GridDeckExtension {
 
     @Override
     public void onEnable(GridDeckContext ctx) {
+        BridgeAnchorRegistry.configureServerOnlyMode(ctx.isServerOnlyMode(), ctx.dataDir(), ctx.logger());
         this.bridge = AeApiProbe.createBridge(ctx.logger());
         this.craftBridge = AeApiProbe.createCraftBridge(ctx.logger());
         this.workbenchBridge = AeApiProbe.createWorkbenchBridge(ctx.logger());
@@ -711,7 +713,9 @@ public final class AeExtension implements GridDeckExtension {
         String detail;
         if (baseOk && craftOk && wbOk && topoOk) {
             status = "ACTIVE";
-            detail = "AE2 storage, crafting, workbench/pattern & topology bridges active";
+            detail = ctx.isServerOnlyMode()
+                ? "AE2 serverOnlyMode anchorless world-scan active (storage, crafting, workbench/pattern & topology bridges ready; no ae_bridge block required)"
+                : "AE2 storage, crafting, workbench/pattern & topology bridges active";
         } else if (baseOk || craftOk || wbOk || topoOk) {
             status = "FALLBACK";
             detail = "Partial AE2 bridges (storage=" + baseOk + ", craft=" + craftOk
@@ -760,6 +764,9 @@ public final class AeExtension implements GridDeckExtension {
         craftBridge = null;
         bridge = null;
         settingsStore = null;
+        if (BridgeAnchorRegistry.isServerOnlyDiscoveryEnabled()) {
+            BridgeAnchorRegistry.configureServerOnlyMode(false, null, null);
+        }
     }
 
     @Override

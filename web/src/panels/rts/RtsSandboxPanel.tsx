@@ -117,12 +117,22 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams, rt
   const [liveMachineOverlays, setLiveMachineOverlays] = useState<RtsMachineOverlay[]>([]);
   const [minimapTick, setMinimapTick] = useState(0);
 
-  // Settings & Banner
+  // Settings, Virtual Node Creator & Banner
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [settings, setSettings] = useState<RtsSettings | null>(null);
   const [settingsSaving, setSettingsSaving] = useState<boolean>(false);
   const [banner, setBanner] = useState<string>('');
   const lastAppliedFocusRef = useRef<string>('');
+  const canCreateVirtualNode =
+    hello.user.role !== 'GUEST' && ((hello.capabilities || []).includes('ext.rts.virtual_anchors') || hello.user.op);
+  const [createOpen, setCreateOpen] = useState<boolean>(false);
+  const [newNodeName, setNewNodeName] = useState<string>('');
+  const [newNodeDim, setNewNodeDim] = useState<number>(0);
+  const [newNodeX, setNewNodeX] = useState<number>(0);
+  const [newNodeY, setNewNodeY] = useState<number>(64);
+  const [newNodeZ, setNewNodeZ] = useState<number>(0);
+  const [newNodeTier, setNewNodeTier] = useState<number>(2);
+  const [creatingNode, setCreatingNode] = useState<boolean>(false);
 
   // Cross-panel 3D RTS focus linkage (from Power / GT Machines / Link Scanner / Topology)
   useEffect(() => {
@@ -489,7 +499,7 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams, rt
     } catch { /* ignore */ }
   }
 
-  async function fetchAnchors(autoSelect = false) {
+  async function fetchAnchors(autoSelect = false, forceSelectFirst = false) {
     try {
       const res = await socket.request('ext.rts.nodes.list', { payload: {} }, 4000);
       const p = (res.payload || res) as Record<string, unknown>;
@@ -498,7 +508,7 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams, rt
       setAnchors(list);
       rendererRef.current?.setOverlayAnchors(list);
 
-      if (autoSelect && list.length > 0 && !selectedAnchorId) {
+      if ((forceSelectFirst || (autoSelect && !selectedAnchorId)) && list.length > 0) {
         const preferred = list.find((a) => a.kind === 'fixed' && a.loaded) || list[0];
         setSelectedAnchorId(preferred.anchorId);
       }
@@ -855,6 +865,52 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams, rt
     }
   }
 
+  async function handleCreateVirtualNode() {
+    setCreatingNode(true);
+    try {
+      const res = await socket.request(
+        'ext.rts.nodes.create',
+        {
+          payload: {
+            name: newNodeName.trim(),
+            dim: Number(newNodeDim) || 0,
+            x: Math.round(Number(newNodeX) || 0),
+            y: Math.max(0, Math.min(255, Math.round(Number(newNodeY) || 64))),
+            z: Math.round(Number(newNodeZ) || 0),
+            tier: Math.max(1, Math.min(3, Number(newNodeTier) || 2))
+          }
+        },
+        6000
+      );
+      const p = (res.payload || res) as { anchor?: RtsAnchorInfo };
+      setCreateOpen(false);
+      setNewNodeName('');
+      await fetchAnchors(false);
+      if (p.anchor?.anchorId) {
+        setSelectedAnchorId(p.anchor.anchorId);
+        setBanner(`已创建虚拟坐标节点「${p.anchor.name}」`);
+      }
+    } catch (e: unknown) {
+      setBanner(`创建虚拟节点失败: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setCreatingNode(false);
+    }
+  }
+
+  async function handleDeleteVirtualNode() {
+    const anchor = activeAnchorRef.current;
+    if (!anchor || !anchor.virtual) return;
+    if (!window.confirm(`确认删除虚拟坐标节点「${anchor.name}」？`)) return;
+    try {
+      await socket.request('ext.rts.nodes.delete', { payload: { anchorId: anchor.anchorId } }, 4000);
+      setBanner(`已删除虚拟坐标节点「${anchor.name}」`);
+      setSelectedAnchorId('');
+      await fetchAnchors(true, true);
+    } catch (e: unknown) {
+      setBanner(`删除虚拟节点失败: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
   async function openOpSettings() {
     try {
       const res = await socket.request('ext.rts.settings.get', { payload: {} }, 4000);
@@ -904,20 +960,45 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams, rt
             onChange={(e) => setSelectedAnchorId((e.target as HTMLSelectElement).value)}
             style="min-width:230px"
           >
-            {anchors.length === 0 && <option value="">暂无 RTS 节点（请在游戏内放置 RTS 指挥节点）</option>}
+            {anchors.length === 0 && (
+              <option value="">
+                {canCreateVirtualNode ? '暂无节点（可点击右侧「+ 坐标节点」创建）' : '暂无 RTS 节点（请在游戏内放置 RTS 指挥节点）'}
+              </option>
+            )}
             {anchors.map((a) => (
               <option key={a.anchorId} value={a.anchorId}>
-                {a.kind === 'mobile' ? `[移动 · ${a.ownerExt}] ` : `[T${a.tier}] `}
+                {a.kind === 'mobile' ? `[移动 · ${a.ownerExt}] ` : a.virtual ? `[虚拟 · T${a.tier}] ` : `[T${a.tier}] `}
                 {a.name} · 维度 {a.dim} ({a.x},{a.y},{a.z}) · r={a.radius}
-                {a.kind === 'fixed' && !a.loaded ? ' [离线索引]' : ''}
+                {a.kind === 'fixed' && !a.loaded && !a.virtual ? ' [离线索引]' : ''}
                 {a.hasChunkLoader ? ' ★常驻' : ''}
               </option>
             ))}
           </select>
 
           <button class="btn" onClick={() => void fetchAnchors(false)}>刷新</button>
+          {canCreateVirtualNode && (
+            <button
+              class={`btn ${createOpen ? 'active' : 'primary'}`}
+              title="无方块创建持久化虚拟坐标观测节点（纯服务端模式可用）"
+              onClick={() => {
+                if (!createOpen && rtsFocusTarget) {
+                  setNewNodeDim(rtsFocusTarget.dim);
+                  setNewNodeX(rtsFocusTarget.x);
+                  setNewNodeY(rtsFocusTarget.y);
+                  setNewNodeZ(rtsFocusTarget.z);
+                  setNewNodeName(rtsFocusTarget.label || '');
+                }
+                setCreateOpen((v) => !v);
+              }}
+            >
+              + 坐标节点
+            </button>
+          )}
           {activeAnchor && activeAnchor.kind === 'fixed' && (
             <button class="btn" onClick={handleRenameNode}>改名</button>
+          )}
+          {activeAnchor && activeAnchor.virtual && hello.user.role !== 'GUEST' && (
+            <button class="btn danger" onClick={handleDeleteVirtualNode}>删除</button>
           )}
           <button
             class={`btn ${cameraMode === 'ortho' ? 'active' : ''}`}
@@ -955,6 +1036,48 @@ export default function RtsSandboxPanel({ hello, tierPreset, effectiveParams, rt
           <span class="muted">{viewStatus}</span>
         </div>
       </div>
+
+      {createOpen && canCreateVirtualNode && (
+        <div class="card" style="padding:10px 14px;margin-bottom:8px;border-color:var(--cyan)">
+          <div class="row" style="justify-content:space-between;margin-bottom:8px">
+            <strong>新建虚拟坐标节点（无需游戏内方块 · 按需加载区块）</strong>
+            <button class="btn btn-xs" onClick={() => setCreateOpen(false)}>✕</button>
+          </div>
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <input
+              type="text"
+              placeholder="节点名称（如 主基地）"
+              value={newNodeName}
+              onInput={(e) => setNewNodeName((e.target as HTMLInputElement).value)}
+              style="width:165px"
+            />
+            <label class="row" style="gap:4px">
+              <span class="muted">维度</span>
+              <input type="number" value={newNodeDim} onInput={(e) => setNewNodeDim(Number((e.target as HTMLInputElement).value))} style="width:68px" />
+            </label>
+            <label class="row" style="gap:4px">
+              <span class="muted">X</span>
+              <input type="number" value={newNodeX} onInput={(e) => setNewNodeX(Number((e.target as HTMLInputElement).value))} style="width:80px" />
+            </label>
+            <label class="row" style="gap:4px">
+              <span class="muted">Y</span>
+              <input type="number" min={0} max={255} value={newNodeY} onInput={(e) => setNewNodeY(Number((e.target as HTMLInputElement).value))} style="width:68px" />
+            </label>
+            <label class="row" style="gap:4px">
+              <span class="muted">Z</span>
+              <input type="number" value={newNodeZ} onInput={(e) => setNewNodeZ(Number((e.target as HTMLInputElement).value))} style="width:80px" />
+            </label>
+            <select value={newNodeTier} onChange={(e) => setNewNodeTier(Number((e.target as HTMLSelectElement).value))}>
+              <option value={1}>T1 (半径 16)</option>
+              <option value={2}>T2 (半径 32)</option>
+              <option value={3}>T3 (半径 64)</option>
+            </select>
+            <button class="btn primary" disabled={creatingNode} onClick={handleCreateVirtualNode}>
+              {creatingNode ? '创建中…' : '确认创建'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {contextLost && (
         <div class="card error-boundary" style="padding:9px 14px;margin-bottom:8px">

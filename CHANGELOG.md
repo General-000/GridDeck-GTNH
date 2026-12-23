@@ -1,9 +1,24 @@
 # Changelog
 
 > **TL;DR（最近 3 版速览）**
-> - **`v2.5.0 (Beta)`**：上线 **Wave A–D 可选社区拓展生态全家桶（8 个零硬依赖扩展、覆盖 14 个大型/中大型 GTNH 拓展模组）**——装了自动激活、没装自动休眠隐藏，零影响纯原版 GTNH 2.9.0（零新增方块/实体、纯反射桥）。涵盖 GTSWN 无线与量子网、GTNL 无线蒸汽/ME、TST 戴森球与无线算力、GTMB 喵蓝图库（3D+2D 预览与 AE BOM 缺口）、抽屉与 AE2 仓储拓展套件、GTSR 蒸汽枢纽终端、Distant Horizons 远景 SQLite 运维台与 ProgrammableHatches/MessTech/123Technology 遥测安全横幅。
-> - **`v2.4.0 (Beta)`**：修复 `.gitignore` 吞源码导致 CI 失败并升级 CI 至 JDK 25 + 补 MIT `LICENSE`；补齐安全三件套（Host/Origin 校验、安全头/CSP、持久化 JSONL 审计）；新增真正可让无 Mod 客户端进服的 `compat.serverOnlyMode`；收紧默认预算至 `1.0 / 0.5ms` 并上线每扩展 MSPT 账单、反射桥自检、`ext.vehicle` 默认关闭与侧栏简洁模式。
-> - **`v2.3.0–v2.3.1 (Beta)`**：全站中文枚举彻底补全，新增 10 套浅/柔/深主题 + 自定义调色工坊 + 字体与 `12.5–20px` 全站 `rem` 等比字号缩放 + 防旧版前端缓存自动刷新。
+> - **`v2.5.1 (Beta)`**：彻底打通 `compat.serverOnlyMode = true` 纯服务端模式下的 **AE2 无方块自动电网发现**（扫描已加载 `IGridHost`/`TileController` 并按 `IGrid` 去重）与 **3D RTS 沙盘虚拟坐标锚点**（自动生成出生点节点 + 网页「+ 坐标节点」新建/改名/删除）；同步在 `README.md` 明确熟人服 `OP / OWNER / GUEST` 权限边界，并在 `docs/COMPATIBILITY_v2.5.md` 落盘全部 20 条实机反射桥与 14 个拓展模组版本兼容矩阵。
+> - **`v2.5.0 (Beta)`**：上线 **Wave A–D 可选社区拓展生态全家桶（8 个零硬依赖扩展、覆盖 14 个大型/中大型 GTNH 拓展模组）**——装了自动激活、没装自动休眠隐藏，零影响纯原版 GTNH 2.9.0（零新增方块/实体、纯反射桥）。
+> - **`v2.4.0 (Beta)`**：修复 `.gitignore` 吞源码导致 CI 失败并升级 CI 至 JDK 25 + 补 MIT `LICENSE`；补齐安全三件套（Host/Origin 校验、安全头/CSP、持久化 JSONL 审计）；新增 `compat.serverOnlyMode`；收紧默认预算至 `1.0 / 0.5ms` 并上线每扩展 MSPT 账单、反射桥自检与侧栏简洁模式。
+
+---
+
+## [2.5.1] - 2026-12-23 (纯服务端模式真打通 AE2 无方块发现与 3D 沙盘虚拟锚点 · 权限文档与 14 模组兼容矩阵 · Beta)
+
+### Fixed & Added (响应 CT106 v2.5.0 复核报告 P1–P3 全清)
+- **P1 — 纯服务端模式 (`compat.serverOnlyMode = true`) 下 AE2 无方块自动发现 (`AeNetworkAnchor` + `ServerOnlyAeAnchor` + `BridgeAnchorRegistry`)**：
+  - 抽象统一锚点接口 `AeNetworkAnchor`（物理 `TileAeBridge` 与无方块 `ServerOnlyAeAnchor` 共用），全部 4 个 AE2 桥（存储、合成/CPU/接口、工作台/样板、网络拓扑）无缝复用。
+  - 开启 `serverOnlyMode` 时自动启用 2 秒节流、零隐式加载区块的世界已加载 `IGridHost` 扫描（上限 25,000 TE），按 `IGrid` 实例去重并按「ME 控制器 > 量子桥 > 驱动器/接口 > 线缆」+ 确定性坐标序选定代表节点（稳定 `auto_<dim>_<x>_<y>_<z>` ID），支持网页重命名并持久化至 `ae-virtual-names.json`；`ae/ae2` 反射桥自检同步显式标注无方块自动发现模式。
+- **P1 — 纯服务端模式 (`compat.serverOnlyMode = true`) 下 3D RTS 沙盘虚拟坐标锚点 (`RtsNodeAnchorTable` + `Rts1_7_WorldBridge` + `RtsChunkTicketManager` + `RtsSandboxPanel.tsx`)**：
+  - 为 `PersistedNodeRecord` 与 `RtsAnchorInfo` 引入 `virtual` 标记，启动时自动创建主世界出生点默认虚拟节点（`fixed:v_spawn`，默认半径 32，不占常驻区块），无需放置 `BlockRtsNode` 方块即可直接 `view.open` 打开 3D 沙盘并配合按需区块租约工作（关闭 5 秒后自动释放）。
+  - 新增 `ext.rts.nodes.create` / `ext.rts.nodes.delete` 审计接口（上限 32 个虚拟节点；双端模式限制仅 OP 可手动创建），前端 3D 沙盘顶栏新增「**+ 坐标节点**」创建面板与虚拟节点删除按钮；`rts/rts_nodes` 反射桥在纯服务端模式下正式上报 `ACTIVE`。
+- **P2 — 权限模型透明化 (`README.md`)**：新增「权限模型与安全边界（`OP / OWNER / GUEST`）」章节，明确熟人服 `OWNER` 与 `OP` 写操作边界及公服部署防误操作建议。
+- **P3 — 14 拓展模组实机联调矩阵落盘 ([docs/COMPATIBILITY_v2.5.md](docs/COMPATIBILITY_v2.5.md))**：完整归档全部 20 条实机反射桥（`20/20 ACTIVE`）、14 个社区拓展精确 `modid × 版本 × 关键探测类 × 降级说明` 对照表。
+- **新增单元测试**：新增 `ServerOnlyAeDiscoveryTest` 与 `ServerOnlyRtsVirtualAnchorTest` 验证无方块发现、去重、虚拟节点 CRUD 与权限拦截。
 
 ---
 

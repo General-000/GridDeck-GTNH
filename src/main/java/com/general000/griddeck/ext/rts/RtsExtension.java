@@ -92,7 +92,7 @@ public final class RtsExtension implements GridDeckExtension {
     @Override
     public void onEnable(GridDeckContext ctx) {
         this.settingsStore = new RtsSettingsStore(ctx.dataDir(), ctx.logger());
-        this.worldBridge = new Rts1_7_WorldBridge(settingsStore, ctx.assets(), ctx.logger());
+        this.worldBridge = new Rts1_7_WorldBridge(settingsStore, ctx.assets(), ctx.logger(), ctx.isServerOnlyMode());
         this.anchorRegistry = new RtsAnchorRegistry(worldBridge, settingsStore);
         this.coordinator = new RtsSandboxCoordinator(ctx, worldBridge, settingsStore, anchorRegistry);
         this.controlService = new RtsControlService(ctx, worldBridge, settingsStore, anchorRegistry);
@@ -155,6 +155,27 @@ public final class RtsExtension implements GridDeckExtension {
         ctx.registerHandler("nodes.rename", (sid, user, op, payload) -> {
             JsonObject obj = asObj(payload);
             return coordinator.handleNodeRename(str(obj, "anchorId"), str(obj, "name"), user, op);
+        });
+
+        ctx.registerHandler("nodes.create", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            if (!obj.has("x") || !obj.has("z")) {
+                throw new IllegalArgumentException("nodes.create 必须提供整数坐标 x, z（可选 dim, y, tier, name）");
+            }
+            return coordinator.handleVirtualNodeCreate(
+                str(obj, "name"),
+                intVal(obj, "dim", 0),
+                obj.get("x").getAsInt(),
+                intVal(obj, "y", 64),
+                obj.get("z").getAsInt(),
+                intVal(obj, "tier", 2),
+                user,
+                op);
+        });
+
+        ctx.registerHandler("nodes.delete", (sid, user, op, payload) -> {
+            JsonObject obj = asObj(payload);
+            return coordinator.handleVirtualNodeDelete(str(obj, "anchorId"), user, op);
         });
 
         ctx.registerHandler("view.open", (sid, user, op, payload) -> {
@@ -302,9 +323,9 @@ public final class RtsExtension implements GridDeckExtension {
         if (ctx.isServerOnlyMode()) {
             ctx.reportBridgeHealth(
                 "rts_nodes",
-                "SKIPPED",
+                "ACTIVE",
                 "serverOnlyMode",
-                "Running in coordinate/chunk-only mode (no custom blocks registered)");
+                "Virtual coordinate anchors & on-demand chunk tickets active (no custom blocks required)");
         } else {
             ctx.reportBridgeHealth(
                 "rts_nodes",

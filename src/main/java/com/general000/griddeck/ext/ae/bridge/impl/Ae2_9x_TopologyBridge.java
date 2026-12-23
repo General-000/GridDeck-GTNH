@@ -12,8 +12,8 @@ import net.minecraftforge.common.util.ForgeDirection;
 
 import com.general000.griddeck.core.spi.AssetRegistry;
 import com.general000.griddeck.ext.ae.bridge.AeTopologyBridge;
+import com.general000.griddeck.ext.ae.bridge.block.AeNetworkAnchor;
 import com.general000.griddeck.ext.ae.bridge.block.BridgeAnchorRegistry;
-import com.general000.griddeck.ext.ae.bridge.block.TileAeBridge;
 import com.general000.griddeck.ext.ae.model.AeTopologySnapshot;
 
 import appeng.api.networking.IGrid;
@@ -61,7 +61,7 @@ public final class Ae2_9x_TopologyBridge implements AeTopologyBridge {
 
     @Override
     public AeTopologySnapshot.RawTopologyData readRawTopologyOnMainThread(String bridgeId, AssetRegistry assets) {
-        TileAeBridge te = BridgeAnchorRegistry.get(bridgeId);
+        AeNetworkAnchor te = BridgeAnchorRegistry.get(bridgeId);
         if (te == null) {
             return null;
         }

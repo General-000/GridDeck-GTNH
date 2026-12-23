@@ -9,10 +9,12 @@ import java.io.Reader;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 import net.minecraft.server.MinecraftServer;
@@ -43,6 +45,7 @@ public final class RtsNodeAnchorTable {
         public String ownerPlayer;
         public int tier;
         public boolean hasChunkLoader;
+        public boolean virtual;
         public List<String> modules = new ArrayList<String>();
         public long updatedAt;
 
@@ -50,7 +53,7 @@ public final class RtsNodeAnchorTable {
             if (customName != null && !customName.trim().isEmpty()) {
                 return customName.trim();
             }
-            return "RTS 节点 (" + x + ", " + y + ", " + z + " | D" + dim + ")";
+            return (virtual ? "虚拟坐标节点 (" : "RTS 节点 (") + x + ", " + y + ", " + z + " | D" + dim + ")";
         }
 
         public boolean samePosition(int otherDim, int ox, int oy, int oz) {
@@ -71,6 +74,8 @@ public final class RtsNodeAnchorTable {
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final Object SAVE_LOCK = new Object();
+    public static final int MAX_VIRTUAL_ANCHORS = 32;
+    public static final String DEFAULT_VIRTUAL_SPAWN_ID = "fixed:v_spawn";
 
     private static final ConcurrentHashMap<String, TileRtsNode> LOADED = new ConcurrentHashMap<String, TileRtsNode>();
     private static final ConcurrentHashMap<String, PersistedNodeRecord> INDEX = new ConcurrentHashMap<String, PersistedNodeRecord>();
@@ -239,6 +244,134 @@ public final class RtsNodeAnchorTable {
     public static List<PersistedNodeRecord> listAllRecords() {
         List<PersistedNodeRecord> out = new ArrayList<PersistedNodeRecord>(INDEX.values());
         return Collections.unmodifiableList(out);
+    }
+
+    /**
+     * Ensures at least one virtual coordinate anchor exists when running in {@code compat.serverOnlyMode = true}.
+     */
+    public static PersistedNodeRecord ensureDefaultVirtualAnchor(int dim, int x, int y, int z) {
+        synchronized (SAVE_LOCK) {
+            for (PersistedNodeRecord rec : INDEX.values()) {
+                if (rec != null && rec.virtual) {
+                    return rec;
+                }
+            }
+            PersistedNodeRecord rec = new PersistedNodeRecord();
+            rec.anchorId = DEFAULT_VIRTUAL_SPAWN_ID;
+            rec.dim = dim;
+            rec.x = x;
+            rec.y = Math.max(0, Math.min(255, y));
+            rec.z = z;
+            rec.customName = "主世界出生点（虚拟坐标节点）";
+            rec.ownerPlayer = "";
+            rec.tier = 2;
+            rec.hasChunkLoader = false;
+            rec.virtual = true;
+            rec.modules = new ArrayList<String>(Arrays.asList("mallet", "tool", "aelink"));
+            rec.updatedAt = System.currentTimeMillis();
+            INDEX.put(rec.anchorId, rec);
+            if (sessionActive) {
+                saveToDisk();
+            }
+            LifecycleListener l = listener;
+            if (l != null) {
+                l.onFixedNodeUpdated(rec, true);
+            }
+            return rec;
+        }
+    }
+
+    /**
+     * Creates and persists a virtual coordinate RTS anchor (no physical BlockRtsNode required).
+     */
+    public static PersistedNodeRecord createVirtualAnchor(
+        String customName, int dim, int x, int y, int z, int tier, String ownerPlayer) {
+        synchronized (SAVE_LOCK) {
+            int virtCount = 0;
+            for (PersistedNodeRecord existing : INDEX.values()) {
+                if (existing != null && existing.virtual) {
+                    virtCount++;
+                }
+            }
+            if (virtCount >= MAX_VIRTUAL_ANCHORS) {
+                throw new IllegalStateException("虚拟坐标节点数量已达上限 (" + MAX_VIRTUAL_ANCHORS + ")");
+            }
+            String id = TileRtsNode.FIXED_PREFIX + "v_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+            PersistedNodeRecord rec = new PersistedNodeRecord();
+            rec.anchorId = id;
+            rec.dim = dim;
+            rec.x = x;
+            rec.y = Math.max(0, Math.min(255, y));
+            rec.z = z;
+            rec.customName = (customName != null && !customName.trim().isEmpty())
+                ? (customName.trim().length() > 48 ? customName.trim().substring(0, 48) : customName.trim())
+                : "";
+            rec.ownerPlayer = ownerPlayer != null ? ownerPlayer.trim() : "";
+            rec.tier = Math.max(1, Math.min(3, tier > 0 ? tier : 2));
+            rec.hasChunkLoader = false;
+            rec.virtual = true;
+            rec.modules = new ArrayList<String>(Arrays.asList("mallet", "tool", "aelink"));
+            rec.updatedAt = System.currentTimeMillis();
+            INDEX.put(id, rec);
+            if (sessionActive) {
+                saveToDisk();
+            }
+            LifecycleListener l = listener;
+            if (l != null) {
+                l.onFixedNodeUpdated(rec, true);
+            }
+            return rec;
+        }
+    }
+
+    /** Renames an existing virtual coordinate anchor and flushes the save index. */
+    public static boolean renameVirtualAnchor(String anchorId, String newName, String callerUser, boolean isOp) {
+        if (anchorId == null) return false;
+        PersistedNodeRecord rec;
+        synchronized (SAVE_LOCK) {
+            rec = INDEX.get(anchorId);
+            if (rec == null || !rec.virtual) return false;
+            if (!isOp && rec.ownerPlayer != null && !rec.ownerPlayer.isEmpty()
+                && !rec.ownerPlayer.equalsIgnoreCase(callerUser)) {
+                throw new SecurityException("仅节点所有者 (" + rec.ownerPlayer + ") 或 OP 可重命名该虚拟节点");
+            }
+            rec.customName = newName != null ? newName.trim() : "";
+            rec.updatedAt = System.currentTimeMillis();
+            if (sessionActive) {
+                saveToDisk();
+            }
+        }
+        LifecycleListener l = listener;
+        if (l != null) {
+            l.onFixedNodeUpdated(rec, true);
+        }
+        return true;
+    }
+
+    /** Deletes a virtual coordinate anchor (never touches physical TileRtsNode records). */
+    public static boolean deleteVirtualAnchor(String anchorId, String callerUser, boolean isOp) {
+        if (anchorId == null) return false;
+        PersistedNodeRecord removed;
+        synchronized (SAVE_LOCK) {
+            PersistedNodeRecord rec = INDEX.get(anchorId);
+            if (rec == null || !rec.virtual) return false;
+            if (!isOp && rec.ownerPlayer != null && !rec.ownerPlayer.isEmpty()
+                && !rec.ownerPlayer.equalsIgnoreCase(callerUser)) {
+                throw new SecurityException("仅节点所有者 (" + rec.ownerPlayer + ") 或 OP 可删除该虚拟节点");
+            }
+            removed = INDEX.remove(anchorId);
+            if (removed != null && sessionActive) {
+                saveToDisk();
+            }
+        }
+        if (removed != null) {
+            LifecycleListener l = listener;
+            if (l != null) {
+                l.onFixedNodeDestroyed(anchorId, removed.dim, removed.x, removed.y, removed.z);
+            }
+            return true;
+        }
+        return false;
     }
 
     public static Map<String, TileRtsNode> snapshotLoaded() {

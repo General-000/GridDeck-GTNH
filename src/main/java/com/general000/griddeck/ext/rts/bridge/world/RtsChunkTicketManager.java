@@ -213,7 +213,7 @@ public final class RtsChunkTicketManager {
         }
         List<RtsNodeAnchorTable.PersistedNodeRecord> records = RtsNodeAnchorTable.listAllRecords();
         for (RtsNodeAnchorTable.PersistedNodeRecord rec : records) {
-            if (rec == null || !rec.hasChunkLoader) continue;
+            if (rec == null || rec.virtual || !rec.hasChunkLoader) continue;
             TileRtsNode verified = verifyOrRestoreFixedNodeOnMainThread(rec);
             if (verified != null && verified.hasChunkLoader()) {
                 int effRadius = Math.min(verified.getBaseRadius(), cfg.maxRadius);
@@ -277,6 +277,34 @@ public final class RtsChunkTicketManager {
         RtsNodeAnchorTable.removeStaleIndexEntry(rec.anchorId);
         releaseAnchorLeaseOnMainThread(rec.anchorId);
         return null;
+    }
+
+    /**
+     * Ensures the target dimension and center chunk of a virtual coordinate anchor are accessible
+     * under chunk-loading quotas without requiring any physical {@link TileRtsNode} block.
+     * Must run on the server main thread.
+     */
+    public boolean ensureVirtualAnchorCenterChunkOnMainThread(RtsNodeAnchorTable.PersistedNodeRecord rec) {
+        if (rec == null || !rec.virtual) return false;
+        WorldServer ws = getLoadedOrInitWorld(rec.dim);
+        if (ws == null) return false;
+        int cx = RtsGeometry.blockToChunk(rec.x);
+        int cz = RtsGeometry.blockToChunk(rec.z);
+        if (ws.getChunkProvider().chunkExists(cx, cz)) {
+            return true;
+        }
+        RtsSettingsStore.Data cfg = settingsStore.snapshot();
+        synchronized (lock) {
+            if (cfg.maxForcedChunksPerNode <= 0 || cfg.maxForcedChunksGlobal <= 0) {
+                return false;
+            }
+            if (physicalChunks.size() >= cfg.maxForcedChunksGlobal
+                && !physicalChunks.containsKey(new ChunkKey(rec.dim, cx, cz))) {
+                return false;
+            }
+        }
+        ws.getChunkProvider().provideChunk(cx, cz);
+        return true;
     }
 
     /**

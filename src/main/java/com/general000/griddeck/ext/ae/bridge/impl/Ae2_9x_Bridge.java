@@ -19,8 +19,8 @@ import net.minecraftforge.fluids.FluidStack;
 
 import com.general000.griddeck.core.spi.AssetRegistry;
 import com.general000.griddeck.ext.ae.bridge.AeBridge;
+import com.general000.griddeck.ext.ae.bridge.block.AeNetworkAnchor;
 import com.general000.griddeck.ext.ae.bridge.block.BridgeAnchorRegistry;
-import com.general000.griddeck.ext.ae.bridge.block.TileAeBridge;
 import com.general000.griddeck.ext.ae.model.AeNetworkSummary;
 import com.general000.griddeck.ext.ae.model.AeSnapshotData;
 import com.general000.griddeck.ext.ae.model.AeStackEntry;
@@ -73,9 +73,9 @@ public final class Ae2_9x_Bridge implements AeBridge {
 
     @Override
     public List<AeNetworkSummary> listNetworks() {
-        List<TileAeBridge> tiles = BridgeAnchorRegistry.listAll();
-        List<AeNetworkSummary> out = new ArrayList<AeNetworkSummary>(tiles.size());
-        for (TileAeBridge te : tiles) {
+        List<AeNetworkAnchor> anchors = BridgeAnchorRegistry.listAll();
+        List<AeNetworkSummary> out = new ArrayList<AeNetworkSummary>(anchors.size());
+        for (AeNetworkAnchor te : anchors) {
             out.add(readSummaryOnly(te, -1));
         }
         return out;
@@ -83,7 +83,7 @@ public final class Ae2_9x_Bridge implements AeBridge {
 
     @Override
     public boolean renameNetwork(String bridgeId, String newName) {
-        TileAeBridge te = BridgeAnchorRegistry.get(bridgeId);
+        AeNetworkAnchor te = BridgeAnchorRegistry.get(bridgeId);
         if (te == null) {
             return false;
         }
@@ -93,7 +93,7 @@ public final class Ae2_9x_Bridge implements AeBridge {
 
     @Override
     public AeSnapshotData readNetworkSnapshot(String bridgeId, AssetRegistry assetRegistry) {
-        TileAeBridge te = BridgeAnchorRegistry.get(bridgeId);
+        AeNetworkAnchor te = BridgeAnchorRegistry.get(bridgeId);
         if (te == null) {
             return null;
         }
@@ -144,14 +144,14 @@ public final class Ae2_9x_Bridge implements AeBridge {
         return snap;
     }
 
-    private AeNetworkSummary readSummaryOnly(TileAeBridge te, int knownEntryCount) {
+    private AeNetworkSummary readSummaryOnly(AeNetworkAnchor te, int knownEntryCount) {
         AeNetworkSummary s = new AeNetworkSummary();
         s.bridgeId = te.getBridgeId();
         s.name = te.getDisplayName();
-        s.dim = te.getWorldObj() != null ? te.getWorldObj().provider.dimensionId : 0;
-        s.x = te.xCoord;
-        s.y = te.yCoord;
-        s.z = te.zCoord;
+        s.dim = te.getDimId();
+        s.x = te.getPosX();
+        s.y = te.getPosY();
+        s.z = te.getPosZ();
         s.updatedAt = System.currentTimeMillis();
 
         IGrid grid = te.getActiveGrid();

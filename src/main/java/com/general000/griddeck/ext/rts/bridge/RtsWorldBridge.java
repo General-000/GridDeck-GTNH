@@ -47,6 +47,20 @@ public interface RtsWorldBridge {
     boolean renameFixedNode(String anchorId, String newName, String callerUser, boolean isOp);
 
     /**
+     * Creates a persisted virtual coordinate anchor (used in {@code compat.serverOnlyMode = true} or by OP).
+     * Main thread.
+     */
+    default RtsAnchorInfo createVirtualAnchor(
+        String name, int dim, int x, int y, int z, int tier, String ownerPlayer, int maxRadius) {
+        throw new UnsupportedOperationException("当前桥接实现不支持创建虚拟坐标节点");
+    }
+
+    /** Deletes a persisted virtual coordinate anchor. Main thread. */
+    default boolean deleteVirtualAnchor(String anchorId, String callerUser, boolean isOp) {
+        return false;
+    }
+
+    /**
      * Restores (if unloaded & under quota) and verifies a fixed node's center {@code TileRtsNode}.
      * Returns updated {@link RtsAnchorInfo} or {@code null} if destroyed / not found / quota denied.
      * Must run on main thread.

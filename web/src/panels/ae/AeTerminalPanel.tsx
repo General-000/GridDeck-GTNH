@@ -485,9 +485,9 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
           <div
             style="background:var(--slot-bg);border-top:2px solid var(--slot-lo);border-left:2px solid var(--slot-lo);border-right:1px solid var(--slot-hi);border-bottom:1px solid var(--slot-hi);border-radius:3px;padding:18px 16px;text-align:center"
           >
-            <p style="margin:0 0 6px">游戏内尚未放置 <strong>AE 网络中枢（GridDeck）</strong> 方块。</p>
+            <p style="margin:0 0 6px">当前未发现已加载的 <strong>AE2 网络</strong>。</p>
             <p class="muted" style="margin:0">
-              请在游戏内紧贴任意 ME 线缆或 ME 控制器放置 <code>griddeck:ae_bridge</code>，然后点击上方「刷新网络」。
+              双端模式下请紧贴任意 ME 线缆/控制器放置 <code>griddeck:ae_bridge</code>；纯服务端模式（<code>serverOnlyMode=true</code>）会自动扫描已加载区块内的 ME 网络（请先确保基地区块已加载），然后点击上方「刷新网络」。
             </p>
           </div>
         </div>

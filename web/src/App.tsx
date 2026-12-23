@@ -158,7 +158,7 @@ const NAV_ITEMS: NavItemDef[] = [
 
 const SIMPLE_NAV_IDS = new Set(['dashboard', 'storage', 'recipes', 'quests', 'power', 'alerts', 'admin', 'settings']);
 const TIER_ORDER: TierPreset[] = ['L1', 'L2', 'L3'];
-const UI_BUNDLE_VERSION = '2.5.0';
+const UI_BUNDLE_VERSION = '2.5.1';
 
 function PixelGdEmblem() {
   return (

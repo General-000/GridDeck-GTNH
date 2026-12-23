@@ -29,6 +29,7 @@ export interface RtsAnchorInfo {
   y: number;
   z: number;
   hasChunkLoader: boolean;
+  virtual?: boolean;
   loaded: boolean;
   active: boolean;
   loadedChunks: number;

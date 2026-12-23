@@ -17,6 +17,7 @@ public final class RtsAnchorInfo {
     public int y;
     public int z;
     public boolean hasChunkLoader;
+    public boolean virtual;          // True for serverOnlyMode coordinate anchors (no physical BlockRtsNode)
     public boolean loaded;           // True if center chunk TE is currently loaded (always true for active mobile)
     public boolean active;
     public int loadedChunks;

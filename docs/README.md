@@ -8,6 +8,7 @@
 
 | 文档 | 说明 |
 |---|---|
+| [GridDeck v2.5.x 实机兼容矩阵与反射桥自检记录](COMPATIBILITY_v2.5.md) | 纯原版 GTNH 2.9.0 + 14 个可选社区拓展模组的 20 条实测版本、反射桥状态与升级降级指南 |
 | [GridDeck 2.0 架构蓝图](architecture/GridDeck-2.0-%E6%9E%B6%E6%9E%84%E8%93%9D%E5%9B%BE.md) | 2.0 全站功能可行性评估与微内核扩展蓝图（含纯 GTNH 2.9.0 原版最终收敛说明） |
 | [需求与技术方案 v1.4（定稿基线）](architecture/GridDeck-%E9%9C%80%E6%B1%82%E4%B8%8E%E6%8A%80%E6%9C%AF%E6%96%B9%E6%A1%88-v1.4.md) | 微内核平台架构、通信协议、安全治理与扩展隔离规范定稿 |
 | [GTNH 多版本实况与可行性调研报告](architecture/GTNH%E5%A4%9A%E7%89%88%E6%9C%AC%E5%AE%9E%E5%86%B5%E4%B8%8EGridDeck%E5%8F%AF%E8%A1%8C%E6%80%A7%E8%B0%83%E7%A0%94%E6%8A%A5%E5%91%8A.md) | GTNH 2.9.0+ 核心模组 API 实测与兼容性边界记录 |

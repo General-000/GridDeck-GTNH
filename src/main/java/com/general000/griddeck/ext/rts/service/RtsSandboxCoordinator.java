@@ -284,6 +284,45 @@ public final class RtsSandboxCoordinator implements RtsWorldBridge.WorldDirtyLis
         return out;
     }
 
+    public Map<String, Object> handleVirtualNodeCreate(
+        String name, int dim, int x, int y, int z, int tier, String user, boolean isOp) {
+        if (!ctx.isServerOnlyMode() && !isOp) {
+            throw new SecurityException("双端模式下仅 OP 可手动创建虚拟坐标节点（请优先放置 RTS 指挥节点方块）");
+        }
+        if (y < RtsGeometry.MIN_Y || y > RtsGeometry.MAX_Y) {
+            throw new IllegalArgumentException("Y 坐标必须在 0..255 之间");
+        }
+        final int safeTier = Math.max(1, Math.min(3, tier > 0 ? tier : 2));
+        final int maxR = settingsStore.snapshot().maxRadius;
+        RtsAnchorInfo created = runMainSync(() ->
+            worldBridge.createVirtualAnchor(name, dim, x, y, z, safeTier, user, maxR));
+        ctx.recordAudit(
+            "rts",
+            user,
+            "nodes.create",
+            created != null ? created.anchorId : ("D" + dim + "(" + x + "," + y + "," + z + ")"),
+            "virtual=true, dim=" + dim + ", pos=" + x + "," + y + "," + z + ", tier=" + safeTier);
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        out.put("ok", Boolean.TRUE);
+        out.put("anchor", created);
+        return out;
+    }
+
+    public Map<String, Object> handleVirtualNodeDelete(String anchorId, String user, boolean isOp) {
+        if (anchorId == null || !anchorId.startsWith(RtsAnchorRegistry.FIXED_PREFIX)) {
+            throw new IllegalArgumentException("无效的虚拟节点 anchorId");
+        }
+        Boolean deleted = runMainSync(() -> Boolean.valueOf(worldBridge.deleteVirtualAnchor(anchorId, user, isOp)));
+        boolean ok = Boolean.TRUE.equals(deleted);
+        if (ok) {
+            ctx.recordAudit("rts", user, "nodes.delete", anchorId, "virtual=true, deleted=true");
+        }
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        out.put("ok", Boolean.valueOf(ok));
+        out.put("deleted", Boolean.valueOf(ok));
+        return out;
+    }
+
     public Map<String, Object> handleViewOpen(String sessionId, String username, boolean isOp, String anchorId) {
         if (anchorId == null || anchorId.trim().isEmpty()) {
             return businessError("bad_request", "缺少 anchorId");

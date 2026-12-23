@@ -49,6 +49,7 @@ public final class Rts1_7_WorldBridge implements RtsWorldBridge {
     private final RtsSettingsStore settingsStore;
     private final AssetRegistry assets;
     private final Logger log;
+    private final boolean serverOnlyMode;
     private final GtMachineAdapter gtAdapter;
     private final RtsChunkTicketManager ticketManager;
     private final RtsSurfaceScanner scanner;
@@ -57,9 +58,14 @@ public final class Rts1_7_WorldBridge implements RtsWorldBridge {
     private boolean busRegistered = false;
 
     public Rts1_7_WorldBridge(RtsSettingsStore settingsStore, AssetRegistry assets, Logger log) {
+        this(settingsStore, assets, log, false);
+    }
+
+    public Rts1_7_WorldBridge(RtsSettingsStore settingsStore, AssetRegistry assets, Logger log, boolean serverOnlyMode) {
         this.settingsStore = settingsStore;
         this.assets = assets;
         this.log = log;
+        this.serverOnlyMode = serverOnlyMode;
         this.gtAdapter = GtApiProbe.createAdapter(log);
         this.ticketManager = new RtsChunkTicketManager(settingsStore, log);
         this.scanner = new RtsSurfaceScanner(gtAdapter, assets);
@@ -84,6 +90,20 @@ public final class Rts1_7_WorldBridge implements RtsWorldBridge {
             }
         });
         ticketManager.attach();
+        if (serverOnlyMode) {
+            int sx = 0;
+            int sy = 64;
+            int sz = 0;
+            try {
+                WorldServer ow = DimensionManager.getWorld(0);
+                if (ow != null && ow.getSpawnPoint() != null) {
+                    sx = ow.getSpawnPoint().posX;
+                    sy = Math.max(1, Math.min(254, ow.getSpawnPoint().posY));
+                    sz = ow.getSpawnPoint().posZ;
+                }
+            } catch (Throwable ignored) {}
+            RtsNodeAnchorTable.ensureDefaultVirtualAnchor(0, sx, sy, sz);
+        }
         if (!busRegistered) {
             MinecraftForge.EVENT_BUS.register(this);
             busRegistered = true;
@@ -121,6 +141,9 @@ public final class Rts1_7_WorldBridge implements RtsWorldBridge {
         caps.add("ext.rts.anchor.v1");
         caps.add("ext.rts.marker.v1");
         caps.add("ext.rts.chunk_tickets");
+        if (serverOnlyMode) {
+            caps.add("ext.rts.virtual_anchors");
+        }
         if (isGtAvailable()) {
             caps.add("ext.rts.gt5u.reflect");
             caps.add("ext.rts.gt5u.control");
@@ -134,15 +157,32 @@ public final class Rts1_7_WorldBridge implements RtsWorldBridge {
         List<RtsAnchorInfo> out = new ArrayList<RtsAnchorInfo>(records.size());
         for (RtsNodeAnchorTable.PersistedNodeRecord rec : records) {
             if (rec == null) continue;
+            if (serverOnlyMode && !rec.virtual) continue;
             out.add(toAnchorInfo(rec, maxRadius));
         }
         return out;
     }
 
     @Override
+    public RtsAnchorInfo createVirtualAnchor(
+        String name, int dim, int x, int y, int z, int tier, String ownerPlayer, int maxRadius) {
+        RtsNodeAnchorTable.PersistedNodeRecord rec =
+            RtsNodeAnchorTable.createVirtualAnchor(name, dim, x, y, z, tier, ownerPlayer);
+        return toAnchorInfo(rec, maxRadius);
+    }
+
+    @Override
+    public boolean deleteVirtualAnchor(String anchorId, String callerUser, boolean isOp) {
+        return RtsNodeAnchorTable.deleteVirtualAnchor(anchorId, callerUser, isOp);
+    }
+
+    @Override
     public boolean renameFixedNode(String anchorId, String newName, String callerUser, boolean isOp) {
         RtsNodeAnchorTable.PersistedNodeRecord rec = RtsNodeAnchorTable.getRecord(anchorId);
         if (rec == null) return false;
+        if (rec.virtual) {
+            return RtsNodeAnchorTable.renameVirtualAnchor(anchorId, newName, callerUser, isOp);
+        }
         if (!isOp && rec.ownerPlayer != null && !rec.ownerPlayer.isEmpty()
             && !rec.ownerPlayer.equalsIgnoreCase(callerUser)) {
             throw new SecurityException("仅节点所有者 (" + rec.ownerPlayer + ") 或 OP 可重命名该节点");
@@ -160,6 +200,12 @@ public final class Rts1_7_WorldBridge implements RtsWorldBridge {
     public RtsAnchorInfo restoreAndVerifyFixedNode(String anchorId, int maxRadius) {
         RtsNodeAnchorTable.PersistedNodeRecord rec = RtsNodeAnchorTable.getRecord(anchorId);
         if (rec == null) return null;
+        if (rec.virtual) {
+            if (!ticketManager.ensureVirtualAnchorCenterChunkOnMainThread(rec)) {
+                return null;
+            }
+            return toAnchorInfo(rec, maxRadius);
+        }
         TileRtsNode te = ticketManager.verifyOrRestoreFixedNodeOnMainThread(rec);
         if (te == null) return null;
         RtsNodeAnchorTable.PersistedNodeRecord fresh = RtsNodeAnchorTable.getRecord(te.getAnchorId());
@@ -407,8 +453,14 @@ public final class Rts1_7_WorldBridge implements RtsWorldBridge {
         info.y = rec.y;
         info.z = rec.z;
         info.hasChunkLoader = rec.hasChunkLoader;
-        info.loaded = RtsNodeAnchorTable.isLoaded(rec.anchorId);
-        info.active = info.loaded;
+        info.virtual = rec.virtual;
+        if (rec.virtual) {
+            info.loaded = isChunkLoaded(rec.dim, RtsGeometry.blockToChunk(rec.x), RtsGeometry.blockToChunk(rec.z));
+            info.active = true;
+        } else {
+            info.loaded = RtsNodeAnchorTable.isLoaded(rec.anchorId);
+            info.active = info.loaded;
+        }
         info.forcedChunks = ticketManager.getForcedCountForAnchor(rec.anchorId);
         info.modules = rec.modules != null ? new ArrayList<String>(rec.modules) : new ArrayList<String>();
         info.updatedAt = rec.updatedAt;

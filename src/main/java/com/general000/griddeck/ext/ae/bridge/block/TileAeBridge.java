@@ -25,7 +25,7 @@ import appeng.api.util.DimensionalCoord;
 /**
  * Plug-and-play AE2 Network Hub TileEntity caged strictly inside {@code ext/ae/bridge/}.
  */
-public class TileAeBridge extends TileEntity implements IGridHost, IActionHost {
+public class TileAeBridge extends TileEntity implements IGridHost, IActionHost, AeNetworkAnchor {
 
     private static final String NBT_BRIDGE_ID = "GridDeckBridgeId";
     private static final String NBT_CUSTOM_NAME = "GridDeckCustomName";
@@ -120,14 +120,42 @@ public class TileAeBridge extends TileEntity implements IGridHost, IActionHost {
         markDirty();
     }
 
+    @Override
     public MachineSource getActionSource() {
         return actionSource;
     }
 
+    @Override
+    public int getDimId() {
+        return worldObj != null && worldObj.provider != null ? worldObj.provider.dimensionId : 0;
+    }
+
+    @Override
+    public int getPosX() {
+        return xCoord;
+    }
+
+    @Override
+    public int getPosY() {
+        return yCoord;
+    }
+
+    @Override
+    public int getPosZ() {
+        return zCoord;
+    }
+
+    @Override
+    public boolean isVirtual() {
+        return false;
+    }
+
+    @Override
     public IGrid getActiveGrid() {
         return gridNode == null ? null : gridNode.getGrid();
     }
 
+    @Override
     public boolean isBridgeActive() {
         return gridNode != null && gridNode.isActive();
     }

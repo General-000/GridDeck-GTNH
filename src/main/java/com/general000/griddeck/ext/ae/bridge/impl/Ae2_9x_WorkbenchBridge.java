@@ -42,8 +42,8 @@ import org.apache.logging.log4j.Logger;
 
 import com.general000.griddeck.core.spi.AssetRegistry;
 import com.general000.griddeck.ext.ae.bridge.AeWorkbenchBridge;
+import com.general000.griddeck.ext.ae.bridge.block.AeNetworkAnchor;
 import com.general000.griddeck.ext.ae.bridge.block.BridgeAnchorRegistry;
-import com.general000.griddeck.ext.ae.bridge.block.TileAeBridge;
 import com.general000.griddeck.ext.ae.model.AeCatalogEntry;
 import com.general000.griddeck.ext.ae.model.AePatternEncodeResult;
 import com.general000.griddeck.ext.ae.model.AePatternInfo;
@@ -155,7 +155,7 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
 
     @Override
     public AeTerminalAccess inspectTerminalAccessOnMainThread(String bridgeId, boolean requirePhysicalTerminal) {
-        TileAeBridge te = BridgeAnchorRegistry.get(bridgeId);
+        AeNetworkAnchor te = BridgeAnchorRegistry.get(bridgeId);
         if (te == null || !te.isBridgeActive() || te.getActiveGrid() == null) {
             return AeTerminalAccess.evaluate(requirePhysicalTerminal, 0, 0, 0, 0, 0L);
         }
@@ -195,7 +195,7 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
     public AeWorkbenchPreview previewWorkbenchOnMainThread(String bridgeId, List<SlotInput> slots,
         AssetRegistry assets) {
         AeWorkbenchPreview preview = new AeWorkbenchPreview();
-        TileAeBridge te = requireActiveBridge(bridgeId);
+        AeNetworkAnchor te = requireActiveBridge(bridgeId);
         IGrid grid = te.getActiveGrid();
         IStorageGrid sg = grid.getCache(IStorageGrid.class);
         IMEMonitor<IAEItemStack> itemMon = getItemMonitor(sg);
@@ -282,7 +282,7 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
     public AeWorkbenchCraftResult craftWorkbenchOnMainThread(String bridgeId, List<SlotInput> slots, int times,
         AssetRegistry assets) {
         AeWorkbenchCraftResult res = new AeWorkbenchCraftResult();
-        final TileAeBridge te = requireActiveBridge(bridgeId);
+        final AeNetworkAnchor te = requireActiveBridge(bridgeId);
         IGrid grid = te.getActiveGrid();
         IStorageGrid sg = grid.getCache(IStorageGrid.class);
         final IMEMonitor<IAEItemStack> itemMon = getItemMonitor(sg);
@@ -401,7 +401,7 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
         int cap = Math.max(1, Math.min(60, limit <= 0 ? 30 : limit));
         String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
 
-        TileAeBridge te = BridgeAnchorRegistry.get(bridgeId);
+        AeNetworkAnchor te = BridgeAnchorRegistry.get(bridgeId);
         IGrid grid = (te != null && te.isBridgeActive()) ? te.getActiveGrid() : null;
         IStorageGrid sg = grid != null ? grid.getCache(IStorageGrid.class) : null;
         IMEMonitor<IAEItemStack> itemMon = getItemMonitor(sg);
@@ -500,7 +500,7 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
         Map<String, AeCatalogEntry> merged = new LinkedHashMap<String, AeCatalogEntry>();
 
         // 1. Add all ME stock entries first (exact meta + NBT + live stock count!)
-        TileAeBridge te = BridgeAnchorRegistry.get(bridgeId);
+        AeNetworkAnchor te = BridgeAnchorRegistry.get(bridgeId);
         IGrid grid = (te != null && te.isBridgeActive()) ? te.getActiveGrid() : null;
         IStorageGrid sg = grid != null ? grid.getCache(IStorageGrid.class) : null;
         if (sg != null) {
@@ -572,7 +572,7 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
         List<SlotInput> outputs, boolean substitute, boolean beSubstitute, String destination, String interfaceId,
         String author, AssetRegistry assets) {
         AePatternEncodeResult res = new AePatternEncodeResult();
-        TileAeBridge te = requireActiveBridge(bridgeId);
+        AeNetworkAnchor te = requireActiveBridge(bridgeId);
         IGrid grid = te.getActiveGrid();
         IStorageGrid sg = grid.getCache(IStorageGrid.class);
         IMEMonitor<IAEItemStack> itemMon = getItemMonitor(sg);
@@ -822,7 +822,7 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
     @Override
     public RemovePatternOutcome removeInterfacePatternOnMainThread(String bridgeId, String interfaceId, int slot,
         boolean clearToBlank) {
-        TileAeBridge te = requireActiveBridge(bridgeId);
+        AeNetworkAnchor te = requireActiveBridge(bridgeId);
         IGrid grid = te.getActiveGrid();
         IStorageGrid sg = grid.getCache(IStorageGrid.class);
         IMEMonitor<IAEItemStack> itemMon = getItemMonitor(sg);
@@ -884,7 +884,7 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
             res.message = "当前服务端不支持 ME 接口样板写入";
             return res;
         }
-        TileAeBridge te = requireActiveBridge(bridgeId);
+        AeNetworkAnchor te = requireActiveBridge(bridgeId);
         IGrid grid = te.getActiveGrid();
         IStorageGrid sg = grid.getCache(IStorageGrid.class);
         IMEMonitor<IAEItemStack> itemMon = getItemMonitor(sg);
@@ -945,7 +945,7 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
         if (!hasInterfaces) {
             return new SwapOutcome(false, "当前服务端不支持 ME 接口样板管理");
         }
-        TileAeBridge te = requireActiveBridge(bridgeId);
+        AeNetworkAnchor te = requireActiveBridge(bridgeId);
         IGrid grid = te.getActiveGrid();
 
         IInterfaceViewable srcIv = findInterfaceById(grid, srcInterfaceId);
@@ -997,7 +997,7 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
         if (!hasInterfaces) {
             return ExtractedPattern.fail("当前服务端不支持 ME 接口样板管理");
         }
-        TileAeBridge te = requireActiveBridge(bridgeId);
+        AeNetworkAnchor te = requireActiveBridge(bridgeId);
         IGrid grid = te.getActiveGrid();
         World world = te.getWorldObj();
 
@@ -1111,7 +1111,7 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
         }
         restored.stackSize = 1;
 
-        TileAeBridge te = requireActiveBridge(bridgeId);
+        AeNetworkAnchor te = requireActiveBridge(bridgeId);
         IGrid grid = te.getActiveGrid();
         IInterfaceViewable iv = findInterfaceById(grid, interfaceId);
         if (iv == null) {
@@ -1781,8 +1781,8 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
         return AEApi.instance().storage().createItemStack(new ItemStack(item, 1, Math.max(0, meta)));
     }
 
-    private TileAeBridge requireActiveBridge(String bridgeId) {
-        TileAeBridge te = BridgeAnchorRegistry.get(bridgeId);
+    private AeNetworkAnchor requireActiveBridge(String bridgeId) {
+        AeNetworkAnchor te = BridgeAnchorRegistry.get(bridgeId);
         if (te == null || !te.isBridgeActive() || te.getActiveGrid() == null) {
             throw new IllegalStateException("AE 网络中枢离线或未连接活跃网络: " + bridgeId);
         }
@@ -1914,14 +1914,14 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
         }
         String targetBridge = bridgeId;
         if (targetBridge == null || targetBridge.trim().isEmpty()) {
-            for (TileAeBridge b : BridgeAnchorRegistry.listAll()) {
+            for (AeNetworkAnchor b : BridgeAnchorRegistry.listAll()) {
                 if (b != null && b.isBridgeActive() && b.getActiveGrid() != null) {
                     targetBridge = b.getBridgeId();
                     break;
                 }
             }
         }
-        TileAeBridge te = requireActiveBridge(targetBridge);
+        AeNetworkAnchor te = requireActiveBridge(targetBridge);
         IGrid grid = te.getActiveGrid();
         IStorageGrid sg = grid.getCache(IStorageGrid.class);
         if (sg == null) {

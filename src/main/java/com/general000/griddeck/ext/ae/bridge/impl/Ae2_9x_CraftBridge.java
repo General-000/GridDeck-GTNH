@@ -25,6 +25,7 @@ import net.minecraftforge.fluids.FluidStack;
 
 import com.general000.griddeck.core.spi.AssetRegistry;
 import com.general000.griddeck.ext.ae.bridge.AeCraftBridge;
+import com.general000.griddeck.ext.ae.bridge.block.AeNetworkAnchor;
 import com.general000.griddeck.ext.ae.bridge.block.BridgeAnchorRegistry;
 import com.general000.griddeck.ext.ae.bridge.block.TileAeBridge;
 import com.general000.griddeck.ext.ae.model.AeCpuInfo;
@@ -110,7 +111,7 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
         if (key == null || key.trim().isEmpty()) {
             return null;
         }
-        for (TileAeBridge te : BridgeAnchorRegistry.listAll()) {
+        for (AeNetworkAnchor te : BridgeAnchorRegistry.listAll()) {
             if (!te.isBridgeActive()) continue;
             IGrid grid = te.getActiveGrid();
             if (grid == null) continue;
@@ -126,7 +127,7 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
     @Override
     public StartedSimulation beginSimulationOnMainThread(String bridgeId, String key, long amount,
         boolean ignoreMissing, boolean liteMode, AssetRegistry assets) {
-        TileAeBridge te = requireActiveBridge(bridgeId);
+        AeNetworkAnchor te = requireActiveBridge(bridgeId);
         IGrid grid = te.getActiveGrid();
         ICraftingGrid craftingGrid = grid.getCache(ICraftingGrid.class);
         IStorageGrid storageGrid = grid.getCache(IStorageGrid.class);
@@ -203,7 +204,7 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
             return res;
         }
         ICraftingJob<?> job = (ICraftingJob<?>) jobHandle;
-        TileAeBridge te = BridgeAnchorRegistry.get(bridgeId);
+        AeNetworkAnchor te = BridgeAnchorRegistry.get(bridgeId);
         IGrid grid = (te != null && te.isBridgeActive()) ? te.getActiveGrid() : null;
         IStorageGrid storageGrid = grid != null ? grid.getCache(IStorageGrid.class) : null;
         ICraftingGrid craftingGrid = grid != null ? grid.getCache(ICraftingGrid.class) : null;
@@ -281,7 +282,7 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
         if (!(jobHandle instanceof ICraftingJob)) {
             return new SubmitOutcome(false, "", "合成计划已失效，请重新计算");
         }
-        TileAeBridge te = requireActiveBridge(bridgeId);
+        AeNetworkAnchor te = requireActiveBridge(bridgeId);
         IGrid grid = te.getActiveGrid();
         ICraftingGrid craftingGrid = grid.getCache(ICraftingGrid.class);
         if (craftingGrid == null) {
@@ -336,7 +337,7 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
 
     @Override
     public List<AeCpuInfo> listCpusOnMainThread(String bridgeId, AssetRegistry assets) {
-        TileAeBridge te = BridgeAnchorRegistry.get(bridgeId);
+        AeNetworkAnchor te = BridgeAnchorRegistry.get(bridgeId);
         if (te == null || !te.isBridgeActive()) {
             return Collections.emptyList();
         }
@@ -386,7 +387,7 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
         if (!hasInterfaces) {
             return Collections.emptyList();
         }
-        TileAeBridge te = BridgeAnchorRegistry.get(bridgeId);
+        AeNetworkAnchor te = BridgeAnchorRegistry.get(bridgeId);
         if (te == null || !te.isBridgeActive()) {
             return Collections.emptyList();
         }
@@ -489,7 +490,7 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
     @Override
     public CraftTreeResult buildCraftTreeOnMainThread(String bridgeId, String key, long amount, int maxDepth,
         final AssetRegistry assets) {
-        TileAeBridge te = requireActiveBridge(bridgeId);
+        AeNetworkAnchor te = requireActiveBridge(bridgeId);
         IGrid grid = te.getActiveGrid();
         final ICraftingGrid craftingGrid = grid.getCache(ICraftingGrid.class);
         final IStorageGrid storageGrid = grid.getCache(IStorageGrid.class);
@@ -578,8 +579,8 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
 
     // ---- Internal Helpers ----
 
-    private TileAeBridge requireActiveBridge(String bridgeId) {
-        TileAeBridge te = BridgeAnchorRegistry.get(bridgeId);
+    private AeNetworkAnchor requireActiveBridge(String bridgeId) {
+        AeNetworkAnchor te = BridgeAnchorRegistry.get(bridgeId);
         if (te == null || !te.isBridgeActive() || te.getActiveGrid() == null) {
             throw new IllegalStateException("AE 网络中枢离线或未连接到活跃网格: " + bridgeId);
         }
@@ -588,7 +589,7 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
 
     private ICraftingCPU resolveCpuByIndex(String bridgeId, int cpuIndex) {
         if (cpuIndex < 0) return null;
-        TileAeBridge te = BridgeAnchorRegistry.get(bridgeId);
+        AeNetworkAnchor te = BridgeAnchorRegistry.get(bridgeId);
         if (te == null || !te.isBridgeActive()) return null;
         IGrid grid = te.getActiveGrid();
         ICraftingGrid cg = grid != null ? grid.getCache(ICraftingGrid.class) : null;
