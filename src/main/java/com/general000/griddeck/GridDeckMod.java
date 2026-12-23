@@ -17,7 +17,8 @@ import cpw.mods.fml.common.event.FMLServerStoppedEvent;
     modid = GridDeckMod.MODID,
     name = GridDeckMod.NAME,
     version = Tags.VERSION,
-    acceptedMinecraftVersions = "[1.7.10]")
+    acceptedMinecraftVersions = "[1.7.10]",
+    acceptableRemoteVersions = "[2.1.0,2.2.0)")
 public final class GridDeckMod {
 
     public static final String MODID = "griddeck";

@@ -119,5 +119,5 @@ cd web && npm install && npm run build && cd ..
 - 📖 **[文档中心索引](docs/README.md)** — 架构蓝图、需求基线 v1.4、GTNH 多版本调研及历史迭代任务书
 - 📝 **[完整更新日志](CHANGELOG.md)** — `v2.1.0` 及全部历史迭代记录
 - 🌿 **分支说明**：
-  - `main`：GridDeck 2.x 当前开发/测试主线（最新版 [`v2.1.1`](https://github.com/General-000/GridDeck-GTNH/releases/tag/v2.1.1)，处于实机测试与持续打磨阶段）
+  - `main`：GridDeck 2.x 当前开发/测试主线（最新版 [`v2.1.2`](https://github.com/General-000/GridDeck-GTNH/releases/tag/v2.1.2)，处于实机测试与持续打磨阶段）
   - `legacy/v0.3`：早期单体型 WebAE 原型归档（标签 [`v0.3.0`](https://github.com/General-000/GridDeck-GTNH/releases/tag/v0.3.0)）

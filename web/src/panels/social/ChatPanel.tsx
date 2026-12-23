@@ -54,6 +54,18 @@ interface LightboxState {
   error: string;
 }
 
+interface CachedScreenshot {
+  loading: boolean;
+  found: boolean;
+  expired: boolean;
+  mimeType: string;
+  dataBase64: string;
+  filename: string;
+  sender: string;
+  uploadedAt: number;
+  error?: string;
+}
+
 const CHAT_TOPIC = 'ext.social:chat:live';
 const MAX_MESSAGE_LEN = 300;
 const MAX_CHAT_ITEMS = 250;
@@ -289,11 +301,13 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
   const [liveSubscribed, setLiveSubscribed] = useState(false);
 
   const [lightbox, setLightbox] = useState<LightboxState | null>(null);
+  const [screenshotCache, setScreenshotCache] = useState<Record<string, CachedScreenshot>>({});
   const [notice, setNotice] = useState('');
   const [err, setErr] = useState('');
 
   const feedRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const inflightScreenshotsRef = useRef<Set<string>>(new Set());
 
   const disabledReason = isGuest
     ? isEn
@@ -582,6 +596,22 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
           15000
         );
         const p = asRec(res.payload);
+        const uploadedId = asStr(p.attachmentId, '');
+        if (uploadedId) {
+          setScreenshotCache((prev) => ({
+            ...prev,
+            [uploadedId]: {
+              loading: false,
+              found: true,
+              expired: false,
+              mimeType: stagedImage.mimeType,
+              dataBase64: stagedImage.dataBase64,
+              filename: stagedImage.filename,
+              sender: currentUserName || '',
+              uploadedAt: Date.now()
+            }
+          }));
+        }
         if (p.message && typeof p.message === 'object') {
           const parsed = parseChatMessage(p.message);
           if (parsed) setMessages((prev) => mergeMessages(prev, [parsed]));
@@ -615,9 +645,116 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
     }
   }
 
+  async function fetchInlineScreenshot(msg: ChatMessage, force = false): Promise<CachedScreenshot | null> {
+    const id = msg.attachmentId;
+    if (!id) return null;
+    if (!force && inflightScreenshotsRef.current.has(id)) return null;
+    const fallbackName = msg.attachmentName || `${id}.png`;
+    inflightScreenshotsRef.current.add(id);
+    setScreenshotCache((prev) => {
+      if (!force && prev[id] && (prev[id].found || prev[id].expired)) {
+        return prev;
+      }
+      return {
+        ...prev,
+        [id]: {
+          loading: true,
+          found: false,
+          expired: Boolean(msg.attachmentExpired),
+          mimeType: 'image/png',
+          dataBase64: '',
+          filename: fallbackName,
+          sender: msg.sender,
+          uploadedAt: msg.ts
+        }
+      };
+    });
+
+    try {
+      const res = await socket.request(
+        'ext.social.screenshot.get',
+        { payload: { attachmentId: id } },
+        12000
+      );
+      const p = asRec(res.payload);
+      const found = asBool(p.found, Boolean(p.dataBase64));
+      const expired = asBool(p.expired, false);
+      const mimeType = asStr(p.mimeType, 'image/png') || 'image/png';
+      const dataBase64 = asStr(p.dataBase64, '');
+      const filename = asStr(p.filename, fallbackName) || fallbackName;
+      const sender = asStr(p.sender, msg.sender);
+      const uploadedAt = asNum(p.uploadedAt, msg.ts);
+
+      if (expired) {
+        setMessages((prev) =>
+          prev.map((m) => (m.attachmentId === id ? { ...m, attachmentExpired: true } : m))
+        );
+      }
+
+      const entry: CachedScreenshot = {
+        loading: false,
+        found: found && Boolean(dataBase64),
+        expired,
+        mimeType,
+        dataBase64,
+        filename,
+        sender,
+        uploadedAt
+      };
+      setScreenshotCache((prev) => ({ ...prev, [id]: entry }));
+      return entry;
+    } catch (ex) {
+      const entry: CachedScreenshot = {
+        loading: false,
+        found: false,
+        expired: false,
+        mimeType: 'image/png',
+        dataBase64: '',
+        filename: fallbackName,
+        sender: msg.sender,
+        uploadedAt: msg.ts,
+        error: (ex as Error).message
+      };
+      setScreenshotCache((prev) => ({ ...prev, [id]: entry }));
+      return entry;
+    } finally {
+      inflightScreenshotsRef.current.delete(id);
+    }
+  }
+
+  // Automatically fetch inline image previews for all non-expired screenshot attachments in chat
+  useEffect(() => {
+    let dispatched = 0;
+    for (const msg of filteredMessages) {
+      if (!msg.attachmentId || msg.attachmentExpired) continue;
+      if (screenshotCache[msg.attachmentId] || inflightScreenshotsRef.current.has(msg.attachmentId)) continue;
+      void fetchInlineScreenshot(msg);
+      dispatched++;
+      if (dispatched >= 4) break;
+    }
+  }, [filteredMessages, screenshotCache]);
+
   async function openScreenshot(msg: ChatMessage) {
     if (!msg.attachmentId) return;
     const fallbackName = msg.attachmentName || `${msg.attachmentId}.png`;
+    const cached = screenshotCache[msg.attachmentId];
+    if (cached && !cached.loading && (cached.found || cached.expired)) {
+      setLightbox({
+        attachmentId: msg.attachmentId,
+        attachmentName: fallbackName,
+        loading: false,
+        found: cached.found,
+        expired: cached.expired,
+        mimeType: cached.mimeType,
+        dataBase64: cached.dataBase64,
+        filename: cached.filename,
+        sender: cached.sender,
+        uploadedAt: cached.uploadedAt,
+        error: cached.error || ''
+      });
+      return;
+    }
+
     setLightbox({
       attachmentId: msg.attachmentId,
       attachmentName: fallbackName,
@@ -632,50 +769,24 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
       error: ''
     });
 
-    try {
-      const res = await socket.request(
-        'ext.social.screenshot.get',
-        { payload: { attachmentId: msg.attachmentId } },
-        12000
-      );
-      const p = asRec(res.payload);
-      const found = asBool(p.found, Boolean(p.dataBase64));
-      const expired = asBool(p.expired, false);
-      const mimeType = asStr(p.mimeType, 'image/png') || 'image/png';
-      const dataBase64 = asStr(p.dataBase64, '');
-      const filename = asStr(p.filename, fallbackName) || fallbackName;
-      const sender = asStr(p.sender, msg.sender);
-      const uploadedAt = asNum(p.uploadedAt, msg.ts);
-
-      if (expired) {
-        setMessages((prev) =>
-          prev.map((m) => (m.attachmentId === msg.attachmentId ? { ...m, attachmentExpired: true } : m))
-        );
-      }
-
-      setLightbox((cur) =>
-        cur && cur.attachmentId === msg.attachmentId
-          ? {
-              ...cur,
-              loading: false,
-              found: found && Boolean(dataBase64),
-              expired,
-              mimeType,
-              dataBase64,
-              filename,
-              sender,
-              uploadedAt,
-              error: ''
-            }
-          : cur
-      );
-    } catch (ex) {
-      setLightbox((cur) =>
-        cur && cur.attachmentId === msg.attachmentId
-          ? { ...cur, loading: false, found: false, error: (ex as Error).message }
-          : cur
-      );
-    }
+    const entry = await fetchInlineScreenshot(msg, true);
+    if (!entry) return;
+    setLightbox((cur) =>
+      cur && cur.attachmentId === msg.attachmentId
+        ? {
+            ...cur,
+            loading: false,
+            found: entry.found,
+            expired: entry.expired,
+            mimeType: entry.mimeType,
+            dataBase64: entry.dataBase64,
+            filename: entry.filename,
+            sender: entry.sender,
+            uploadedAt: entry.uploadedAt,
+            error: entry.error || ''
+          }
+        : cur
+    );
   }
 
   function handleKeyDown(e: KeyboardEvent) {
@@ -823,13 +934,19 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
                       </span>
                     </div>
 
-                    {msg.text && (
-                      <div
-                        style={`font-size:13.5px;line-height:1.45;white-space:pre-wrap;word-break:break-word;color:${isSystem ? 'var(--amber)' : 'var(--text)'}`}
-                      >
-                        {msg.text}
-                      </div>
-                    )}
+                    {msg.text &&
+                      !(
+                        msg.attachmentId &&
+                        !msg.attachmentExpired &&
+                        (msg.text.trim() === `[截图] ${msg.attachmentName}` ||
+                          msg.text.trim() === `[Screenshot] ${msg.attachmentName}`)
+                      ) && (
+                        <div
+                          style={`font-size:13.5px;line-height:1.45;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;color:${isSystem ? 'var(--amber)' : 'var(--text)'}`}
+                        >
+                          {msg.text}
+                        </div>
+                      )}
 
                     {msg.attachmentId && (
                       <div style="margin-top:6px">
@@ -845,18 +962,48 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
                             </span>
                           </span>
                         ) : (
-                          <button
-                            class="btn btn-xs"
-                            style="display:inline-flex;align-items:center;gap:6px;border-color:rgba(96,165,250,0.55);color:var(--cyan)"
-                            onClick={() => void openScreenshot(msg)}
-                          >
-                            <ImageIcon size={13} />
-                            <span>
-                              {isEn
-                                ? `View Screenshot: ${msg.attachmentName || msg.attachmentId}`
-                                : `查看截图: ${msg.attachmentName || msg.attachmentId}`}
-                            </span>
-                          </button>
+                          (() => {
+                            const cached = screenshotCache[msg.attachmentId];
+                            if (cached && cached.found && cached.dataBase64) {
+                              return (
+                                <div style="display:inline-flex;flex-direction:column;gap:4px;max-width:100%">
+                                  <img
+                                    src={`data:${cached.mimeType};base64,${cached.dataBase64}`}
+                                    alt={msg.attachmentName || msg.attachmentId}
+                                    title={isEn ? 'Click to view full size' : '点击查看大图'}
+                                    onClick={() => void openScreenshot(msg)}
+                                    onLoad={() => {
+                                      if (autoScroll && feedRef.current) {
+                                        feedRef.current.scrollTop = feedRef.current.scrollHeight;
+                                      }
+                                    }}
+                                    style="display:block;max-width:min(380px,100%);max-height:280px;width:auto;height:auto;border-radius:8px;border:1px solid rgba(96,165,250,0.45);background:#050a14;cursor:zoom-in;object-fit:contain"
+                                  />
+                                </div>
+                              );
+                            }
+                            if (!cached || cached.loading) {
+                              return (
+                                <div
+                                  class="muted"
+                                  style="display:inline-flex;align-items:center;gap:6px;padding:10px 14px;border-radius:8px;border:1px dashed var(--border);background:#060c17;font-size:12px"
+                                >
+                                  <ImageIcon size={14} />
+                                  <span>{isEn ? 'Loading image…' : '正在加载图片…'}</span>
+                                </div>
+                              );
+                            }
+                            return (
+                              <button
+                                class="btn btn-xs"
+                                style="display:inline-flex;align-items:center;gap:6px;border-color:rgba(96,165,250,0.55);color:var(--cyan)"
+                                onClick={() => void fetchInlineScreenshot(msg, true)}
+                              >
+                                <ImageIcon size={13} />
+                                <span>{isEn ? 'Reload Image' : '重新加载图片'}</span>
+                              </button>
+                            );
+                          })()
                         )}
                       </div>
                     )}
