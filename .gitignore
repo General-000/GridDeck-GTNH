@@ -3,6 +3,8 @@ build/
 run/
 logs/
 out/
+dist-out/
+griddeck/
 .idea/
 *.iml
 *.ipr

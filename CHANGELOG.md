@@ -17,6 +17,11 @@ All notable changes to **GridDeck（网格中枢）** are documented in this fil
   - 管理控制台「性能分析」页新增 **「🤖 AI 瓶颈解读」** 快捷入口，一键携带当前热点采样报告跳转 AI 指挥官分析卡顿根因。
   - 新增零外链离线 PWA 清单 `manifest.webmanifest`（内嵌 SVG 图标零 404）与移动端小屏响应式适配，20+2 侧边栏入口 100% 正式启用。
 
+---
+
+<details>
+<summary><strong>展开查看 2.0.0 开发里程碑历史（v2.0.0-alpha.1 ~ v2.0.0-alpha.4）</strong></summary>
+
 ## [2.0.0-alpha.4] - 2026-12-22 (Wave 4: 纯 GTNH 2.9.0 原版 · `ext.social` 双向聊天/截图共享 + `ext.alerts` 实时规则引擎与多通道告警)
 
 ### Added & Changed
@@ -85,6 +90,11 @@ All notable changes to **GridDeck（网格中枢）** are documented in this fil
   - **9 标签页管理控制台 (`AdminConsolePanel`, `8.58 KiB gz`)**：状态、运维刷新、服务、性能诊断、Spark/JVM 性能分析、QQ 群机器人（预留位）、服务端后台、玩家网络、资源。
   - **统一设置中心 (`SettingsPanel`, `3.20 KiB gz`)**：外观主题、语言、浏览模式、紧凑密度、带宽治理抽屉、访问令牌管理及 UI 布局偏好 JSON 导出/导入。
   - **3 模态登录页**：支持 `/gd code` 一次性登录码、`/gd passwd` 密码、`/gd token` 主人/访客令牌及单人本地直连。
+
+</details>
+
+<details>
+<summary><strong>展开查看 1.0 早期基座与扩展历史（v1.0.0-alpha.1 ~ v1.0.0-alpha.9）</strong></summary>
 
 ## [1.0.0-alpha.9] - 2026-12-17 (`ext.vehicle` VEH-2 陆地履带载具、开阔地形路径点导航与网页方向直控)
 
@@ -249,6 +259,8 @@ All notable changes to **GridDeck（网格中枢）** are documented in this fil
   - Gradle `verifyCoreBoundary` task enforcing core isolation, cross-extension isolation, and `bridge/` cages.
   - Conditional `-PenableFaultTest` source set (`FaultTestExtension`, `WaitingDepTestExtension`, `BadApiTestExtension`) excluded from release JARs.
   - 6 JUnit 4 unit & SPI contract test suites; live verified on GTNH 2.9.0 dedicated test server (`V1`–`V10`).
+
+</details>
 
 ---
 

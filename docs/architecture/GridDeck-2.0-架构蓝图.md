@@ -1,5 +1,7 @@
 # GridDeck 2.0 全功能可行性评估与架构实现蓝图
 
+> **归档说明**：本文为 GridDeck 2.0 立项前的可行性评估原稿。最终发布的 **`v2.0.0` 正式版** 已严格收敛为 **100% 纯 GTNH 2.9.0 原版生态**（不适配任何非原版第三方额外 Mod；QQ 群机器人保留 Core SPI 预留位；以轻量零崩溃 `griddeck:link_scanner` + 网页监视器替代游戏内全息方块）。最终落地细节请以 [README.md](../../README.md) 与 [Wave 1~5 任务书](../archive/specs/v2/) 为准。
+
 > **目标环境**：GTNH 2.9.0+（MC 1.7.10 · Forge `10.13.4.1614` · Java 25 / lwjgl3ify · Jabel Java 8 字节码 · Netty `4.0.10.Final` · 零 Mixin）
 > **基线版本**：GridDeck `v1.0.0-alpha.9`（已落地 `Core P0` + `ext.ae` + `ext.rts` + `ext.vehicle`）
 > **验证依据**：已对本地 `GTNH-2.9.0-Test/mods/` 核心 JAR 进行 `jar tf` / `javap` 字节码实测，所有 API 均已核实存在，不依赖任何 Mixin 侵入。
