@@ -96,6 +96,42 @@ public final class QuestCoordinatorService {
         long updatedAt;
         String settlementNote;
         Map<String, Object> response;
+        Map<String, Object> refundSummary;
+        List<Map<String, Object>> itemAccounting;
+        Set<String> settledTaskKeys;
+    }
+
+    private static final class EscrowSettlement {
+        final boolean alreadySettled;
+        final RefundSummary refundSummary;
+        final List<Map<String, Object>> refundedEntries;
+        final List<Map<String, Object>> itemAccounting;
+        final long totalPendingShortfall;
+        final boolean anyUncertain;
+
+        EscrowSettlement(boolean alreadySettled, RefundSummary refundSummary,
+            List<Map<String, Object>> refundedEntries, List<Map<String, Object>> itemAccounting,
+            long totalPendingShortfall, boolean anyUncertain) {
+            this.alreadySettled = alreadySettled;
+            this.refundSummary = refundSummary;
+            this.refundedEntries = refundedEntries;
+            this.itemAccounting = itemAccounting;
+            this.totalPendingShortfall = totalPendingShortfall;
+            this.anyUncertain = anyUncertain;
+        }
+
+        static EscrowSettlement duplicateSkip() {
+            return new EscrowSettlement(true,
+                new RefundSummary(0, true, false, 0L, 0L, 0L, ""),
+                Collections.<Map<String, Object>>emptyList(),
+                Collections.<Map<String, Object>>emptyList(),
+                0L, false);
+        }
+
+        boolean hasUnresolvedShortfall() {
+            return anyUncertain || totalPendingShortfall > 0L
+                || (refundSummary != null && (refundSummary.anyUncertain || refundSummary.totalRemaining > 0L));
+        }
     }
 
     private static final class RefundSummary {
@@ -346,6 +382,12 @@ public final class QuestCoordinatorService {
             out.put("updatedAt", Long.valueOf(rec.updatedAt));
             if (!isBlank(rec.settlementNote)) {
                 out.put("settlementNote", rec.settlementNote);
+            }
+            if (rec.refundSummary != null) {
+                out.put("refundSummary", new LinkedHashMap<String, Object>(rec.refundSummary));
+            }
+            if (rec.itemAccounting != null) {
+                out.put("itemAccounting", new ArrayList<Map<String, Object>>(rec.itemAccounting));
             }
             if (rec.response != null) {
                 out.put("result", new LinkedHashMap<String, Object>(rec.response));
@@ -754,6 +796,8 @@ public final class QuestCoordinatorService {
             List<String> completedQuests = new ArrayList<String>();
             List<Map<String, Object>> submittedTasks = new ArrayList<Map<String, Object>>();
             List<Map<String, Object>> refundedAll = new ArrayList<Map<String, Object>>();
+            List<Map<String, Object>> itemAccountingAll = new ArrayList<Map<String, Object>>();
+            Map<String, Object> lastRefundSummaryMap = null;
 
             try {
                 String latestTargetState = targetDetail.state;
@@ -810,6 +854,16 @@ public final class QuestCoordinatorService {
                         Map<String, Object> taskOutcome = executeSingleTaskSubmit(
                             currentQuestId, current.name, task, bridgeId, effPlayer, caller, submittedTasks,
                             refundedAll, opRec);
+                        if (taskOutcome.get("itemAccounting") instanceof List) {
+                            @SuppressWarnings("unchecked")
+                            List<Map<String, Object>> taskAcc = (List<Map<String, Object>>) taskOutcome.get("itemAccounting");
+                            itemAccountingAll.addAll(taskAcc);
+                        }
+                        if (taskOutcome.get("refundSummary") instanceof Map) {
+                            @SuppressWarnings("unchecked")
+                            Map<String, Object> rMap = (Map<String, Object>) taskOutcome.get("refundSummary");
+                            lastRefundSummaryMap = rMap;
+                        }
                         if (!Boolean.TRUE.equals(taskOutcome.get("ok"))) {
                             String code = String.valueOf(taskOutcome.get("code"));
                             String msg = String.valueOf(taskOutcome.get("message"));
@@ -817,16 +871,21 @@ public final class QuestCoordinatorService {
                             Map<String, Object> res = failSubmit(code, msg, latestTargetState,
                                 completedQuests, submittedTasks, refundedAll, missing);
                             res.put("operationId", effOpId);
-                            if (taskOutcome.containsKey("refundSummary")) {
-                                res.put("refundSummary", taskOutcome.get("refundSummary"));
+                            if (lastRefundSummaryMap != null) {
+                                res.put("refundSummary", lastRefundSummaryMap);
+                            }
+                            if (!itemAccountingAll.isEmpty()) {
+                                res.put("itemAccounting", itemAccountingAll);
                             }
                             boolean isUncertain = Boolean.TRUE.equals(taskOutcome.get("uncertain"));
                             if (isUncertain) {
                                 res.put("uncertain", Boolean.TRUE);
                                 res.put("operationStatus", OP_STATUS_UNCERTAIN);
-                                finalizeOperation(opRec, OP_STATUS_UNCERTAIN, res, msg);
+                                finalizeOperationWithAccounting(opRec, OP_STATUS_UNCERTAIN, res, msg,
+                                    lastRefundSummaryMap, itemAccountingAll.isEmpty() ? null : itemAccountingAll);
                             } else {
-                                finalizeOperation(opRec, OP_STATUS_FAILED, res, null);
+                                finalizeOperationWithAccounting(opRec, OP_STATUS_FAILED, res, null,
+                                    lastRefundSummaryMap, itemAccountingAll.isEmpty() ? null : itemAccountingAll);
                             }
                             finalized = true;
                             return res;
@@ -873,10 +932,17 @@ public final class QuestCoordinatorService {
                 ok.put("completedQuests", completedQuests);
                 ok.put("submittedTasks", submittedTasks);
                 ok.put("refunded", refundedAll);
+                if (lastRefundSummaryMap != null) {
+                    ok.put("refundSummary", lastRefundSummaryMap);
+                }
+                if (!itemAccountingAll.isEmpty()) {
+                    ok.put("itemAccounting", itemAccountingAll);
+                }
                 ok.put("message", completedQuests.size() > 1
                     ? ("链式提交成功，共完成 " + completedQuests.size() + " 个任务")
                     : "任务提交成功");
-                finalizeOperation(opRec, OP_STATUS_COMPLETED, ok, null);
+                finalizeOperationWithAccounting(opRec, OP_STATUS_COMPLETED, ok, null,
+                    lastRefundSummaryMap, itemAccountingAll.isEmpty() ? null : itemAccountingAll);
                 finalized = true;
                 return ok;
             } finally {
@@ -894,12 +960,22 @@ public final class QuestCoordinatorService {
     }
 
     private void finalizeOperation(OperationRecord rec, String status, Map<String, Object> response, String note) {
+        finalizeOperationWithAccounting(rec, status, response, note, null, null);
+    }
+
+    private void finalizeOperationWithAccounting(OperationRecord rec, String status, Map<String, Object> response,
+        String note, Map<String, Object> refundSummary, List<Map<String, Object>> itemAccounting) {
         if (rec == null) {
             return;
         }
         synchronized (opLedgerLock) {
             // Do not regress an already-settled background COMPLETED record back to UNCERTAIN
             if (OP_STATUS_COMPLETED.equals(rec.status) && OP_STATUS_UNCERTAIN.equals(status)) {
+                return;
+            }
+            // Do not overwrite richer background settlement accounting with an earlier timeout placeholder
+            if (OP_STATUS_UNCERTAIN.equals(rec.status) && OP_STATUS_UNCERTAIN.equals(status)
+                && rec.itemAccounting != null && itemAccounting == null) {
                 return;
             }
             rec.status = status;
@@ -910,6 +986,12 @@ public final class QuestCoordinatorService {
             if (!isBlank(note)) {
                 rec.settlementNote = note;
             }
+            if (refundSummary != null) {
+                rec.refundSummary = new LinkedHashMap<String, Object>(refundSummary);
+            }
+            if (itemAccounting != null) {
+                rec.itemAccounting = new ArrayList<Map<String, Object>>(itemAccounting);
+            }
             try {
                 persistOperationsLocked();
             } catch (IOException ex) {
@@ -918,6 +1000,22 @@ public final class QuestCoordinatorService {
                         rec.operationId, status, ex);
                 }
             }
+        }
+    }
+
+    private boolean claimTaskSettlement(OperationRecord rec, String taskSettlementKey) {
+        if (rec == null || isBlank(taskSettlementKey)) {
+            return true;
+        }
+        synchronized (opLedgerLock) {
+            if (rec.settledTaskKeys == null) {
+                rec.settledTaskKeys = new LinkedHashSet<String>();
+            }
+            if (rec.settledTaskKeys.contains(taskSettlementKey)) {
+                return false;
+            }
+            rec.settledTaskKeys.add(taskSettlementKey);
+            return true;
         }
     }
 
@@ -1666,6 +1764,9 @@ public final class QuestCoordinatorService {
             inputs.add(new QuestSubmitInput(e.reqIndex, e.stackType, e.key, e.extractedCount, e.nbtBase64));
         }
 
+        final String taskSettleKey = questId + "#" + task.index;
+        final List<EscrowEntry> escrowSnapshot = new ArrayList<EscrowEntry>(escrow);
+
         // Apply to BetterQuesting on main thread guarded by AtomicInteger PENDING/STARTED/TIMED_OUT!
         GuardedOutcome<QuestTaskApplyResult> applyOutcome = runGuardedOnMainThread(
             () -> bridge.submitTaskOnMainThread(questId, task.index, inputs, player));
@@ -1675,28 +1776,111 @@ public final class QuestCoordinatorService {
             // because BetterQuesting may still commit the task completion (would dupe items!).
             if (ctx.logger() != null) {
                 ctx.logger().error(
-                    "[ext.quest] submitTaskOnMainThread timed out AFTER starting for quest={} opId={}, withholding automatic refund to prevent dupe",
+                    "[ext.quest] submitTaskOnMainThread timed out AFTER starting for quest={} opId={}, deferring remainder settlement to late receipt",
                     questId, opRec != null ? opRec.operationId : "");
             }
             if (applyOutcome.future != null && opRec != null) {
                 applyOutcome.future.whenComplete((lateRes, lateErr) -> {
                     if (lateErr != null) {
-                        finalizeOperation(opRec, OP_STATUS_UNCERTAIN, null,
-                            "主线程提交后台异常: " + lateErr.getMessage());
-                    } else if (lateRes != null && lateRes.ok) {
-                        Map<String, Object> settledOk = new LinkedHashMap<String, Object>();
-                        settledOk.put("ok", Boolean.TRUE);
-                        settledOk.put("operationId", opRec.operationId);
-                        settledOk.put("questId", questId);
-                        settledOk.put("state", lateRes.newQuestState != null ? lateRes.newQuestState : "");
-                        settledOk.put("taskCompleted", Boolean.valueOf(lateRes.taskCompleted));
-                        settledOk.put("questCompleted", Boolean.valueOf(lateRes.questCompleted));
-                        settledOk.put("message", "任务已在后台主线程提交完成");
-                        finalizeOperation(opRec, OP_STATUS_COMPLETED, settledOk, "后台主线程提交已落账完成");
+                        finalizeOperationWithAccounting(opRec, OP_STATUS_UNCERTAIN, null,
+                            "主线程提交后台异常: " + lateErr.getMessage(), null,
+                            buildUnsettledAccounting(escrowSnapshot, "主线程提交抛出异常，消耗量未知"));
+                        return;
+                    }
+                    if (lateRes != null && lateRes.ok) {
+                        // Non-blocking settlement chain: never blocks MC main thread waiting for itself;
+                        // shares exact conservation & refund accounting with the synchronous path.
+                        settleAppliedEscrowAsync(bridgeId, escrowSnapshot, lateRes, caller, opRec, taskSettleKey)
+                            .whenComplete((settlement, settleErr) -> {
+                                if (settleErr != null) {
+                                    finalizeOperationWithAccounting(opRec, OP_STATUS_UNCERTAIN, null,
+                                        "后台余料退款结算异常: " + settleErr.getMessage(), null,
+                                        buildUnsettledAccounting(escrowSnapshot, "余料退款回调异常"));
+                                    return;
+                                }
+                                if (settlement == null || settlement.alreadySettled) {
+                                    return;
+                                }
+                                Map<String, Object> rsumMap = settlement.refundSummary.toMap();
+                                if (settlement.hasUnresolvedShortfall()) {
+                                    Map<String, Object> settledUnc = new LinkedHashMap<String, Object>();
+                                    settledUnc.put("ok", Boolean.FALSE);
+                                    settledUnc.put("code", "refund_shortfall_uncertain");
+                                    settledUnc.put("uncertain", Boolean.TRUE);
+                                    settledUnc.put("operationId", opRec.operationId);
+                                    settledUnc.put("questId", questId);
+                                    settledUnc.put("state", lateRes.newQuestState != null ? lateRes.newQuestState : "");
+                                    settledUnc.put("taskCompleted", Boolean.valueOf(lateRes.taskCompleted));
+                                    settledUnc.put("questCompleted", Boolean.valueOf(lateRes.questCompleted));
+                                    settledUnc.put("refunded", settlement.refundedEntries);
+                                    settledUnc.put("refundSummary", rsumMap);
+                                    settledUnc.put("itemAccounting", settlement.itemAccounting);
+                                    settledUnc.put("message", "后台主线程提交已落账，但余料退款未结清："
+                                        + settlement.refundSummary.formatChineseClause());
+                                    finalizeOperationWithAccounting(opRec, OP_STATUS_UNCERTAIN, settledUnc,
+                                        "后台主线程提交已落账，但余料退款存在待处理差额："
+                                            + settlement.refundSummary.formatChineseClause(),
+                                        rsumMap, settlement.itemAccounting);
+                                } else {
+                                    Map<String, Object> settledOk = new LinkedHashMap<String, Object>();
+                                    settledOk.put("ok", Boolean.TRUE);
+                                    settledOk.put("operationId", opRec.operationId);
+                                    settledOk.put("questId", questId);
+                                    settledOk.put("state", lateRes.newQuestState != null ? lateRes.newQuestState : "");
+                                    settledOk.put("taskCompleted", Boolean.valueOf(lateRes.taskCompleted));
+                                    settledOk.put("questCompleted", Boolean.valueOf(lateRes.questCompleted));
+                                    settledOk.put("refunded", settlement.refundedEntries);
+                                    if (settlement.refundSummary.attemptedCount > 0) {
+                                        settledOk.put("refundSummary", rsumMap);
+                                    }
+                                    settledOk.put("itemAccounting", settlement.itemAccounting);
+                                    settledOk.put("message", settlement.refundSummary.attemptedCount > 0
+                                        ? ("任务已在后台主线程提交完成，" + settlement.refundSummary.formatChineseClause())
+                                        : "任务已在后台主线程提交完成");
+                                    finalizeOperationWithAccounting(opRec, OP_STATUS_COMPLETED, settledOk,
+                                        settlement.refundSummary.attemptedCount > 0
+                                            ? ("后台主线程提交已落账完成，" + settlement.refundSummary.formatChineseClause())
+                                            : "后台主线程提交已落账完成",
+                                        rsumMap, settlement.itemAccounting);
+                                }
+                            });
+                    } else if (lateRes != null && hasExplicitAccountingBreakdown(lateRes, escrowSnapshot)) {
+                        // BQ cleanly rejected AND reported exact per-item consumed/unconsumed -> settle remainder safely.
+                        final String rejectReason = !isBlank(lateRes.message) ? lateRes.message : "BetterQuesting 拒绝了本次提交";
+                        settleAppliedEscrowAsync(bridgeId, escrowSnapshot, lateRes, caller, opRec, taskSettleKey)
+                            .whenComplete((settlement, settleErr) -> {
+                                if (settleErr != null || settlement == null) {
+                                    finalizeOperationWithAccounting(opRec, OP_STATUS_UNCERTAIN, null,
+                                        "后台拒绝后余料退款异常: " + (settleErr != null ? settleErr.getMessage() : "null"),
+                                        null, buildUnsettledAccounting(escrowSnapshot, rejectReason));
+                                    return;
+                                }
+                                if (settlement.alreadySettled) {
+                                    return;
+                                }
+                                Map<String, Object> rsumMap = settlement.refundSummary.toMap();
+                                String finalStatus = settlement.hasUnresolvedShortfall()
+                                    ? OP_STATUS_UNCERTAIN : OP_STATUS_FAILED;
+                                Map<String, Object> settledFail = errorMap("submit_rejected",
+                                    rejectReason + "，" + settlement.refundSummary.formatChineseClause());
+                                settledFail.put("operationId", opRec.operationId);
+                                settledFail.put("refunded", settlement.refundedEntries);
+                                settledFail.put("refundSummary", rsumMap);
+                                settledFail.put("itemAccounting", settlement.itemAccounting);
+                                if (settlement.hasUnresolvedShortfall()) {
+                                    settledFail.put("uncertain", Boolean.TRUE);
+                                }
+                                finalizeOperationWithAccounting(opRec, finalStatus, settledFail,
+                                    "主线程提交后台拒绝：" + rejectReason + "，"
+                                        + settlement.refundSummary.formatChineseClause(),
+                                    rsumMap, settlement.itemAccounting);
+                            });
                     } else {
                         String reason = lateRes != null && !isBlank(lateRes.message)
                             ? lateRes.message : "BetterQuesting 返回未完成";
-                        finalizeOperation(opRec, OP_STATUS_UNCERTAIN, null, "主线程提交后台拒绝（待核对退款）: " + reason);
+                        finalizeOperationWithAccounting(opRec, OP_STATUS_UNCERTAIN, null,
+                            "主线程提交后台拒绝（无明细，待核对退款）: " + reason, null,
+                            buildUnsettledAccounting(escrowSnapshot, reason));
                     }
                 });
             }
@@ -1740,7 +1924,12 @@ public final class QuestCoordinatorService {
         }
 
         QuestTaskApplyResult applyRes = applyOutcome.value;
-        RefundSummary refundSum = refundEscrowEntries(bridgeId, escrow, applyRes, refundedAll, caller);
+        EscrowSettlement settlement = settleAppliedEscrowAsync(
+            bridgeId, escrowSnapshot, applyRes, caller, opRec, taskSettleKey).join();
+        if (!settlement.refundedEntries.isEmpty()) {
+            refundedAll.addAll(settlement.refundedEntries);
+        }
+        RefundSummary refundSum = settlement.refundSummary;
 
         if (!applyRes.ok) {
             String base = !isBlank(applyRes.message) ? applyRes.message : "BetterQuesting 拒绝了本次提交";
@@ -1748,99 +1937,305 @@ public final class QuestCoordinatorService {
             if (refundSum.attemptedCount > 0) {
                 fail.put("refundSummary", refundSum.toMap());
             }
-            if (refundSum.anyUncertain) {
+            if (!settlement.itemAccounting.isEmpty()) {
+                fail.put("itemAccounting", settlement.itemAccounting);
+            }
+            if (settlement.hasUnresolvedShortfall()) {
                 fail.put("uncertain", Boolean.TRUE);
             }
             return fail;
         }
 
         recordSubmittedTask(submittedTasks, questId, task, applyRes);
-        return taskOkMap(applyRes);
+        if (settlement.hasUnresolvedShortfall()) {
+            Map<String, Object> unc = errorMap("refund_shortfall_uncertain",
+                "任务已提交，但余料退回未结清，" + refundSum.formatChineseClause());
+            unc.put("uncertain", Boolean.TRUE);
+            unc.put("newQuestState", applyRes.newQuestState != null ? applyRes.newQuestState : "");
+            unc.put("taskCompleted", Boolean.valueOf(applyRes.taskCompleted));
+            unc.put("questCompleted", Boolean.valueOf(applyRes.questCompleted));
+            if (refundSum.attemptedCount > 0) {
+                unc.put("refundSummary", refundSum.toMap());
+            }
+            if (!settlement.itemAccounting.isEmpty()) {
+                unc.put("itemAccounting", settlement.itemAccounting);
+            }
+            return unc;
+        }
+
+        Map<String, Object> okRes = taskOkMap(applyRes);
+        if (refundSum.attemptedCount > 0) {
+            okRes.put("refundSummary", refundSum.toMap());
+        }
+        if (!settlement.itemAccounting.isEmpty()) {
+            okRes.put("itemAccounting", settlement.itemAccounting);
+        }
+        return okRes;
+    }
+
+    private static boolean hasExplicitAccountingBreakdown(QuestTaskApplyResult res, List<EscrowEntry> escrow) {
+        if (res == null || escrow == null || escrow.isEmpty()) {
+            return false;
+        }
+        for (EscrowEntry e : escrow) {
+            Integer key = Integer.valueOf(e.reqIndex);
+            boolean hasConsumed = res.consumedByReqIndex != null && res.consumedByReqIndex.containsKey(key);
+            boolean hasUnconsumed = res.unconsumedByReqIndex != null && res.unconsumedByReqIndex.containsKey(key);
+            if (!hasConsumed && !hasUnconsumed) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static List<Map<String, Object>> buildUnsettledAccounting(List<EscrowEntry> escrow, String reason) {
+        List<Map<String, Object>> out = new ArrayList<Map<String, Object>>(escrow.size());
+        for (EscrowEntry e : escrow) {
+            Map<String, Object> m = new LinkedHashMap<String, Object>();
+            m.put("reqIndex", Integer.valueOf(e.reqIndex));
+            m.put("key", e.key);
+            m.put("displayName", e.displayName);
+            m.put("extracted", Long.valueOf(e.extractedCount));
+            m.put("consumed", Long.valueOf(0L));
+            m.put("expectedRefund", Long.valueOf(e.extractedCount));
+            m.put("refunded", Long.valueOf(0L));
+            m.put("pendingShortfall", Long.valueOf(e.extractedCount));
+            m.put("ok", Boolean.FALSE);
+            m.put("uncertain", Boolean.TRUE);
+            if (!isBlank(reason)) {
+                m.put("reason", reason);
+            }
+            out.add(m);
+        }
+        return out;
+    }
+
+    /**
+     * Unified non-blocking escrow conservation & remainder refund settlement shared by both synchronous
+     * and late-receipt BetterQuesting task submissions.
+     *
+     * <p>Guarantees per-item conservation {@code extracted == consumed + refunded + pendingShortfall},
+     * prevents duplicate refunds per {@code (operationId, taskSettlementKey)}, and never blocks the
+     * Minecraft server main thread.
+     */
+    private CompletableFuture<EscrowSettlement> settleAppliedEscrowAsync(String bridgeId, List<EscrowEntry> escrow,
+        QuestTaskApplyResult applyRes, CallerIdentity caller, OperationRecord opRec, String taskSettlementKey) {
+        if (!claimTaskSettlement(opRec, taskSettlementKey)) {
+            return CompletableFuture.completedFuture(EscrowSettlement.duplicateSkip());
+        }
+        final List<EscrowEntry> entries = escrow != null
+            ? new ArrayList<EscrowEntry>(escrow)
+            : Collections.<EscrowEntry>emptyList();
+        final List<Map<String, Object>> refundedEntries = new ArrayList<Map<String, Object>>();
+        final List<Map<String, Object>> itemAccounting = new ArrayList<Map<String, Object>>(entries.size());
+        final int[] attempted = new int[] { 0 };
+        final boolean[] allFull = new boolean[] { true };
+        final boolean[] anyUncertain = new boolean[] { false };
+        final long[] totals = new long[] { 0L, 0L, 0L, 0L }; // [totalReq, totalRef, totalRem, totalPendingShortfall]
+        final StringBuilder breakdown = new StringBuilder();
+
+        CompletableFuture<Void> chain = CompletableFuture.completedFuture(null);
+        for (int idx = 0; idx < entries.size(); idx++) {
+            final EscrowEntry e = entries.get(idx);
+            chain = chain.thenCompose(ignored -> settleSingleEscrowEntryAsync(
+                bridgeId, e, applyRes, caller, refundedEntries, itemAccounting,
+                attempted, allFull, anyUncertain, totals, breakdown));
+        }
+
+        return chain.thenApply(ignored -> {
+            RefundSummary summary = new RefundSummary(
+                attempted[0],
+                attempted[0] > 0 && allFull[0],
+                anyUncertain[0],
+                totals[0],
+                totals[1],
+                totals[2],
+                breakdown.toString());
+            return new EscrowSettlement(false, summary, refundedEntries, itemAccounting,
+                totals[3], anyUncertain[0]);
+        });
+    }
+
+    private CompletableFuture<Void> settleSingleEscrowEntryAsync(String bridgeId, EscrowEntry e,
+        QuestTaskApplyResult applyRes, CallerIdentity caller, List<Map<String, Object>> refundedEntries,
+        List<Map<String, Object>> itemAccounting, int[] attempted, boolean[] allFull, boolean[] anyUncertain,
+        long[] totals, StringBuilder breakdown) {
+        final long extracted = Math.max(0L, e.extractedCount);
+        final long consumed;
+        final long expectedRefund;
+        final long receiptDiscrepancy;
+        final boolean receiptUncertain;
+        final String receiptReason;
+
+        if (applyRes == null) {
+            consumed = 0L;
+            expectedRefund = extracted;
+            receiptDiscrepancy = 0L;
+            receiptUncertain = false;
+            receiptReason = "";
+        } else {
+            Integer reqKey = Integer.valueOf(e.reqIndex);
+            Long rawConsumed = applyRes.consumedByReqIndex != null ? applyRes.consumedByReqIndex.get(reqKey) : null;
+            Long rawUnconsumed = applyRes.unconsumedByReqIndex != null ? applyRes.unconsumedByReqIndex.get(reqKey) : null;
+            if (rawConsumed != null && rawUnconsumed != null) {
+                long c = Math.max(0L, rawConsumed.longValue());
+                long u = Math.max(0L, rawUnconsumed.longValue());
+                if (c + u == extracted) {
+                    consumed = c;
+                    expectedRefund = u;
+                    receiptDiscrepancy = 0L;
+                    receiptUncertain = false;
+                    receiptReason = "";
+                } else {
+                    // Never over-refund on inconsistent receipt; preserve exact discrepancy for manual audit.
+                    consumed = Math.min(extracted, c);
+                    long maxSafeRefund = Math.max(0L, extracted - consumed);
+                    expectedRefund = Math.min(u, maxSafeRefund);
+                    receiptDiscrepancy = Math.max(0L, extracted - consumed - expectedRefund);
+                    receiptUncertain = true;
+                    receiptReason = "BetterQuesting 回执消耗量(" + c + ")与余料(" + u + ")之和不等于提取量(" + extracted + ")";
+                }
+            } else if (rawUnconsumed != null) {
+                expectedRefund = Math.max(0L, Math.min(extracted, rawUnconsumed.longValue()));
+                consumed = Math.max(0L, extracted - expectedRefund);
+                receiptDiscrepancy = 0L;
+                receiptUncertain = false;
+                receiptReason = "";
+            } else if (rawConsumed != null) {
+                consumed = Math.max(0L, Math.min(extracted, rawConsumed.longValue()));
+                expectedRefund = Math.max(0L, extracted - consumed);
+                receiptDiscrepancy = 0L;
+                receiptUncertain = false;
+                receiptReason = "";
+            } else if (applyRes.ok) {
+                consumed = extracted;
+                expectedRefund = 0L;
+                receiptDiscrepancy = 0L;
+                receiptUncertain = false;
+                receiptReason = "";
+            } else {
+                consumed = 0L;
+                expectedRefund = extracted;
+                receiptDiscrepancy = 0L;
+                receiptUncertain = false;
+                receiptReason = "";
+            }
+        }
+
+        if (expectedRefund <= 0L) {
+            if (receiptUncertain) {
+                anyUncertain[0] = true;
+                allFull[0] = false;
+                totals[3] += receiptDiscrepancy;
+                if (breakdown.length() > 0) breakdown.append("；");
+                breakdown.append("「").append(e.displayName).append("」").append(receiptReason);
+            }
+            Map<String, Object> acc = new LinkedHashMap<String, Object>();
+            acc.put("reqIndex", Integer.valueOf(e.reqIndex));
+            acc.put("key", e.key);
+            acc.put("displayName", e.displayName);
+            acc.put("extracted", Long.valueOf(extracted));
+            acc.put("consumed", Long.valueOf(consumed));
+            acc.put("expectedRefund", Long.valueOf(0L));
+            acc.put("refunded", Long.valueOf(0L));
+            acc.put("pendingShortfall", Long.valueOf(receiptDiscrepancy));
+            acc.put("ok", Boolean.valueOf(!receiptUncertain && receiptDiscrepancy == 0L));
+            acc.put("uncertain", Boolean.valueOf(receiptUncertain));
+            if (!isBlank(receiptReason)) {
+                acc.put("reason", receiptReason);
+            }
+            itemAccounting.add(acc);
+            return CompletableFuture.completedFuture(null);
+        }
+
+        attempted[0]++;
+        totals[0] += expectedRefund;
+
+        return transferAeAsync(bridgeId, "inject", e.key, expectedRefund, e.nbtBase64, caller)
+            .thenAccept(refundRes -> {
+                long refundedCount = refundRes.uncertain
+                    ? 0L : Math.max(0L, Math.min(expectedRefund, refundRes.transferred));
+                long refundRemaining = refundRes.uncertain
+                    ? expectedRefund : Math.max(0L, expectedRefund - refundedCount);
+                long pendingShortfall = refundRemaining + receiptDiscrepancy;
+                boolean itemUncertain = refundRes.uncertain || receiptUncertain;
+                boolean itemFullOk = refundRes.ok && !itemUncertain && pendingShortfall == 0L;
+
+                totals[1] += refundedCount;
+                totals[2] += refundRemaining;
+                totals[3] += pendingShortfall;
+                if (itemUncertain) {
+                    anyUncertain[0] = true;
+                    allFull[0] = false;
+                } else if (!itemFullOk) {
+                    allFull[0] = false;
+                }
+
+                String reason = "";
+                if (!itemFullOk) {
+                    if (breakdown.length() > 0) {
+                        breakdown.append("；");
+                    }
+                    if (refundRes.uncertain) {
+                        reason = "退款超时待核对" + (!isBlank(refundRes.message) ? ("：" + refundRes.message) : "");
+                        breakdown.append("「").append(e.displayName).append("」应退 ").append(expectedRefund)
+                            .append("（退款超时待核对）");
+                    } else if (refundRemaining > 0L) {
+                        reason = !isBlank(refundRes.message) ? refundRes.message : "AE 存储空间不足或拒绝注入";
+                        breakdown.append("「").append(e.displayName).append("」应退 ").append(expectedRefund)
+                            .append("、已退 ").append(refundedCount).append("、尚差 ").append(refundRemaining);
+                    } else if (!isBlank(receiptReason)) {
+                        reason = receiptReason;
+                        breakdown.append("「").append(e.displayName).append("」").append(receiptReason);
+                    }
+                }
+
+                Map<String, Object> rec = new LinkedHashMap<String, Object>();
+                rec.put("key", e.key);
+                rec.put("displayName", e.displayName);
+                rec.put("requestedRefund", Long.valueOf(expectedRefund));
+                rec.put("refunded", Long.valueOf(refundedCount));
+                rec.put("remaining", Long.valueOf(refundRemaining));
+                rec.put("ok", Boolean.valueOf(itemFullOk));
+                rec.put("uncertain", Boolean.valueOf(itemUncertain));
+                if (!isBlank(refundRes.message)) {
+                    rec.put("message", refundRes.message);
+                }
+                refundedEntries.add(rec);
+
+                Map<String, Object> acc = new LinkedHashMap<String, Object>();
+                acc.put("reqIndex", Integer.valueOf(e.reqIndex));
+                acc.put("key", e.key);
+                acc.put("displayName", e.displayName);
+                acc.put("extracted", Long.valueOf(extracted));
+                acc.put("consumed", Long.valueOf(consumed));
+                acc.put("expectedRefund", Long.valueOf(expectedRefund));
+                acc.put("refunded", Long.valueOf(refundedCount));
+                acc.put("pendingShortfall", Long.valueOf(pendingShortfall));
+                acc.put("ok", Boolean.valueOf(itemFullOk));
+                acc.put("uncertain", Boolean.valueOf(itemUncertain));
+                if (!isBlank(reason)) {
+                    acc.put("reason", reason);
+                }
+                itemAccounting.add(acc);
+
+                if (!itemFullOk && ctx.logger() != null) {
+                    ctx.logger().error(
+                        "[ext.quest] CRITICAL: AE escrow refund incomplete for key={} extracted={} consumed={} requested={} refunded={} shortfall={} uncertain={} msg={}",
+                        e.key, Long.valueOf(extracted), Long.valueOf(consumed), Long.valueOf(expectedRefund),
+                        Long.valueOf(refundedCount), Long.valueOf(pendingShortfall),
+                        Boolean.valueOf(itemUncertain), reason);
+                }
+            });
     }
 
     private RefundSummary refundEscrowEntries(String bridgeId, List<EscrowEntry> escrow, QuestTaskApplyResult applyRes,
         List<Map<String, Object>> refundedAll, CallerIdentity caller) {
-        int attempted = 0;
-        boolean allFull = true;
-        boolean anyUncertain = false;
-        long totalReq = 0L;
-        long totalRef = 0L;
-        long totalRem = 0L;
-        StringBuilder breakdown = new StringBuilder();
-
-        for (EscrowEntry e : escrow) {
-            long toRefund;
-            if (applyRes == null) {
-                toRefund = e.extractedCount;
-            } else {
-                Long explicitUnconsumed = applyRes.unconsumedByReqIndex != null
-                    ? applyRes.unconsumedByReqIndex.get(Integer.valueOf(e.reqIndex))
-                    : null;
-                if (explicitUnconsumed != null) {
-                    toRefund = Math.max(0L, Math.min(e.extractedCount, explicitUnconsumed.longValue()));
-                } else {
-                    Long consumed = applyRes.consumedByReqIndex != null
-                        ? applyRes.consumedByReqIndex.get(Integer.valueOf(e.reqIndex))
-                        : null;
-                    long used = consumed != null ? Math.max(0L, consumed.longValue()) : 0L;
-                    toRefund = Math.max(0L, e.extractedCount - used);
-                }
-            }
-            if (toRefund <= 0L) {
-                continue;
-            }
-            attempted++;
-            totalReq += toRefund;
-            AeTransferOutcome refundRes = transferAe(bridgeId, "inject", e.key, toRefund, e.nbtBase64, caller);
-            long refundedCount = refundRes.uncertain ? 0L : Math.max(0L, Math.min(toRefund, refundRes.transferred));
-            long remainingCount = refundRes.uncertain ? toRefund : Math.max(0L, toRefund - refundedCount);
-            boolean itemFullOk = refundRes.ok && !refundRes.uncertain && remainingCount == 0L;
-
-            totalRef += refundedCount;
-            totalRem += remainingCount;
-            if (refundRes.uncertain) {
-                anyUncertain = true;
-                allFull = false;
-            } else if (!itemFullOk) {
-                allFull = false;
-            }
-
-            if (!itemFullOk) {
-                if (breakdown.length() > 0) {
-                    breakdown.append("；");
-                }
-                if (refundRes.uncertain) {
-                    breakdown.append("「").append(e.displayName).append("」应退 ").append(toRefund).append("（退款超时待核对）");
-                } else {
-                    breakdown.append("「").append(e.displayName).append("」应退 ").append(toRefund)
-                        .append("、已退 ").append(refundedCount).append("、尚差 ").append(remainingCount);
-                }
-            }
-
-            Map<String, Object> rec = new LinkedHashMap<String, Object>();
-            rec.put("key", e.key);
-            rec.put("displayName", e.displayName);
-            rec.put("requestedRefund", Long.valueOf(toRefund));
-            rec.put("refunded", Long.valueOf(refundedCount));
-            rec.put("remaining", Long.valueOf(remainingCount));
-            rec.put("ok", Boolean.valueOf(itemFullOk));
-            rec.put("uncertain", Boolean.valueOf(refundRes.uncertain));
-            if (!isBlank(refundRes.message)) {
-                rec.put("message", refundRes.message);
-            }
-            refundedAll.add(rec);
-
-            if (!itemFullOk) {
-                if (ctx.logger() != null) {
-                    ctx.logger().error(
-                        "[ext.quest] CRITICAL: AE escrow refund incomplete for key={} requested={} refunded={} rem={} uncertain={} msg={}",
-                        e.key, Long.valueOf(toRefund), Long.valueOf(refundedCount),
-                        Long.valueOf(remainingCount), Boolean.valueOf(refundRes.uncertain), refundRes.message);
-                }
-            }
+        EscrowSettlement settlement = settleAppliedEscrowAsync(bridgeId, escrow, applyRes, caller, null, null).join();
+        if (!settlement.refundedEntries.isEmpty()) {
+            refundedAll.addAll(settlement.refundedEntries);
         }
-        return new RefundSummary(attempted, attempted > 0 && allFull, anyUncertain,
-            totalReq, totalRef, totalRem, breakdown.toString());
+        return settlement.refundSummary;
     }
 
     private boolean rollbackInjectedRewards(String bridgeId, List<InjectedRewardEntry> injected, CallerIdentity caller) {
@@ -1987,13 +2382,15 @@ public final class QuestCoordinatorService {
         }
     }
 
-    private AeTransferOutcome transferAe(String bridgeId, String action, String key, long count, String nbtBase64,
-        CallerIdentity caller) {
+    private CompletableFuture<AeTransferOutcome> transferAeAsync(String bridgeId, String action, String key,
+        long count, String nbtBase64, CallerIdentity caller) {
         if (count <= 0L) {
-            return new AeTransferOutcome(true, false, false, 0L, 0L, nbtBase64, "", null);
+            return CompletableFuture.completedFuture(
+                new AeTransferOutcome(true, false, false, 0L, 0L, nbtBase64, "", null));
         }
         if (ctx.contracts() == null || !ctx.contracts().isAvailable(CONTRACT_AE_TRANSFER)) {
-            return new AeTransferOutcome(false, false, false, 0L, count, null, "ae.storage.transfer.v1 不可用", null);
+            return CompletableFuture.completedFuture(
+                new AeTransferOutcome(false, false, false, 0L, count, null, "ae.storage.transfer.v1 不可用", null));
         }
         Map<String, Object> req = new LinkedHashMap<String, Object>();
         if (!isBlank(bridgeId)) {
@@ -2007,54 +2404,82 @@ public final class QuestCoordinatorService {
         }
         attachCallerIdentity(req, caller);
         long effTimeoutMs = Math.min(CONTRACT_TIMEOUT_MS, Math.max(50L, mainThreadTimeoutMs));
-        CompletableFuture<ContractResult> cf = null;
         try {
-            cf = ctx.contracts().call(CONTRACT_AE_TRANSFER, req, effTimeoutMs);
-            ContractResult cr = cf.get(effTimeoutMs + 2_000L, TimeUnit.MILLISECONDS);
-            if (cr == null) {
-                return new AeTransferOutcome(false, false, false, 0L, count, null, "AE 契约无响应", null);
-            }
-            if (!cr.isOk()) {
-                String errCode = cr.getErrorCode();
-                String msg = cr.getErrorMessage() != null ? cr.getErrorMessage() : "AE 契约调用失败";
-                if (cr.isTimedOutAfterStart() || ErrorCodes.TIMEOUT_UNCERTAIN.equals(errCode)) {
-                    @SuppressWarnings("unchecked")
-                    CompletableFuture<ContractResult> settle = cr.getData() instanceof CompletableFuture
-                        ? (CompletableFuture<ContractResult>) cr.getData()
-                        : null;
-                    return new AeTransferOutcome(false, false, true, 0L, count, null, msg, settle);
+            CompletableFuture<ContractResult> cf = ctx.contracts().call(CONTRACT_AE_TRANSFER, req, effTimeoutMs);
+            return cf.handle((cr, err) -> {
+                if (err != null) {
+                    Throwable cause = err instanceof java.util.concurrent.CompletionException && err.getCause() != null
+                        ? err.getCause() : err;
+                    if (cause instanceof VirtualMachineError) throw (VirtualMachineError) cause;
+                    if (cause instanceof TimeoutException) {
+                        return new AeTransferOutcome(false, false, true, 0L, count, null, "等待 AE 存取结果超时（待核对）", null);
+                    }
+                    return new AeTransferOutcome(false, false, false, 0L, count, null,
+                        cause.getMessage() != null ? cause.getMessage() : cause.getClass().getSimpleName(), null);
                 }
-                if (ErrorCodes.TIMEOUT.equals(errCode)) {
-                    return new AeTransferOutcome(false, true, false, 0L, count, null, msg, null);
-                }
-                return new AeTransferOutcome(false, false, false, 0L, count, null, msg, null);
+                return parseAeTransferContractResult(cr, count);
+            });
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            return CompletableFuture.completedFuture(new AeTransferOutcome(false, false, false, 0L, count, null,
+                t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName(), null));
+        }
+    }
+
+    private static AeTransferOutcome parseAeTransferContractResult(ContractResult cr, long count) {
+        if (cr == null) {
+            return new AeTransferOutcome(false, false, false, 0L, count, null, "AE 契约无响应", null);
+        }
+        if (!cr.isOk()) {
+            String errCode = cr.getErrorCode();
+            String msg = cr.getErrorMessage() != null ? cr.getErrorMessage() : "AE 契约调用失败";
+            if (cr.isTimedOutAfterStart() || ErrorCodes.TIMEOUT_UNCERTAIN.equals(errCode)) {
+                @SuppressWarnings("unchecked")
+                CompletableFuture<ContractResult> settle = cr.getData() instanceof CompletableFuture
+                    ? (CompletableFuture<ContractResult>) cr.getData()
+                    : null;
+                return new AeTransferOutcome(false, false, true, 0L, count, null, msg, settle);
             }
-            if (!(cr.getData() instanceof Map)) {
-                return new AeTransferOutcome(false, false, false, 0L, count, null, "AE 契约返回格式异常", null);
+            if (ErrorCodes.TIMEOUT.equals(errCode)) {
+                return new AeTransferOutcome(false, true, false, 0L, count, null, msg, null);
             }
-            Map<?, ?> data = (Map<?, ?>) cr.getData();
-            boolean ok = Boolean.TRUE.equals(data.get("ok"));
-            long remaining;
-            long transferred;
-            if (data.get("transferred") instanceof Number) {
-                transferred = Math.max(0L, ((Number) data.get("transferred")).longValue());
-                remaining = data.get("remaining") instanceof Number
-                    ? Math.max(0L, ((Number) data.get("remaining")).longValue())
-                    : Math.max(0L, count - transferred);
-            } else if (data.get("remaining") instanceof Number) {
-                remaining = Math.max(0L, ((Number) data.get("remaining")).longValue());
-                transferred = ok ? Math.max(0L, count - remaining) : 0L;
-            } else {
-                transferred = ok ? count : 0L;
-                remaining = ok ? 0L : count;
-            }
-            String retNbt = data.get("nbtBase64") != null ? String.valueOf(data.get("nbtBase64")) : null;
-            String msg = data.get("message") != null ? String.valueOf(data.get("message")) : "";
-            return new AeTransferOutcome(ok, false, false, transferred, remaining, retNbt, msg, null);
+            return new AeTransferOutcome(false, false, false, 0L, count, null, msg, null);
+        }
+        if (!(cr.getData() instanceof Map)) {
+            return new AeTransferOutcome(false, false, false, 0L, count, null, "AE 契约返回格式异常", null);
+        }
+        Map<?, ?> data = (Map<?, ?>) cr.getData();
+        boolean ok = Boolean.TRUE.equals(data.get("ok"));
+        long remaining;
+        long transferred;
+        if (data.get("transferred") instanceof Number) {
+            transferred = Math.max(0L, ((Number) data.get("transferred")).longValue());
+            remaining = data.get("remaining") instanceof Number
+                ? Math.max(0L, ((Number) data.get("remaining")).longValue())
+                : Math.max(0L, count - transferred);
+        } else if (data.get("remaining") instanceof Number) {
+            remaining = Math.max(0L, ((Number) data.get("remaining")).longValue());
+            transferred = ok ? Math.max(0L, count - remaining) : 0L;
+        } else {
+            transferred = ok ? count : 0L;
+            remaining = ok ? 0L : count;
+        }
+        String retNbt = data.get("nbtBase64") != null ? String.valueOf(data.get("nbtBase64")) : null;
+        String msg = data.get("message") != null ? String.valueOf(data.get("message")) : "";
+        return new AeTransferOutcome(ok, false, false, transferred, remaining, retNbt, msg, null);
+    }
+
+    private AeTransferOutcome transferAe(String bridgeId, String action, String key, long count, String nbtBase64,
+        CallerIdentity caller) {
+        if (count <= 0L) {
+            return new AeTransferOutcome(true, false, false, 0L, 0L, nbtBase64, "", null);
+        }
+        long effTimeoutMs = Math.min(CONTRACT_TIMEOUT_MS, Math.max(50L, mainThreadTimeoutMs));
+        CompletableFuture<AeTransferOutcome> cf = transferAeAsync(bridgeId, action, key, count, nbtBase64, caller);
+        try {
+            return cf.get(effTimeoutMs + 2_000L, TimeUnit.MILLISECONDS);
         } catch (TimeoutException te) {
-            if (cf != null) {
-                cf.cancel(false);
-            }
+            cf.cancel(false);
             // Outer wait timed out before ContractBus could report pre-start vs in-flight -> treat conservatively as UNCERTAIN!
             return new AeTransferOutcome(false, false, true, 0L, count, null, "等待 AE 存取结果超时（待核对）", null);
         } catch (Throwable t) {

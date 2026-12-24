@@ -534,6 +534,180 @@ public class QuestContractTimeoutRegressionTest {
         }
     }
 
+    @Test
+    public void partialProgressWithImmediateReceiptReturnsTheRemainder() throws Exception {
+        checkPartialProgress(false);
+    }
+
+    @Test
+    public void partialProgressWithLateReceiptMustAccountForTheRemainder() throws Exception {
+        checkPartialProgress(true);
+    }
+
+    @Test
+    public void lateReceiptPartialRefundShortfallRemainsUncertainAndAccountsConservation() throws Exception {
+        QuestDetail quest = buildSingleItemQuest();
+        maxIronRefundCap = 10L; // AE can only accept 10 of the 24 unconsumed items -> shortfall 14!
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        QuestBridge bq = stub(QuestBridge.class, (p, method, args) -> {
+            switch (method.getName()) {
+                case "isAvailable":
+                    return Boolean.TRUE;
+                case "getQuestDetailOnMainThread":
+                    return quest;
+                case "submitTaskOnMainThread":
+                    QuestSubmitInput in = (QuestSubmitInput) ((List<?>) args[2]).get(0);
+                    assertEquals(64L, in.count);
+                    entered.countDown();
+                    assertTrue(release.await(5, TimeUnit.SECONDS));
+                    submissions.incrementAndGet();
+                    QuestTaskApplyResult r = new QuestTaskApplyResult();
+                    r.ok = true;
+                    r.taskCompleted = r.questCompleted = false;
+                    r.newQuestState = quest.state = QuestGraphNode.STATE_UNLOCKED;
+                    quest.tasks.get(0).items.get(0).progress = 40L;
+                    r.consumedByReqIndex.put(Integer.valueOf(in.requirementIndex), Long.valueOf(40L));
+                    r.unconsumedByReqIndex.put(Integer.valueOf(in.requirementIndex), Long.valueOf(24L));
+                    return r;
+                default:
+                    throw new AssertionError(method.getName());
+            }
+        });
+
+        QuestCoordinatorService service = new QuestCoordinatorService(context(new QuestExtension()), bq, 250L);
+        ExecutorService workers = Executors.newFixedThreadPool(2);
+        try {
+            Future<Map<String, Object>> request = workers.submit(() ->
+                service.submitQuestTask(quest.questId, 0, NET, false, "Alice", false, false, "OWNER", "", "partial-shortfall"));
+            Future<?> ticks = workers.submit(() -> {
+                while (!Thread.currentThread().isInterrupted()) {
+                    scheduler.onServerTick();
+                    Thread.sleep(2);
+                }
+                return null;
+            });
+            assertTrue(entered.await(3, TimeUnit.SECONDS));
+            Map<String, Object> reply = request.get(4, TimeUnit.SECONDS);
+            assertEquals("submit_timeout_uncertain", reply.get("code"));
+            assertEquals(36L, ironStock.get());
+
+            release.countDown();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            Map<String, Object> status = null;
+            while (System.nanoTime() < deadline) {
+                Thread.sleep(10);
+                status = service.getOperationStatus("partial-shortfall", "Alice", false);
+                if (ironStock.get() == 46L && status.get("refundSummary") != null) break;
+            }
+            ticks.cancel(true);
+            assertEquals(1, submissions.get());
+            assertEquals("Initial 100 - extracted 64 + capped refund 10 must equal 46", 46L, ironStock.get());
+            assertEquals("Shortfall must keep operation UNCERTAIN, never COMPLETED", "UNCERTAIN", status.get("status"));
+            assertEquals(Boolean.TRUE, status.get("uncertain"));
+            @SuppressWarnings("unchecked")
+            Map<String, Object> rsum = (Map<String, Object>) status.get("refundSummary");
+            assertNotNull("Expected refundSummary in operation status", rsum);
+            assertEquals(Long.valueOf(24L), Long.valueOf(((Number) rsum.get("totalRequested")).longValue()));
+            assertEquals(Long.valueOf(10L), Long.valueOf(((Number) rsum.get("totalRefunded")).longValue()));
+            assertEquals(Long.valueOf(14L), Long.valueOf(((Number) rsum.get("totalRemaining")).longValue()));
+            assertEquals(Boolean.FALSE, rsum.get("allRefunded"));
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> accounting = (List<Map<String, Object>>) status.get("itemAccounting");
+            assertNotNull("Expected per-item conservation ledger", accounting);
+            assertEquals(1, accounting.size());
+            Map<String, Object> item = accounting.get(0);
+            long extracted = ((Number) item.get("extracted")).longValue();
+            long consumed = ((Number) item.get("consumed")).longValue();
+            long refunded = ((Number) item.get("refunded")).longValue();
+            long pending = ((Number) item.get("pendingShortfall")).longValue();
+            assertEquals(64L, extracted);
+            assertEquals(40L, consumed);
+            assertEquals(10L, refunded);
+            assertEquals(14L, pending);
+            assertEquals("Conservation invariant: extracted == consumed + refunded + pendingShortfall",
+                extracted, consumed + refunded + pending);
+        } finally {
+            release.countDown();
+            workers.shutdownNow();
+            workers.awaitTermination(3, TimeUnit.SECONDS);
+        }
+    }
+
+    private void checkPartialProgress(boolean late) throws Exception {
+        QuestDetail quest = buildSingleItemQuest();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(late ? 1 : 0);
+        QuestBridge bq = stub(QuestBridge.class, (p, method, args) -> {
+            switch (method.getName()) {
+                case "isAvailable":
+                    return Boolean.TRUE;
+                case "getQuestDetailOnMainThread":
+                    return quest;
+                case "submitTaskOnMainThread":
+                    QuestSubmitInput in = (QuestSubmitInput) ((List<?>) args[2]).get(0);
+                    assertEquals(64L, in.count);
+                    entered.countDown();
+                    assertTrue(release.await(5, TimeUnit.SECONDS));
+                    submissions.incrementAndGet();
+                    QuestTaskApplyResult r = new QuestTaskApplyResult();
+                    r.ok = true;
+                    r.taskCompleted = r.questCompleted = false;
+                    r.newQuestState = quest.state = QuestGraphNode.STATE_UNLOCKED;
+                    quest.tasks.get(0).items.get(0).progress = 40L;
+                    r.consumedByReqIndex.put(Integer.valueOf(in.requirementIndex), Long.valueOf(40L));
+                    r.unconsumedByReqIndex.put(Integer.valueOf(in.requirementIndex), Long.valueOf(24L));
+                    return r;
+                default:
+                    throw new AssertionError(method.getName());
+            }
+        });
+        QuestCoordinatorService service = new QuestCoordinatorService(context(new QuestExtension()), bq, 250L);
+        ExecutorService workers = Executors.newFixedThreadPool(2);
+        try {
+            Future<Map<String, Object>> request = workers.submit(() ->
+                service.submitQuestTask(quest.questId, 0, NET, false, "Alice", false, false, "OWNER", "", "partial"));
+            Future<?> ticks = workers.submit(() -> {
+                while (!Thread.currentThread().isInterrupted()) {
+                    scheduler.onServerTick();
+                    Thread.sleep(2);
+                }
+                return null;
+            });
+            assertTrue(entered.await(3, TimeUnit.SECONDS));
+            Map<String, Object> reply = request.get(4, TimeUnit.SECONDS);
+            if (late) {
+                assertEquals("submit_timeout_uncertain", reply.get("code"));
+                assertEquals(36L, ironStock.get());
+            } else {
+                assertEquals(Boolean.TRUE, reply.get("ok"));
+            }
+            release.countDown();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            Map<String, Object> status;
+            do {
+                Thread.sleep(5);
+                status = service.getOperationStatus("partial", "Alice", false);
+                if ("COMPLETED".equals(status.get("status")) && ironStock.get() == 60L) break;
+            } while (System.nanoTime() < deadline);
+            // Repeated status queries & replay must never double-refund
+            Map<String, Object> statusAgain = service.getOperationStatus("partial", "Alice", false);
+            Map<String, Object> replay = service.submitQuestTask(
+                quest.questId, 0, NET, false, "Alice", false, false, "OWNER", "", "partial");
+            ticks.cancel(true);
+            assertEquals(1, submissions.get());
+            assertEquals("COMPLETED", status.get("status"));
+            assertEquals("COMPLETED", statusAgain.get("status"));
+            assertEquals(Boolean.TRUE, replay.get("ok"));
+            assertEquals("A completed operation must account for 24 unconsumed items without double refund",
+                60L, ironStock.get());
+        } finally {
+            release.countDown();
+            workers.shutdownNow();
+            workers.awaitTermination(3, TimeUnit.SECONDS);
+        }
+    }
+
     private static QuestDetail buildSingleItemQuest() {
         QuestDetail quest = new QuestDetail();
         quest.questId = "delivery";
