@@ -17,7 +17,7 @@
 | **GD-05** | **P1** | 单个已失败的 AE 网络同时被计入在线 1 和离线 1 | D3 | `DashboardPanel.tsx` · `dashboardMetrics.ts` | `92eb677` | 通过（3 项组件 + 1 项纯函数单测全绿） | 通过（实机 2 个健康 AE2 网络展示在线 2 / 离线 0；单网失败互斥由单测覆盖） | `[x]` |
 | **GD-06** | **P1** | AI 副驾驶按对象解析 `metrics.alerts` 字符串数组，漏掉 JVM 简报告警并退化为 GT 故障数 | D4–D5 | `AiToolOrchestrator.java` · `AiCopilotDrawer.tsx` | `37a3165` | 通过（4 项新增 Vitest 全绿） | 通过（实机 `ext.ai.briefing` 返回字符串数组 1 条，AI 副驾驶正确显示「简报告警 1」及原文） | `[x]` |
 | **GD-07** | **P2** | 从经典侧栏/悬浮 Dock 切换到顶部导航后，设置页未提交 JSON 输入被卸载清空 | U2 | `App.tsx` | `8f1503f` | 通过（3 项新增 Vitest 全绿） | 通过（实机浏览器设置页填入未提交 JSON，经经典→顶部→悬浮 Dock→经典全链路保留不变） | `[x]` |
-| **GD-08** | **P0** | MC 1.7.10 生产混淆包中 `AeNetworkAnchor.getWorldObj()` 与 `TileEntity.getWorldObj()`（SRG `func_145831_w`）冲突，AE 合成模拟/工作台/样板编码/拓扑回退报 `AbstractMethodError` | V | `AeNetworkAnchor.java` · `TileAeBridge.java` · `ServerOnlyAeAnchor.java` · `Ae2_9x_*Bridge.java` | 本提交 | 通过（新增 `SrgInterfaceCollisionTest` 2 项 + `reobfJar` 字节码校验） | 待本轮实机复测 | `[~]` |
+| **GD-08** | **P0** | MC 1.7.10 生产混淆包中 `AeNetworkAnchor.getWorldObj()` 与 `TileEntity.getWorldObj()`（SRG `func_145831_w`）冲突，AE 合成模拟/工作台/样板编码/拓扑回退报 `AbstractMethodError` | V | `AeNetworkAnchor.java` · `TileAeBridge.java` · `ServerOnlyAeAnchor.java` · `Ae2_9x_*Bridge.java` | `a876944` | 通过（新增 `SrgInterfaceCollisionTest` 2 项 + `reobfJar` 字节码校验） | 通过（实机复测 `ext.ae.craft.simulate` 钻石块 ×64 返回 `byteTotal=192 / canSubmit=true`、`ext.ae.workbench.preview` 正常，零 `AbstractMethodError`） | `[x]` |
 
 ---
 
@@ -106,11 +106,11 @@
 ### GD-08（P0 · MC 1.7.10 SRG 混淆冲突导致 `TileAeBridge.getWorldObj()` 报 `AbstractMethodError`）
 ```text
 编号与适用条款    GD-08 · V（实机混淆包验证）
-基线 → 修复提交   5bbc15f → fix(gd-08)
+基线 → 修复提交   5bbc15f → a876944
 影响范围与复现    AeNetworkAnchor.getAnchorWorld() + TileAeBridge + ServerOnlyAeAnchor + Ae2_9x_CraftBridge / WorkbenchBridge / TopologyBridge
 预期值 / 实际值   修复前：实机点击 AE 下单合成钻石块抛出 AbstractMethodError: Method TileAeBridge.getWorldObj()Lnet/minecraft/world/World; is abstract。修复后：接口改名为 getAnchorWorld() 并在 TileAeBridge / ServerOnlyAeAnchor 显式实现，reobfJar 字节码校验存在具体方法，永久单测拦截 TileEntity/Entity 子类接口同名冲突。
 自动化命令与结果  .\gradlew.bat verifyCoreBoundary test build -PskipWebBuild -x spotlessCheck --no-daemon + javap reobfJar → 通过（235 项 Java 单测含 SrgInterfaceCollisionTest 2/2 全绿）
-实机环境与结果    待本轮重启隔离 GTNH 2.9.0 测试服后实测 ext.ae.craft.simulate
+实机环境与结果    隔离 GTNH 2.9.0 测试服实测通过：ext.ae.craft.simulate（钻石块 x64）返回 ok=true、byteTotal=192、canSubmit=true；ext.ae.workbench.preview 返回 ok=true、availableInMe=214，零 AbstractMethodError。
 剩余风险与回退    仅本提交独立可 git revert；全仓已排查所有继承 Minecraft 父类并实现接口的类（仅 TileAeBridge 与 AbstractGridDeckVehicle，后者零冲突）。
 ```
 
