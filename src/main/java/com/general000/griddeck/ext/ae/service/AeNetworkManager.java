@@ -751,10 +751,12 @@ public final class AeNetworkManager {
                 if (raw == null) continue;
                 String k = raw.trim();
                 if (!k.isEmpty() && seen.add(k)) {
-                    cleanKeys.add(k);
                     if (cleanKeys.size() >= MAX_BATCH_QUERY_KEYS) {
-                        break;
+                        return ContractResult.error(
+                            "BATCH_LIMIT_EXCEEDED",
+                            "ae.storage.query_batch.v1 单批最多支持 " + MAX_BATCH_QUERY_KEYS + " 个键，请分批查询");
                     }
+                    cleanKeys.add(k);
                 }
             }
         }

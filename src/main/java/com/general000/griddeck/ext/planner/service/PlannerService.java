@@ -529,6 +529,8 @@ public final class PlannerService {
         return ctx != null && ctx.contracts() != null && ctx.contracts().isAvailable(CONTRACT_AE_STORAGE_BATCH);
     }
 
+    private static final int MAX_AE_BATCH_QUERY_KEYS = 512;
+
     private void populateStockCache(List<PlanEntry> matched, String bridgeId, String actor, boolean isOp,
         String role, String guestOwner, Map<String, StockSnapshot> stockCache) {
         Map<String, PlanTarget> uniqueTargets = new LinkedHashMap<String, PlanTarget>();
@@ -555,20 +557,31 @@ public final class PlannerService {
         }
 
         if (isAeStorageBatchAvailable()) {
-            Map<String, StockSnapshot> batchMap = invokeAeStorageQueryBatch(
-                bridgeId, new ArrayList<String>(queryKeys), actor, isOp, role, guestOwner);
-            if (batchMap != null) {
+            List<String> allKeys = new ArrayList<String>(queryKeys);
+            Map<String, StockSnapshot> mergedBatchMap = new LinkedHashMap<String, StockSnapshot>();
+            boolean anyBatchSucceeded = false;
+            for (int start = 0; start < allKeys.size(); start += MAX_AE_BATCH_QUERY_KEYS) {
+                int end = Math.min(allKeys.size(), start + MAX_AE_BATCH_QUERY_KEYS);
+                List<String> chunk = new ArrayList<String>(allKeys.subList(start, end));
+                Map<String, StockSnapshot> chunkRes = invokeAeStorageQueryBatch(
+                    bridgeId, chunk, actor, isOp, role, guestOwner);
+                if (chunkRes != null) {
+                    anyBatchSucceeded = true;
+                    mergedBatchMap.putAll(chunkRes);
+                }
+            }
+            if (anyBatchSucceeded) {
                 for (Map.Entry<String, PlanTarget> e : uniqueTargets.entrySet()) {
                     PlanTarget t = e.getValue();
                     String k = t.key.trim();
-                    StockSnapshot snap = batchMap.get(k);
+                    StockSnapshot snap = mergedBatchMap.get(k);
                     if ((snap == null || !snap.found) && t.fluid && !k.contains(":")) {
-                        StockSnapshot prefixed = batchMap.get("fluid:" + k);
-                        if (prefixed != null && prefixed.found) {
+                        StockSnapshot prefixed = mergedBatchMap.get("fluid:" + k);
+                        if (prefixed != null && (prefixed.found || snap == null)) {
                             snap = prefixed;
                         }
                     }
-                    stockCache.put(e.getKey(), snap != null ? snap : new StockSnapshot(true, false, 0L, false, ""));
+                    stockCache.put(e.getKey(), snap != null ? snap : StockSnapshot.unavailable());
                 }
                 return;
             }
@@ -808,7 +821,9 @@ public final class PlannerService {
         m.put("deficit", Long.valueOf(deficit));
         m.put("progressPct", Double.valueOf(progressPct));
         m.put("craftable", Boolean.valueOf(craftable));
-        m.put("aeAvailable", Boolean.valueOf(aeAvailable && stock != null && stock.available));
+        boolean targetAvailable = aeAvailable && stock != null && stock.available;
+        m.put("aeAvailable", Boolean.valueOf(targetAvailable));
+        m.put("stockStatus", targetAvailable ? "known" : "unknown");
         return m;
     }
 

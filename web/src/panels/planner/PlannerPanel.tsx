@@ -35,6 +35,7 @@ interface PlanTarget {
   targetAmount: number;
   aeStock: number;
   shortage: number;
+  stockAvailable: boolean;
   craftable?: boolean;
 }
 
@@ -76,6 +77,7 @@ function priorityMeta(p: PlanPriority, isEn: boolean): { label: string; cls: str
 
 function parsePlans(payload: unknown): PlanItem[] {
   const p = asRec(payload);
+  const topAeAvailable = p.aeAvailable === undefined ? true : asBool(p.aeAvailable, true);
   const rawList = asArr(p.plans ?? p.items ?? p.list ?? payload);
   return rawList.map((item, idx) => {
     const r = asRec(item);
@@ -86,8 +88,15 @@ function parsePlans(payload: unknown): PlanItem[] {
       const isFluid = tr.fluid === true || rawType === 'fluid' || asStr(tr.unit).toLowerCase() === 'mb';
       const stackType = isFluid ? 'fluid' : 'item';
       const targetAmount = Math.max(1, asNum(tr.targetAmount ?? tr.target ?? tr.amount ?? tr.required, 1));
-      const aeStock = Math.max(0, asNum(tr.have ?? tr.aeStock ?? tr.inStock ?? tr.stored ?? tr.current, 0));
-      const shortage = Math.max(0, asNum(tr.deficit ?? tr.shortage ?? tr.missing, Math.max(0, targetAmount - aeStock)));
+      const rawStockStatus = asStr(tr.stockStatus, '').toLowerCase();
+      const targetAvailFlag = tr.aeAvailable === undefined ? topAeAvailable : asBool(tr.aeAvailable, false);
+      const stockAvailable = targetAvailFlag && rawStockStatus !== 'unknown';
+      const aeStock = stockAvailable
+        ? Math.max(0, asNum(tr.have ?? tr.aeStock ?? tr.inStock ?? tr.stored ?? tr.current, 0))
+        : 0;
+      const shortage = stockAvailable
+        ? Math.max(0, asNum(tr.deficit ?? tr.shortage ?? tr.missing, Math.max(0, targetAmount - aeStock)))
+        : 0;
       const key = asStr(tr.key ?? tr.itemKey ?? tr.fluidKey ?? tr.id, `target-${ti}`);
       return {
         targetId: asStr(tr.targetId ?? tr.id, key),
@@ -100,6 +109,7 @@ function parsePlans(payload: unknown): PlanItem[] {
         targetAmount,
         aeStock,
         shortage,
+        stockAvailable,
         craftable: asBool(tr.craftable, false)
       };
     });
@@ -525,16 +535,20 @@ export default function PlannerPanel({
     let active = 0;
     let done = 0;
     let shortageTargets = 0;
+    let unknownTargets = 0;
     let totalTargets = 0;
     for (const pl of plans) {
       if (pl.completed) done++;
       else active++;
       for (const t of pl.targets) {
         totalTargets++;
-        if (t.shortage > 0 && !pl.completed) shortageTargets++;
+        if (!pl.completed) {
+          if (!t.stockAvailable) unknownTargets++;
+          else if (t.shortage > 0) shortageTargets++;
+        }
       }
     }
-    return { total: plans.length, active, done, shortageTargets, totalTargets };
+    return { total: plans.length, active, done, shortageTargets, unknownTargets, totalTargets };
   }, [plans]);
 
   return (
@@ -738,7 +752,7 @@ export default function PlannerPanel({
             const pMeta = priorityMeta(plan.priority, isEn);
             const isEditing = editingPlanId === plan.id;
             const isAddingTarget = addTargetPlanId === plan.id;
-            const metCount = plan.targets.filter((t) => t.shortage <= 0).length;
+            const metCount = plan.targets.filter((t) => t.stockAvailable && t.shortage <= 0).length;
 
             return (
               <div
@@ -941,18 +955,21 @@ export default function PlannerPanel({
                 {plan.targets.length > 0 && (
                   <div style="display:flex;flex-direction:column;gap:7px;margin-top:8px;padding-top:8px;border-top:1px solid var(--border)">
                     {plan.targets.map((target) => {
-                      const pct =
-                        target.targetAmount > 0
+                      const pct = !target.stockAvailable
+                        ? 0
+                        : target.targetAmount > 0
                           ? Math.min(100, Math.round((target.aeStock / target.targetAmount) * 100))
                           : 100;
-                      const met = target.shortage <= 0;
-                      const barColor = met
-                        ? 'var(--green)'
-                        : pct >= 50
-                          ? 'var(--cyan)'
-                          : pct > 0
-                            ? 'var(--amber)'
-                            : 'var(--red)';
+                      const met = target.stockAvailable && target.shortage <= 0;
+                      const barColor = !target.stockAvailable
+                        ? 'var(--amber)'
+                        : met
+                          ? 'var(--green)'
+                          : pct >= 50
+                            ? 'var(--cyan)'
+                            : pct > 0
+                              ? 'var(--amber)'
+                              : 'var(--red)';
 
                       return (
                         <div
@@ -976,15 +993,26 @@ export default function PlannerPanel({
                               <span class="badge b-info mono-sm">
                                 {isEn ? 'Target' : '目标'} {formatExactCount(target.targetAmount, target.unit)}
                               </span>
-                              <span class="badge mono-sm" style="color:var(--green);border-color:rgba(34,211,155,0.35)">
-                                {isEn ? 'AE Stock' : 'AE 库存'} {formatCompactCount(target.aeStock, target.unit)}
-                              </span>
-                              {met ? (
-                                <span class="gd-pill pill-ok">{isEn ? 'Ready' : '已备齐'}</span>
+                              {target.stockAvailable ? (
+                                <>
+                                  <span class="badge mono-sm" style="color:var(--green);border-color:rgba(34,211,155,0.35)">
+                                    {isEn ? 'AE Stock' : 'AE 库存'} {formatCompactCount(target.aeStock, target.unit)}
+                                  </span>
+                                  {met ? (
+                                    <span class="gd-pill pill-ok">{isEn ? 'Ready' : '已备齐'}</span>
+                                  ) : (
+                                    <span class="gd-pill pill-err">
+                                      {isEn ? 'Shortage' : '缺口'} {formatExactCount(target.shortage, target.unit)}
+                                    </span>
+                                  )}
+                                </>
                               ) : (
-                                <span class="gd-pill pill-err">
-                                  {isEn ? 'Shortage' : '缺口'} {formatExactCount(target.shortage, target.unit)}
-                                </span>
+                                <>
+                                  <span class="badge b-warn mono-sm">
+                                    {isEn ? 'AE Stock Unknown' : 'AE 库存 未知'}
+                                  </span>
+                                  <span class="gd-pill pill-warn">{isEn ? 'Stock Unknown' : '库存未知'}</span>
+                                </>
                               )}
 
                               <button
@@ -1011,7 +1039,7 @@ export default function PlannerPanel({
                               <div class="ae-progress-fill" style={`width:${pct}%;background:${barColor}`} />
                             </div>
                             <span class="mono-sm muted" style="font-size:0.85rem;min-width:38px;text-align:right">
-                              {pct}%
+                              {target.stockAvailable ? `${pct}%` : '—'}
                             </span>
                           </div>
                         </div>

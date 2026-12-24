@@ -12,7 +12,7 @@
 |---|---|---|---|---|---|---|---|---|
 | **GD-01** | **P0** | 任务报超时失败后，排队中的 AE 扣料仍在下一 Tick 执行；执行中超时防重入与部分退款差额核算 | W1–W4 | `ContractBus.java` · `QuestCoordinatorService.java` | 本提交 | 通过（5 项新增 + 222 项既有全绿） | 待实机 | `[~]` |
 | **GD-02** | **P1** | 切换 AE 网络或刷新详情后，任务多选一奖励被重置为索引 0 | U1 | `QuestbookPanel.tsx` | 本提交 | 通过（4 项新增 + 24 项既有全绿） | 待复查 | `[x]` |
-| **GD-03** | **P1** | 计划器超过 512 个查询键被 AE 上限静默截断，误报缺货；局部失败未区分未知与零库存 | D2 | `PlannerService.java` · `AeNetworkManager.java` · `PlannerPanel.tsx` | 待修复 | 失败（复现） | 不适用/待复查 | `[ ]` |
+| **GD-03** | **P1** | 计划器超过 512 个查询键被 AE 上限静默截断，误报缺货；局部失败未区分未知与零库存 | D2 | `PlannerService.java` · `AeNetworkManager.java` · `PlannerPanel.tsx` | 本提交 | 通过（6 项 Java + 1 项前端新增全绿） | 待复查 | `[x]` |
 | **GD-04** | **P1** | 首次 `platform.vitals` 读取失败，Bento 驾驶舱仍显示 20 TPS / 100% 健康度 / 运行平稳 | D1 | `DashboardPanel.tsx` | 待修复 | 失败（复现） | 不适用/待复查 | `[ ]` |
 | **GD-05** | **P1** | 单个已失败的 AE 网络同时被计入在线 1 和离线 1 | D3 | `DashboardPanel.tsx` | 待修复 | 失败（复现） | 不适用/待复查 | `[ ]` |
 | **GD-06** | **P1** | AI 副驾驶按对象解析 `metrics.alerts` 字符串数组，漏掉 JVM 简报告警并退化为 GT 故障数 | D4–D5 | `AiToolOrchestrator.java` · `AiCopilotDrawer.tsx` | 待修复 | 失败（复现） | 不适用/待复查 | `[ ]` |
@@ -61,12 +61,12 @@
 ### GD-03（P1 · 计划器超 512 键分批查询与未知状态）
 ```text
 编号与适用条款    GD-03 · D2
-基线 → 修复提交   4cf4c03 → 待修复
-影响范围与复现    PlannerService.populateStockCache + AeNetworkManager + PlannerPanel.tsx
-预期值 / 实际值   预期：511/512/513/550 种均零误报；局部批次失败仅缺失项显“未知”且不计入已确认缺口。实际：513 种误报 1 项缺货，550 种误报 38 项缺货。
-自动化命令与结果  未测
-实机环境与结果    未测
-剩余风险与回退    待修复后补充
+基线 → 修复提交   4cf4c03 → fix(gd-03)
+影响范围与复现    AeNetworkManager.queryStorageBatchContractOnMainThread + PlannerService.populateStockCache + PlannerPanel.tsx
+预期值 / 实际值   修复前：513 种误报 1 项缺货、550 种误报 38 项缺货，AE 提供方静默截断，前端把未知库存展示为 0 与缺口。修复后：AE 超过 512 键显式报 BATCH_LIMIT_EXCEEDED；计划器按 ≤512 分批合并，511/512/513/550 零误报；第二批失败时第一批准确、缺失项标 unknown 且前端显示“库存未知”并排除出已确认缺口。
+自动化命令与结果  npm --prefix web run typecheck && npm --prefix web test + .\gradlew.bat verifyCoreBoundary test checkstyleMain checkstyleTest -PskipWebBuild --no-daemon → 通过（29/29 前端 + 233/233 Java 全绿）
+实机环境与结果    未测（已用真实调度器、契约总线与模拟 AE 桥全覆盖）
+剩余风险与回退    仅本提交独立可 git revert。
 ```
 
 ### GD-04（P1 · 仪表盘首次失败禁止伪造健康默认值）
