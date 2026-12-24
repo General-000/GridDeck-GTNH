@@ -1559,122 +1559,121 @@ export function App() {
         </aside>
       )}
 
-      {/* TopNav Layout */}
-      {navLayout === 'topnav' ? (
-        <div class="gd-main-col">
-          <header class="gd-topnav-bar">
-            <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
-              <button
-                type="button"
-                class="btn btn-icon gd-mobile-menu-btn"
-                aria-label={t(prefs.lang, 'shell.openMenu')}
-                aria-expanded={mobileNavOpen}
-                title={t(prefs.lang, 'shell.openMenu')}
-                onClick={() => setMobileNavOpen((v) => !v)}
-              >
-                <Icon name="menu" size={16} />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => navigate('dashboard')}
-                title={`GridDeck GTNH v${modVersion}`}
-                style="display:inline-flex;align-items:center;gap:8px;border:none;background:transparent;padding:0;cursor:pointer;color:var(--text)"
-              >
-                <PixelGdEmblem />
-                <span class="gd-brand-text">GridDeck</span>
-              </button>
-            </div>
-
-            <nav
-              class="gd-topnav-tabs"
-              aria-label={tr(prefs.lang, '主导航分组', 'Primary Navigation')}
-            >
-              {visibleSections.map((sec) => {
-                const active = sec.key === activeSectionKey;
-                return (
+      {/* Unified Main Column: stable header slot + stable workspace row (U2: never remounts active panel on nav switch) */}
+      <div class="gd-main-col" key="main-col">
+        <div class="gd-topnav-header">
+          {navLayout === 'topnav' ? (
+            <>
+              <header class="gd-topnav-bar">
+                <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
                   <button
-                    key={sec.key}
                     type="button"
-                    class={`gd-tab gd-topnav-tab ${active ? 'active' : ''}`}
-                    aria-current={active ? 'page' : undefined}
-                    onClick={() => navigateToSection(sec.key)}
+                    class="btn btn-icon gd-mobile-menu-btn"
+                    aria-label={t(prefs.lang, 'shell.openMenu')}
+                    aria-expanded={mobileNavOpen}
+                    title={t(prefs.lang, 'shell.openMenu')}
+                    onClick={() => setMobileNavOpen((v) => !v)}
                   >
-                    <Icon name={sec.icon} size={14} />
-                    <span>{t(prefs.lang, sec.i18nKey)}</span>
+                    <Icon name="menu" size={16} />
                   </button>
-                );
-              })}
-            </nav>
 
-            {renderTopbarRightControls(true)}
-          </header>
-
-          {activeSectionItems.length > 0 && (
-            <div
-              class="gd-topnav-subbar"
-              role="navigation"
-              aria-label={activeSectionObj ? t(prefs.lang, activeSectionObj.i18nKey) : undefined}
-            >
-              {activeSectionItems.map((it) => {
-                const active = activeNav === it.id;
-                return (
                   <button
-                    key={it.id}
                     type="button"
-                    class={`gd-tab gd-topnav-pill ${active ? 'active' : ''}`}
-                    aria-current={active ? 'page' : undefined}
-                    title={
-                      it.experimental
-                        ? `${t(prefs.lang, `nav.${it.id}`)} (${isEn ? 'Experimental' : '实验'})`
-                        : t(prefs.lang, `nav.${it.id}`)
-                    }
-                    onClick={() => navigate(it.id)}
+                    onClick={() => navigate('dashboard')}
+                    title={`GridDeck GTNH v${modVersion}`}
+                    style="display:inline-flex;align-items:center;gap:8px;border:none;background:transparent;padding:0;cursor:pointer;color:var(--text)"
                   >
-                    <Icon name={it.icon} size={13} />
-                    <span>{t(prefs.lang, `nav.${it.id}`)}</span>
-                    {it.experimental && (
-                      <span class="gd-nav-exp-badge">{t(prefs.lang, 'shell.experimental')}</span>
-                    )}
+                    <PixelGdEmblem />
+                    <span class="gd-brand-text">GridDeck</span>
                   </button>
-                );
-              })}
-            </div>
-          )}
+                </div>
 
-          {renderWorkspaceRow()}
-        </div>
-      ) : (
-        /* Classic & Floating Dock Main Column */
-        <div class="gd-main-col">
-          {/* Slim 46px Industrial Topbar: Mobile Menu + Page Title + Network Selector | Status + AI + User + Quick Settings */}
-          <header class="gd-topbar">
-            <div class="gd-topbar-left">
-              <button
-                type="button"
-                class="btn btn-icon gd-mobile-menu-btn"
-                aria-label={t(prefs.lang, 'shell.openMenu')}
-                aria-expanded={mobileNavOpen}
-                title={t(prefs.lang, 'shell.openMenu')}
-                onClick={() => setMobileNavOpen((v) => !v)}
-              >
-                <Icon name="menu" size={16} />
-              </button>
+                <nav
+                  class="gd-topnav-tabs"
+                  aria-label={tr(prefs.lang, '主导航分组', 'Primary Navigation')}
+                >
+                  {visibleSections.map((sec) => {
+                    const active = sec.key === activeSectionKey;
+                    return (
+                      <button
+                        key={sec.key}
+                        type="button"
+                        class={`gd-tab gd-topnav-tab ${active ? 'active' : ''}`}
+                        aria-current={active ? 'page' : undefined}
+                        onClick={() => navigateToSection(sec.key)}
+                      >
+                        <Icon name={sec.icon} size={14} />
+                        <span>{t(prefs.lang, sec.i18nKey)}</span>
+                      </button>
+                    );
+                  })}
+                </nav>
 
-              <div class="gd-topbar-crumb">
-                {currentNavDef && <Icon name={currentNavDef.icon} size={15} />}
-                <span>{t(prefs.lang, `nav.${activeNav}`)}</span>
+                {renderTopbarRightControls(true)}
+              </header>
+
+              {activeSectionItems.length > 0 && (
+                <div
+                  class="gd-topnav-subbar"
+                  role="navigation"
+                  aria-label={activeSectionObj ? t(prefs.lang, activeSectionObj.i18nKey) : undefined}
+                >
+                  {activeSectionItems.map((it) => {
+                    const active = activeNav === it.id;
+                    return (
+                      <button
+                        key={it.id}
+                        type="button"
+                        class={`gd-tab gd-topnav-pill ${active ? 'active' : ''}`}
+                        aria-current={active ? 'page' : undefined}
+                        title={
+                          it.experimental
+                            ? `${t(prefs.lang, `nav.${it.id}`)} (${isEn ? 'Experimental' : '实验'})`
+                            : t(prefs.lang, `nav.${it.id}`)
+                        }
+                        onClick={() => navigate(it.id)}
+                      >
+                        <Icon name={it.icon} size={13} />
+                        <span>{t(prefs.lang, `nav.${it.id}`)}</span>
+                        {it.experimental && (
+                          <span class="gd-nav-exp-badge">{t(prefs.lang, 'shell.experimental')}</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          ) : (
+            /* Classic & Floating Dock Topbar */
+            <header class="gd-topbar">
+              <div class="gd-topbar-left">
+                <button
+                  type="button"
+                  class="btn btn-icon gd-mobile-menu-btn"
+                  aria-label={t(prefs.lang, 'shell.openMenu')}
+                  aria-expanded={mobileNavOpen}
+                  title={t(prefs.lang, 'shell.openMenu')}
+                  onClick={() => setMobileNavOpen((v) => !v)}
+                >
+                  <Icon name="menu" size={16} />
+                </button>
+
+                <div class="gd-topbar-crumb">
+                  {currentNavDef && <Icon name={currentNavDef.icon} size={15} />}
+                  <span>{t(prefs.lang, `nav.${activeNav}`)}</span>
+                </div>
+
+                {renderNetworkSelector(false)}
               </div>
 
-              {renderNetworkSelector(false)}
-            </div>
-
-            {renderTopbarRightControls(false)}
-          </header>
-
-          {renderWorkspaceRow()}
+              {renderTopbarRightControls(false)}
+            </header>
+          )}
         </div>
-      )}
+
+        {renderWorkspaceRow()}
+      </div>
 
       {drawerOpen && hello && (
         <CustomTierDrawer

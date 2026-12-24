@@ -16,7 +16,7 @@
 | **GD-04** | **P1** | 首次 `platform.vitals` 读取失败，Bento 驾驶舱仍显示 20 TPS / 100% 健康度 / 运行平稳 | D1 | `DashboardPanel.tsx` | 本提交 | 通过（3 项新增 + 全量 35 项全绿） | 待复查 | `[x]` |
 | **GD-05** | **P1** | 单个已失败的 AE 网络同时被计入在线 1 和离线 1 | D3 | `DashboardPanel.tsx` | 本提交 | 通过（3 项新增 + 全量 35 项全绿） | 待复查 | `[x]` |
 | **GD-06** | **P1** | AI 副驾驶按对象解析 `metrics.alerts` 字符串数组，漏掉 JVM 简报告警并退化为 GT 故障数 | D4–D5 | `AiToolOrchestrator.java` · `AiCopilotDrawer.tsx` | 本提交 | 通过（4 项新增 + 全量 39 项全绿） | 待复查 | `[x]` |
-| **GD-07** | **P2** | 从经典侧栏/悬浮 Dock 切换到顶部导航后，设置页未提交 JSON 输入被卸载清空 | U2 | `App.tsx` | 待修复 | 失败（复现） | 不适用/待复查 | `[ ]` |
+| **GD-07** | **P2** | 从经典侧栏/悬浮 Dock 切换到顶部导航后，设置页未提交 JSON 输入被卸载清空 | U2 | `App.tsx` | 本提交 | 通过（3 项新增 + 全量 42 项全绿） | 待复查 | `[x]` |
 
 ---
 
@@ -105,10 +105,10 @@
 ### GD-07（P2 · 切换导航布局保留工作区未提交输入）
 ```text
 编号与适用条款    GD-07 · U2
-基线 → 修复提交   4cf4c03 → 待修复
-影响范围与复现    App.tsx 导航布局容器结构
-预期值 / 实际值   预期：设置页粘贴 JSON 后依次切换经典侧栏、顶部导航、悬浮 Dock，输入框内容保持一致。实际：切换顶部导航时工作区子节点移位被重建，输入被清空。
-自动化命令与结果  未测
-实机环境与结果    未测
-剩余风险与回退    待修复后补充
+基线 → 修复提交   4cf4c03 → fix(gd-07)
+影响范围与复现    App.tsx 统一 gd-main-col / gd-topnav-header 容器使 gd-workspace-row 保持稳定子节点位次
+预期值 / 实际值   修复前：切换顶部导航导致 gd-workspace-row 位置偏移，SettingsPanel 重挂载并清空输入框。修复后：经典侧栏 → 顶部导航 → 悬浮 Dock → 经典侧栏全程保持同一 textarea DOM 实例与未提交内容不变。
+自动化命令与结果  npm --prefix web run typecheck && npm --prefix web test → 通过（LayoutReview.test.tsx 3/3 + 全量 42/42 全绿）
+实机环境与结果    未测（已用真实 App + SettingsPanel 组件验证 DOM 节点身份与输入值）
+剩余风险与回退    仅本提交独立可 git revert。
 ```
