@@ -121,6 +121,94 @@ interface QuestRewardDetail {
   choices: QuestRewardItem[];
 }
 
+interface SelectedRewardChoice {
+  index: number;
+  optionId: string;
+  displayName: string;
+}
+
+function rewardChoiceOptionId(opt: QuestRewardItem): string {
+  const key = opt.key.trim();
+  if (key) {
+    return `${key}|${opt.stackType || 'item'}|${opt.count}|${opt.unit || ''}`;
+  }
+  return `name:${opt.displayName.trim()}|${opt.count}|${opt.unit || ''}`;
+}
+
+function reconcileChoiceSelections(
+  prevQuestId: string,
+  prevMap: Record<number, SelectedRewardChoice>,
+  prevInvalidGroups: Record<number, boolean>,
+  nextDetail: QuestDetailData
+): {
+  selections: Record<number, SelectedRewardChoice>;
+  invalidGroups: Record<number, boolean>;
+} {
+  const sameQuest = Boolean(prevQuestId && prevQuestId === nextDetail.questId);
+  const selections: Record<number, SelectedRewardChoice> = {};
+  const invalidGroups: Record<number, boolean> = {};
+
+  for (const rw of nextDetail.rewards) {
+    if (!rw.isChoice || rw.choices.length === 0) continue;
+    if (!sameQuest) {
+      const first = rw.choices[0];
+      selections[rw.rewardIndex] = {
+        index: 0,
+        optionId: rewardChoiceOptionId(first),
+        displayName: first.displayName
+      };
+      continue;
+    }
+
+    const prev = prevMap[rw.rewardIndex];
+    if (!prev) {
+      if (prevInvalidGroups[rw.rewardIndex]) {
+        invalidGroups[rw.rewardIndex] = true;
+      } else {
+        const first = rw.choices[0];
+        selections[rw.rewardIndex] = {
+          index: 0,
+          optionId: rewardChoiceOptionId(first),
+          displayName: first.displayName
+        };
+      }
+      continue;
+    }
+
+    const matchingIndices: number[] = [];
+    for (let i = 0; i < rw.choices.length; i++) {
+      if (rewardChoiceOptionId(rw.choices[i]) === prev.optionId) {
+        matchingIndices.push(i);
+      }
+    }
+    if (matchingIndices.length === 1) {
+      const idx = matchingIndices[0];
+      const opt = rw.choices[idx];
+      selections[rw.rewardIndex] = {
+        index: idx,
+        optionId: rewardChoiceOptionId(opt),
+        displayName: opt.displayName
+      };
+    } else if (
+      matchingIndices.length > 1 &&
+      prev.index >= 0 &&
+      prev.index < rw.choices.length &&
+      rewardChoiceOptionId(rw.choices[prev.index]) === prev.optionId
+    ) {
+      const opt = rw.choices[prev.index];
+      selections[rw.rewardIndex] = {
+        index: prev.index,
+        optionId: rewardChoiceOptionId(opt),
+        displayName: opt.displayName
+      };
+    } else {
+      invalidGroups[rw.rewardIndex] = true;
+    }
+  }
+
+  return { selections, invalidGroups };
+}
+
 interface QuestDetailData {
   questId: string;
   title: string;
@@ -802,7 +890,19 @@ export default function QuestbookPanel({
   const [detail, setDetail] = useState<QuestDetailData | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [chainPrereqs, setChainPrereqs] = useState(false);
-  const [choiceSelections, setChoiceSelections] = useState<Record<number, number>>({});
+  const [choiceSelectionQuestId, setChoiceSelectionQuestId] = useState('');
+  const [choiceSelections, setChoiceSelections] = useState<Record<number, SelectedRewardChoice>>({});
+  const [invalidChoiceGroups, setInvalidChoiceGroups] = useState<Record<number, boolean>>({});
+  const choiceStateRef = useRef<{
+    questId: string;
+    selections: Record<number, SelectedRewardChoice>;
+    invalidGroups: Record<number, boolean>;
+  }>({ questId: '', selections: {}, invalidGroups: {} });
+  choiceStateRef.current = {
+    questId: choiceSelectionQuestId,
+    selections: choiceSelections,
+    invalidGroups: invalidChoiceGroups
+  };
   const [submittingTask, setSubmittingTask] = useState<number | null>(null);
   const [claiming, setClaiming] = useState(false);
   const [claimingAll, setClaimingAll] = useState(false);
@@ -924,6 +1024,9 @@ export default function QuestbookPanel({
     const seq = ++detailReqSeqRef.current;
     if (!questId) {
       setDetail(null);
+      setChoiceSelectionQuestId('');
+      setChoiceSelections({});
+      setInvalidChoiceGroups({});
       return;
     }
     setLoadingDetail(true);
@@ -935,14 +1038,17 @@ export default function QuestbookPanel({
       );
       if (seq !== detailReqSeqRef.current) return;
       const parsed = parseDetail(res.payload);
+      const prevChoice = choiceStateRef.current;
+      const reconciled = reconcileChoiceSelections(
+        prevChoice.questId,
+        prevChoice.selections,
+        prevChoice.invalidGroups,
+        parsed
+      );
       setDetail(parsed);
-      const defaults: Record<number, number> = {};
-      for (const rw of parsed.rewards) {
-        if (rw.isChoice && rw.choices.length > 0) {
-          defaults[rw.rewardIndex] = 0;
-        }
-      }
-      setChoiceSelections(defaults);
+      setChoiceSelectionQuestId(parsed.questId);
+      setChoiceSelections(reconciled.selections);
+      setInvalidChoiceGroups(reconciled.invalidGroups);
     } catch (e) {
       if (seq === detailReqSeqRef.current) {
         setErr((e as Error).message);
@@ -1086,6 +1192,12 @@ export default function QuestbookPanel({
 
   useEffect(() => {
     if (selectedQuestId) {
+      if (choiceStateRef.current.questId && choiceStateRef.current.questId !== selectedQuestId) {
+        setDetail(null);
+        setChoiceSelectionQuestId('');
+        setChoiceSelections({});
+        setInvalidChoiceGroups({});
+      }
       loadDetail(selectedQuestId, bridgeId);
     }
   }, [selectedQuestId, bridgeId]);
@@ -1209,7 +1321,7 @@ export default function QuestbookPanel({
   }
 
   async function handleSubmitTask(taskIndex: number, isCheckbox = false) {
-    if (!canMutate || !detail || submittingTask !== null) return;
+    if (!canMutate || !detail || loadingDetail || detail.questId !== selectedQuestId || submittingTask !== null) return;
     setSubmittingTask(taskIndex);
     setErr('');
     try {
@@ -1250,14 +1362,39 @@ export default function QuestbookPanel({
     }
   }
 
+  const hasMissingChoiceSelection = Boolean(
+    detail &&
+      detail.rewards.some((rw) => {
+        if (!rw.isChoice || rw.choices.length === 0) return false;
+        const picked = choiceSelections[rw.rewardIndex];
+        return !picked || picked.index < 0 || picked.index >= rw.choices.length;
+      })
+  );
+
   async function handleClaimToAe() {
-    if (!canMutate || !detail || !detail.canClaimToAe || claiming) return;
+    if (
+      !canMutate ||
+      !detail ||
+      loadingDetail ||
+      detail.questId !== selectedQuestId ||
+      !detail.canClaimToAe ||
+      hasMissingChoiceSelection ||
+      claiming
+    ) {
+      return;
+    }
     setClaiming(true);
     setErr('');
     try {
       const choicesPayload: Record<string, number> = {};
-      for (const [k, v] of Object.entries(choiceSelections)) {
-        choicesPayload[String(k)] = v;
+      for (const rw of detail.rewards) {
+        if (!rw.isChoice || rw.choices.length === 0) continue;
+        const picked = choiceSelections[rw.rewardIndex];
+        if (!picked || picked.index < 0 || picked.index >= rw.choices.length) {
+          setErr(isEn ? 'Please re-select an available choice reward.' : '请先重新选择有效的多选一奖励。');
+          return;
+        }
+        choicesPayload[String(rw.rewardIndex)] = picked.index;
       }
       const res = await socket.request(
         'ext.quest.claim',
@@ -2569,8 +2706,18 @@ export default function QuestbookPanel({
 
                         {rw.isChoice && rw.choices.length > 0 ? (
                           <div style="display:flex;flex-direction:column;gap:5px">
+                            {invalidChoiceGroups[rw.rewardIndex] && (
+                              <div
+                                class="muted"
+                                style="font-size:0.84rem;color:var(--amber);padding:4px 7px;border-radius:3px;background:var(--accent-dim);border:1px solid rgba(240,173,56,0.45)"
+                              >
+                                {isEn
+                                  ? 'Previously selected reward is no longer available — please choose again.'
+                                  : '原选奖励已变更或失效，请重新选择一项。'}
+                              </div>
+                            )}
                             {rw.choices.map((opt, oi) => {
-                              const checked = (choiceSelections[rw.rewardIndex] ?? 0) === oi;
+                              const checked = choiceSelections[rw.rewardIndex]?.index === oi;
                               return (
                                 <label
                                   key={`${opt.key}:${oi}`}
@@ -2582,10 +2729,24 @@ export default function QuestbookPanel({
                                       type="radio"
                                       name={`bq-choice-${detail.questId}-${rw.rewardIndex}`}
                                       checked={checked}
-                                      disabled={isGuest || browsingMode}
-                                      onChange={() =>
-                                        setChoiceSelections((prev) => ({ ...prev, [rw.rewardIndex]: oi }))
-                                      }
+                                      disabled={isGuest || browsingMode || loadingDetail}
+                                      onChange={() => {
+                                        setChoiceSelectionQuestId(detail.questId);
+                                        setChoiceSelections((prev) => ({
+                                          ...prev,
+                                          [rw.rewardIndex]: {
+                                            index: oi,
+                                            optionId: rewardChoiceOptionId(opt),
+                                            displayName: opt.displayName
+                                          }
+                                        }));
+                                        setInvalidChoiceGroups((prev) => {
+                                          if (!prev[rw.rewardIndex]) return prev;
+                                          const next = { ...prev };
+                                          delete next[rw.rewardIndex];
+                                          return next;
+                                        });
+                                      }}
                                     />
                                     <GameIcon
                                       iconKey={opt.iconKey}
@@ -2676,7 +2837,15 @@ export default function QuestbookPanel({
                   <button
                     class={`btn ${detail.canClaimToAe && detail.status === 'UNCLAIMED' ? 'accent' : 'primary'}`}
                     style="width:100%"
-                    disabled={browsingMode || !detail.canClaimToAe || detail.status !== 'UNCLAIMED' || claiming}
+                    disabled={
+                      browsingMode ||
+                      loadingDetail ||
+                      detail.questId !== selectedQuestId ||
+                      !detail.canClaimToAe ||
+                      detail.status !== 'UNCLAIMED' ||
+                      hasMissingChoiceSelection ||
+                      claiming
+                    }
                     onClick={handleClaimToAe}
                   >
                     {claiming
