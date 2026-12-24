@@ -1,9 +1,41 @@
 # Changelog
 
 > **TL;DR（最近 3 版速览）**
-> - **`v2.7.0`**：上线 **全新 UI 视觉风格工作室**——新增 **6 套现代参考级视觉风格包**（哑光炭黑监控台 / 暗夜黑曜石 SaaS / 空间毛玻璃·暖橙 / 空间毛玻璃·钴蓝悬浮 / 浅色工业智能中枢 / 紫白轻盈 AI 工作台）、**3 种可混搭导航布局**（经典侧栏 / 顶部双行导航 / 左侧悬浮胶囊 Dock）、**纯 SVG Bento 视觉驾驶舱**与**可折叠右侧 AI 工业副驾驶**，同时 **100% 完整保留全部 10 套经典主题、经典侧栏与经典仪表盘卡片**并支持一键恢复经典外观。
-> - **`v2.6.0`**：全栈生产级安全与工程大升级——上线**永久严格多人隔离模型**（非可伪造 `guest:<owner>:<alias>` + 声明式 `AccessMode` + 全站无主资源默认仅 OP + 个人 AI 密钥无落盘服务端透传代理）、**反代/SSRF/SecretVault 纵深加固**、**Core API `v4` 与共享 `core.util.*` 工具集**、**TypeScript 零 `any` 严格校验 + Vitest 前端测试套件**与全自动构建发布流水线。
-> - **`v2.5.1 (Beta)`**：彻底打通 `compat.serverOnlyMode = true` 纯服务端模式下的 **AE2 无方块自动电网发现**与 **3D RTS 沙盘虚拟坐标锚点**；落盘 20 条实机反射桥与 14 个拓展模组兼容矩阵。
+> - **`v2.7.1`**：稳定性与数据一致性加固版本——修复 **MC 1.7.10 SRG 混淆导致 `TileAeBridge.getWorldObj()` 报 `AbstractMethodError`**（AE 下单合成/工作台/样板编码/拓扑回退）、修复 **契约总线排队超时后延迟扣料与任务退款差额核算**、**计划器超 512 键分批查询与未知库存展示**、**任务多选一奖励切网保活**、**仪表盘首帧遥测失败防伪造与 AE 网络去重计数**、**AI 副驾驶简报告警解析**、**三套导航布局切换保留未提交表单**，并完成关键路径静默异常清理与 `DashboardPanel` / `App` 纯重构拆分。
+> - **`v2.7.0`**：上线 **全新 UI 视觉风格工作室**——新增 **6 套现代参考级视觉风格包**、**3 种可混搭导航布局**、**纯 SVG Bento 视觉驾驶舱**与**可折叠右侧 AI 工业副驾驶**，同时 **100% 完整保留全部 10 套经典主题、经典侧栏与经典仪表盘卡片**。
+> - **`v2.6.0`**：全栈生产级安全与工程大升级——上线**永久严格多人隔离模型**、**反代/SSRF/SecretVault 纵深加固**、**Core API `v4` 与共享 `core.util.*` 工具集**、**TypeScript 零 `any` + Vitest 测试套件**与全自动构建发布流水线。
+
+---
+
+## [2.7.1] - 2026-12-24 (稳定性与一致性加固 · SRG 混淆修复 · 契约超时与任务退款核算 · 计划器分批 · 遥测与副驾驶准确性 · 导航切换保活)
+
+### Fixed — Critical Gameplay, Anti-Dupe & Reobfuscation Stability
+- **修复生产混淆包 `TileAeBridge.getWorldObj()` `AbstractMethodError`（GD-08 · P0）**：
+  - `AeNetworkAnchor` 接口的 `getWorldObj()` 与 `TileEntity.getWorldObj()`（MC 1.7.10 SRG `func_145831_w`）重名，导致生产 `reobfJar` 下 `TileAeBridge` 缺少未混淆方法实现，触发 AE 合成下单模拟、3×3 合成工作台、样板编码/覆写/提取与网络拓扑回退报错。
+  - 将接口方法重命名为 `AeNetworkAnchor.getAnchorWorld()` 并在 `TileAeBridge` 与 `ServerOnlyAeAnchor` 显式实现，全量更新桥接调用方；新增 JVM 字节码级回归测试 `SrgInterfaceCollisionTest` 永久拦截 `TileEntity`/`Entity` 子类自定义接口与 Minecraft 原版方法重名冲突。
+- **修复契约超时延迟扣料、重入风险与部分退款差额误报（GD-01 · P0）**：
+  - `ContractBus` 为 `MAIN_THREAD` / `ASYNC` 契约引入原子 CAS 执行状态（`EXEC_PENDING → EXEC_STARTED | EXEC_TIMED_OUT`）与 `ContractResult.timeoutAfterStart(..., settlementFuture)`：排队阶段即超时后，下一 Tick 主线程直接跳过不再执行扣料；已启动后超时则明确标记不确定结果并暴露后台结算句柄。
+  - `QuestCoordinatorService` 引入基于 `AtomicJsonStore` 持久化的 `operationId` 幂等账本（`quest-operations.json`），阻断 `IN_FLIGHT` / `UNCERTAIN` 重复点击与重启后的盲目重试，新增只读状态查询端点 `ext.quest.operation.status`，并逐项精准核算部分退款的 `requestedRefund` / `refunded` / `remaining` 差额（不再将部分退款或未扣料误报为「已全额退回」）。
+
+### Fixed — Data Accuracy, Telemetry & UI State Preservation
+- **修复计划器超过 512 个目标键静默截断误报缺货（GD-03 · P1）**：
+  - `AeNetworkManager.queryStorageBatchContractOnMainThread` 超出 512 键上限时显式返回 `BATCH_LIMIT_EXCEEDED`（不再静默截断）；`PlannerService` 按 ≤512 键自动分批合并查询并将局部失败项标为 `stockStatus = "unknown"`；`PlannerPanel` 区分「库存未知」与零库存，不再将未知项计入已确认缺口或备齐统计。
+- **修复任务书切换 AE 网络后多选一奖励被重置（GD-02 · P1）**：
+  - `QuestbookPanel` 按 `questId` + `rewardIndex` + 稳定选项键保留多选一奖励选择（兼容切网、选项重排与中英切换），原选项消失时清空选择并禁用领取按钮要求重选，详情刷新期间禁用提交/领取，跨任务切换完全隔离。
+- **修复仪表盘首次遥测失败伪造健康读数 & AE 网络重复计数（GD-04 / GD-05 · P1）**：
+  - `DashboardPanel` 消除 `platform.vitals` 首次读取失败时的 `20.0 TPS / 100% 健康度 / 运行平稳` 假默认值，改为显示「暂无数据」与 `—`；后续刷新失败标明「已过期」与最后成功时间且不向历史曲线追加旧样本。
+  - 新增纯函数 `classifyAeNetworks` 按 `networkId` / `bridgeId` 去重合并 `platform.vitals.networks` 与 `ext.ae.networks.list`，每个网络仅归入唯一的互斥状态桶（在线 / 离线 / 过期 / 未知）。
+- **修复 AI 副驾驶漏解析简报告警字符串数组（GD-06 · P1）**：
+  - `AiCopilotDrawer` 直接解析 `ext.ai.briefing` 返回的 `metrics.alerts` 字符串数组，明确标注「简报告警」并展示原始告警条文，不再退化取 `gt.issueCount`；关键遥测缺失时不显示 100% 健康度，并对 TPS 与 GT 告警去重防重复扣分。
+- **修复切换导航布局卸载工作区清空未提交输入（GD-07 · P2）**：
+  - 统一 `App.tsx` 中 `gd-main-col` / `gd-topnav-header` 容器结构，使 `gd-workspace-row` 在 `经典侧栏 ↔ 顶部导航 ↔ 悬浮 Dock` 切换时保持稳定子节点位次与 DOM 实例，设置页等表单草稿全程保留不丢失。
+
+### Changed — Maintenance, Refactoring & Verification
+- **关键路径静默异常处理清理（M-01）**：排查并清理权限解析（`OpResolver`）、原子落盘（`AtomicJsonStore`）、安全工具（`CoreCryptoUtil` / `OutboundUrlGuard`）及 AE / BetterQuesting 服务与桥接共 10 个 Java 文件中的静默 `catch`，补充上下文日志或安全忽略说明。
+- **前端大文件纯重构拆分（M-02）**：
+  - 将 `DashboardPanel.tsx`（3,063 → 845 行）拆分为 `dashboardMetrics.ts`（纯函数 + 单测）、`DashboardWidgets.tsx`、`DashboardBentoView.tsx` 与 `DashboardClassicView.tsx`。
+  - 将 `App.tsx`（1,691 → 937 行）拆分为 `navConfig.ts`（纯过滤函数 + 单测）、`QuickPrefsPopover.tsx` 与 `NavChrome.tsx`。
+- **工程规范与自动化回归扩展**：采纳仓库根目录 `AGENTS.md` 与 `docs/REVIEW.md` 评审跟踪表；Java 单测扩充至 **235 项**，前端 Vitest 扩充至 **49 项**（`web/src` 显式 `any` = 0），并在隔离 GTNH 2.9.0 实机环境下完成 4 角色隔离矩阵（OP / 2 名普通玩家 / 只读访客）、600 键真 AE 分批直查、AE 钻石块合成模拟与浏览器全流程核验。
 
 ---
 

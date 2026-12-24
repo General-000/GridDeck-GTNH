@@ -5,7 +5,7 @@ plugins {
     id("com.gtnewhorizons.gtnhconvention")
 }
 
-project.extra["modVersion"] = "2.7.0"
+project.extra["modVersion"] = "2.7.1"
 val gridDeckVersion = project.extra["modVersion"].toString()
 
 val enableFaultTest = project.hasProperty("enableFaultTest")
