@@ -1,0 +1,159 @@
+import { render } from 'preact';
+import { act } from 'preact/test-utils';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { socket } from '../../core/GridDeckSocket';
+import type { HelloMessage } from '../../core/protocol';
+import { defaultUiPrefs } from '../../core/uiPrefs';
+import DashboardPanel from './DashboardPanel';
+
+const root = document.createElement('div');
+const hello: HelloMessage = {
+  type: 'hello', protocolVersion: '1.3', coreApiVersion: 4, modVersion: '2.7.0', gtnhCompat: '2.9.0',
+  user: { name: 'Alice', op: false, role: 'OWNER', opSource: '' },
+  serverLimits: { maxTier: 'L3', maxBytesPerSecPerSession: 524288, maxTickBudgetMs: 1, maxSubscriptionsPerSession: 64 },
+  extensions: [], capabilities: [], effectiveParams: {}
+};
+const vitals = {
+  tps: 20, mspt: 25, heapUsedMb: 100, heapMaxMb: 200, lastTickUsedMs: 0.5,
+  uptimeSeconds: 100, activeSessions: 1, totalSubscriptions: 0, queueDepth: 0, tasksThisTick: 1
+};
+
+beforeEach(() => {
+  document.body.appendChild(root);
+  vi.spyOn(socket, 'isOpen', 'get').mockReturnValue(true);
+});
+
+afterEach(() => {
+  render(null, root);
+  root.remove();
+  vi.restoreAllMocks();
+});
+
+async function renderDashboard(enableAe: boolean) {
+  const extensions = enableAe
+    ? [{ id: 'ae', name: 'AE', version: '2.7.0', state: 'ENABLED', panels: [], tierParams: [] }]
+    : [];
+  await act(async () => {
+    render(
+      <DashboardPanel
+        hello={{ ...hello, extensions }}
+        lang="zh"
+        tierPreset="L3"
+        effectiveParams={{}}
+        prefs={{ ...defaultUiPrefs(), dashboardStyle: 'bento' }}
+        widgets={[]}
+        onChangeWidgets={() => {}}
+      />,
+      root
+    );
+  });
+}
+
+it.each([true, false])('GD-05: counts one visible AE network once (active = %s)', async (active) => {
+  const network = {
+    networkId: 'n1',
+    sourceExt: 'ae',
+    name: 'Net',
+    stale: false,
+    status: active ? 'healthy' : 'failed'
+  };
+  const request = vi.spyOn(socket, 'request').mockImplementation(async (type) => {
+    switch (type) {
+      case 'platform.vitals':
+        return { payload: { ...vitals, networks: [network] } };
+      case 'ext.ae.networks.list':
+        return { payload: { networks: [{ bridgeId: 'n1', active, powered: active, entryCount: 0 }] } };
+      case 'ext.ae.cpu.status':
+        return { payload: { cpus: [] } };
+      default:
+        throw new Error(type);
+    }
+  });
+  await renderDashboard(true);
+  await vi.waitFor(() => expect(request.mock.calls.map((c) => c[0])).toContain('ext.ae.cpu.status'));
+  function count(label: string) {
+    const el = Array.from(root.querySelectorAll('span')).find((e) => e.textContent === label && !e.children.length);
+    return el?.parentElement?.parentElement?.querySelector('strong')?.textContent;
+  }
+  await vi.waitFor(() => expect(count('离线网络')).toBe(active ? '0' : '1'));
+  expect([count('在线网络'), count('离线网络')]).toEqual(active ? ['1', '0'] : ['0', '1']);
+});
+
+it('GD-05: classifies a stale AE network separately without double counting as online or offline', async () => {
+  const network = {
+    networkId: 'n1',
+    sourceExt: 'ae',
+    name: 'StaleNet',
+    stale: true,
+    status: 'healthy'
+  };
+  const request = vi.spyOn(socket, 'request').mockImplementation(async (type) => {
+    switch (type) {
+      case 'platform.vitals':
+        return { payload: { ...vitals, networks: [network] } };
+      case 'ext.ae.networks.list':
+        return { payload: { networks: [{ bridgeId: 'n1', active: true, powered: true, entryCount: 12 }] } };
+      case 'ext.ae.cpu.status':
+        return { payload: { cpus: [] } };
+      default:
+        throw new Error(type);
+    }
+  });
+  await renderDashboard(true);
+  await vi.waitFor(() => expect(request.mock.calls.map((c) => c[0])).toContain('ext.ae.cpu.status'));
+  function count(label: string) {
+    const el = Array.from(root.querySelectorAll('span')).find((e) => e.textContent === label && !e.children.length);
+    return el?.parentElement?.parentElement?.querySelector('strong')?.textContent;
+  }
+  await vi.waitFor(() => expect(count('过期网络')).toBe('1'));
+  expect([count('在线网络'), count('离线网络'), count('过期网络')]).toEqual(['0', '0', '1']);
+});
+
+it.each([true, false])('GD-04: shows a healthy loop only with valid vitals (available = %s)', async (available) => {
+  const request = vi.spyOn(socket, 'request').mockImplementation(async (type) => {
+    if (type !== 'platform.vitals') throw new Error(type);
+    if (!available) throw new Error('Simulated vitals timeout');
+    return { payload: { ...vitals, networks: [] } };
+  });
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  await renderDashboard(false);
+  await vi.waitFor(() => expect(root.textContent).toContain(available ? '100 / 200 MB' : '降级 1'));
+  expect(request.mock.calls[0][0]).toBe('platform.vitals');
+  const text = root.textContent || '';
+  expect(text.includes('服务端主循环运行平稳')).toBe(available);
+  if (!available) {
+    expect(text).not.toContain('20.0TPS');
+    expect(text).not.toContain('20.0 TPS');
+    expect(text).toContain('暂无数据');
+    expect(root.querySelector('svg[aria-label^="健康度"]')?.getAttribute('aria-label')).not.toContain('100%');
+  }
+});
+
+it('GD-04: marks cached vitals stale on subsequent failure without appending duplicate history, then recovers', async () => {
+  let failVitals = false;
+  vi.spyOn(socket, 'request').mockImplementation(async (type) => {
+    if (type !== 'platform.vitals') throw new Error(type);
+    if (failVitals) throw new Error('Simulated follow-up failure');
+    return { payload: { ...vitals, networks: [] } };
+  });
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  await renderDashboard(false);
+  await vi.waitFor(() => expect(root.textContent).toContain('100 / 200 MB'));
+  await vi.waitFor(() => expect(root.textContent).toContain('1/16'));
+
+  // Subsequent refresh fails -> MUST NOT append 2/16, MUST mark stale
+  failVitals = true;
+  const refreshBtn = Array.from(root.querySelectorAll('button')).find((b) => b.textContent?.includes('刷新'));
+  expect(refreshBtn).toBeTruthy();
+  await act(async () => { refreshBtn!.click(); });
+  await vi.waitFor(() => expect(root.textContent).toContain('降级 1'));
+  expect(root.textContent).toContain('1/16');
+  expect(root.textContent).not.toContain('2/16');
+  expect(root.textContent).toContain('已过期');
+
+  // Next refresh recovers -> appends 2/16 and clears stale marker
+  failVitals = false;
+  await act(async () => { refreshBtn!.click(); });
+  await vi.waitFor(() => expect(root.textContent).toContain('2/16'));
+  expect(root.textContent).not.toContain('已过期');
+});

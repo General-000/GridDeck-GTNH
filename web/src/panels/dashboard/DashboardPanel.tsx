@@ -56,8 +56,65 @@ interface ActiveCpuJob {
   suspended: boolean;
 }
 
+interface AeListedNet {
+  bridgeId: string;
+  active?: boolean;
+  powered?: boolean;
+  entryCount: number;
+}
+
+interface AeNetworkCounts {
+  online: number;
+  offline: number;
+  stale: number;
+  unknown: number;
+  total: number;
+}
+
+function classifyAeNetworks(
+  reportedNetworks: NonNullable<VitalsPayload['networks']>,
+  listedAeNetworks: AeListedNet[]
+): AeNetworkCounts {
+  const repById = new Map<string, NonNullable<VitalsPayload['networks']>[number]>();
+  for (const n of reportedNetworks) {
+    if (n.sourceExt && n.sourceExt !== 'ae') continue;
+    const id = (n.networkId || '').trim();
+    if (id) repById.set(id, n);
+  }
+  const lstById = new Map<string, AeListedNet>();
+  for (const a of listedAeNetworks) {
+    const id = (a.bridgeId || '').trim();
+    if (id) lstById.set(id, a);
+  }
+  const allIds = new Set<string>([...repById.keys(), ...lstById.keys()]);
+  let online = 0;
+  let offline = 0;
+  let stale = 0;
+  let unknown = 0;
+
+  for (const id of allIds) {
+    const rep = repById.get(id);
+    const lst = lstById.get(id);
+    const listedExplicitOffline = lst !== undefined && (lst.active === false || lst.powered === false);
+    const reportedExplicitOffline =
+      rep !== undefined && !rep.stale && Boolean(rep.status) && rep.status !== 'healthy' && rep.status !== 'unknown';
+
+    if (listedExplicitOffline || reportedExplicitOffline) {
+      offline++;
+    } else if (rep?.stale) {
+      stale++;
+    } else if (lst?.active === true || rep?.status === 'healthy') {
+      online++;
+    } else {
+      unknown++;
+    }
+  }
+  return { online, offline, stale, unknown, total: allIds.size };
+}
+
 interface AeSummary {
   networks: number;
+  networkEntries: AeListedNet[];
   entries: number;
   busyCpus: number;
   totalCpus: number;
@@ -340,8 +397,11 @@ export default function DashboardPanel({
   onUpdatePrefs
 }: DashboardProps) {
   const [vitals, setVitals] = useState<VitalsPayload | null>(null);
+  const [vitalsLastOkAt, setVitalsLastOkAt] = useState(0);
+  const [vitalsFailed, setVitalsFailed] = useState(false);
   const [aeSummary, setAeSummary] = useState<AeSummary>({
     networks: 0,
+    networkEntries: [],
     entries: 0,
     busyCpus: 0,
     totalCpus: 0,
@@ -504,9 +564,15 @@ export default function DashboardPanel({
               if (mountedRef.current && vRes.payload) {
                 snap.vitals = vRes.payload as VitalsPayload;
                 setVitals(snap.vitals);
+                setVitalsLastOkAt(Date.now());
+                setVitalsFailed(false);
+              } else if (mountedRef.current) {
+                setVitalsFailed(true);
+                degraded.push('Vitals');
               }
             } catch (err) {
               console.warn('[Dashboard] platform.vitals failed:', err);
+              if (mountedRef.current) setVitalsFailed(true);
               degraded.push('Vitals');
             }
           })()
@@ -519,9 +585,14 @@ export default function DashboardPanel({
             try {
               const nRes = await socket.request('ext.ae.networks.list', {}, 5000);
               const p = asRec(nRes.payload);
-              const nets = asArr(p.networks).map((n) => {
+              const nets: AeListedNet[] = asArr(p.networks).map((n) => {
                 const r = asRec(n);
-                return { bridgeId: asStr(r.bridgeId), entryCount: asNum(r.entryCount, 0) };
+                return {
+                  bridgeId: asStr(r.bridgeId),
+                  active: r.active === undefined ? undefined : Boolean(r.active),
+                  powered: r.powered === undefined ? undefined : Boolean(r.powered),
+                  entryCount: asNum(r.entryCount, 0)
+                };
               });
               const aeNetworks = nets.length;
               const aeEntries = nets.reduce((acc, n) => acc + n.entryCount, 0);
@@ -559,6 +630,7 @@ export default function DashboardPanel({
               if (mountedRef.current) {
                 setAeSummary((prev) => ({
                   networks: aeNetworks,
+                  networkEntries: nets,
                   entries: aeEntries,
                   busyCpus: needAeCpu ? aeBusyCpus : prev.busyCpus,
                   totalCpus: needAeCpu ? aeTotalCpus : prev.totalCpus,
@@ -702,10 +774,12 @@ export default function DashboardPanel({
       if (mountedRef.current) {
         const now = Date.now();
         setDegradedSources(degraded);
-        setLastUpdatedAt(now);
+        if (degraded.length < tasks.length) {
+          setLastUpdatedAt(now);
+        }
 
-        // Append rolling telemetry sample from this poll tick (last 16 samples, zero extra RPCs)
-        const vSnap = snap.vitals ?? vitalsRef.current;
+        // Only append to rolling history when THIS poll tick returned fresh vitals (D1: never append stale cached samples)
+        const vSnap = snap.vitals;
         if (vSnap) {
           const gtSnap = snap.gtPower ?? gtSummaryRef.current;
           const tpsSample = Number(Math.max(0, Math.min(20, vSnap.tps)).toFixed(2));
@@ -951,16 +1025,33 @@ export default function DashboardPanel({
     return 'badge b-err';
   }
 
-  // Computed metrics shared by Classic & Bento views
-  const tpsVal = vitals ? vitals.tps : 20.0;
-  const msptVal = vitals ? vitals.mspt : 0.0;
-  const heapPct = vitals ? Math.min(100, Math.round((vitals.heapUsedMb / Math.max(1, vitals.heapMaxMb)) * 100)) : 0;
-  const tpsTier = tpsVal >= 19 ? 'tier-ok' : tpsVal >= 15 ? 'tier-warn' : 'tier-err';
-  const tpsColorCls = tpsVal >= 19 ? 'c-ok' : tpsVal >= 15 ? 'c-warn' : 'c-err';
-  const heapBarColor = heapPct >= 85 ? 'var(--red)' : heapPct >= 70 ? 'var(--amber)' : 'var(--green)';
-  const vitalsHealthPct = computeVitalsHealth(tpsVal, msptVal);
+  // Computed metrics shared by Classic & Bento views (D1: never fabricate healthy defaults when vitals are absent)
+  const hasVitals = vitals !== null;
+  const vitalsStale = hasVitals && vitalsFailed;
+  const tpsVal = hasVitals ? vitals.tps : null;
+  const msptVal = hasVitals ? vitals.mspt : null;
+  const heapPct = hasVitals
+    ? Math.min(100, Math.round((vitals.heapUsedMb / Math.max(1, vitals.heapMaxMb)) * 100))
+    : null;
+  const tpsTier = !hasVitals ? 'tier-warn' : vitals.tps >= 19 ? 'tier-ok' : vitals.tps >= 15 ? 'tier-warn' : 'tier-err';
+  const tpsColorCls = !hasVitals ? 'muted' : vitals.tps >= 19 ? 'c-ok' : vitals.tps >= 15 ? 'c-warn' : 'c-err';
+  const heapBarColor =
+    heapPct === null
+      ? 'var(--muted)'
+      : heapPct >= 85
+        ? 'var(--red)'
+        : heapPct >= 70
+          ? 'var(--amber)'
+          : 'var(--green)';
+  const vitalsHealthPct = hasVitals ? computeVitalsHealth(vitals.tps, vitals.mspt) : null;
   const vitalsHealthColor =
-    vitalsHealthPct >= 85 ? 'var(--green)' : vitalsHealthPct >= 60 ? 'var(--amber)' : 'var(--red)';
+    vitalsHealthPct === null
+      ? 'var(--muted)'
+      : vitalsHealthPct >= 85
+        ? 'var(--green)'
+        : vitalsHealthPct >= 60
+          ? 'var(--amber)'
+          : 'var(--red)';
 
   const gtHasWireless = gtSummary.wirelessAvailable && gtSummary.wirelessEu !== '0';
   const gtNetEut = gtHasWireless ? gtSummary.wirelessDeltaEut : gtSummary.lscInputEut - gtSummary.lscOutputEut;
@@ -988,12 +1079,10 @@ export default function DashboardPanel({
   const extHealthPct = totalExtsCount > 0 ? Math.round((enabledExtsCount / totalExtsCount) * 100) : 0;
 
   const reportedNetworks = vitals?.networks || [];
-  const aeNetsReported = reportedNetworks.filter((n) => !n.sourceExt || n.sourceExt === 'ae');
-  const aeOnlineNets = Math.max(
-    aeSummary.networks,
-    aeNetsReported.filter((n) => n.status === 'healthy' && !n.stale).length
-  );
-  const aeOfflineNets = aeNetsReported.filter((n) => n.status !== 'healthy' || n.stale).length;
+  const aeNetCounts = classifyAeNetworks(reportedNetworks, aeSummary.networkEntries);
+  const aeOnlineNets = aeNetCounts.online;
+  const aeOfflineNets = aeNetCounts.offline;
+  const aeStaleNets = aeNetCounts.stale;
   const aeIdleCpus = Math.max(0, aeSummary.totalCpus - aeSummary.busyCpus);
 
   const selectedNetMeta =
@@ -1026,35 +1115,50 @@ export default function DashboardPanel({
           <div class="gd-kpi-grid gd-kpi-4">
             <div class="gd-kpi-mini">
               <div class="gd-kpi-label">TPS</div>
-              <div class={`gd-kpi-val ${tpsColorCls}`}>{tpsVal.toFixed(1)}</div>
+              <div class={`gd-kpi-val ${tpsColorCls}`}>{tpsVal !== null ? tpsVal.toFixed(1) : '—'}</div>
             </div>
             <div class="gd-kpi-mini">
               <div class="gd-kpi-label">MSPT</div>
-              <div class={`gd-kpi-val ${msptVal < 35 ? 'c-ok' : msptVal < 48 ? 'c-warn' : 'c-err'}`}>
-                {msptVal.toFixed(1)}
-                <span class="gd-kpi-unit">ms</span>
+              <div
+                class={`gd-kpi-val ${
+                  msptVal === null ? 'muted' : msptVal < 35 ? 'c-ok' : msptVal < 48 ? 'c-warn' : 'c-err'
+                }`}
+              >
+                {msptVal !== null ? (
+                  <>
+                    {msptVal.toFixed(1)}
+                    <span class="gd-kpi-unit">ms</span>
+                  </>
+                ) : (
+                  '—'
+                )}
               </div>
             </div>
             <div class="gd-kpi-mini">
               <div class="gd-kpi-label">{isEn ? 'Sessions' : '在线会话'}</div>
-              <div class="gd-kpi-val">{vitals?.activeSessions ?? 0}</div>
+              <div class="gd-kpi-val">{hasVitals ? vitals.activeSessions : '—'}</div>
             </div>
             <div class="gd-kpi-mini">
               <div class="gd-kpi-label">{isEn ? 'Uptime' : '运行时长'}</div>
               <div class="gd-kpi-val" style="font-size:1.21rem">
-                {fmtUptime(vitals?.uptimeSeconds ?? 0, isEn)}
+                {hasVitals ? fmtUptime(vitals.uptimeSeconds, isEn) : '—'}
               </div>
             </div>
           </div>
           <div style="margin-top:11px">
             <div class="row" style="justify-content:space-between;margin-bottom:4px">
-              <span class="muted">{isEn ? 'JVM Heap' : 'JVM 堆内存'}</span>
+              <span class="muted">
+                {isEn ? 'JVM Heap' : 'JVM 堆内存'}
+                {vitalsStale && vitalsLastOkAt > 0
+                  ? tr(lang, ` · 已过期 (${formatTime(vitalsLastOkAt)})`, ` · Stale (${formatTime(vitalsLastOkAt)})`)
+                  : ''}
+              </span>
               <span class="mono-sm" style="color:var(--text)">
-                {vitals ? `${vitals.heapUsedMb} / ${vitals.heapMaxMb} MB (${heapPct}%)` : '—'}
+                {hasVitals && heapPct !== null ? `${vitals.heapUsedMb} / ${vitals.heapMaxMb} MB (${heapPct}%)` : '—'}
               </span>
             </div>
             <div class="ae-progress-track">
-              <div class="ae-progress-fill" style={segmentedBarStyle(heapPct, heapBarColor)} />
+              <div class="ae-progress-fill" style={segmentedBarStyle(heapPct ?? 0, heapBarColor)} />
             </div>
           </div>
         </div>
@@ -1177,7 +1281,7 @@ export default function DashboardPanel({
           <div class="gd-kpi-grid gd-kpi-2">
             <div class="gd-kpi-mini">
               <div class="gd-kpi-label">{isEn ? 'AE Bridges' : '在线 AE 网络'}</div>
-              <div class="gd-kpi-val c-cyan">{aeSummary.networks}</div>
+              <div class="gd-kpi-val c-cyan">{aeOnlineNets}</div>
             </div>
             <div class="gd-kpi-mini">
               <div class="gd-kpi-label">{isEn ? 'Indexed Types' : '已索引种类'}</div>
@@ -1618,19 +1722,23 @@ export default function DashboardPanel({
   // Bento Visual Cockpit View (`prefs.dashboardStyle === 'bento'`)
   // ============================================================================
   if (isBento) {
-    const msptSeries = history.msptHistory.length > 0 ? history.msptHistory : [msptVal];
-    const tpsSeries = history.tpsHistory.length > 0 ? history.tpsHistory : [tpsVal];
-    const heapSeries = history.heapHistory.length > 0 ? history.heapHistory : [heapPct];
-    const powerSeries = history.powerNetHistory.length > 0 ? history.powerNetHistory : [gtNetEut];
+    const msptSeries = history.msptHistory;
+    const tpsSeries = history.tpsHistory;
+    const heapSeries = history.heapHistory;
+    const powerSeries = history.powerNetHistory.length > 0 ? history.powerNetHistory : gtSummary.loaded ? [gtNetEut] : [];
     const seriesLabels =
       history.labels.length > 0 ? history.labels : [lastUpdatedAt > 0 ? formatTime(lastUpdatedAt) : '--:--'];
 
-    const msptColor = msptVal < 35 ? 'var(--green)' : msptVal < 48 ? 'var(--amber)' : 'var(--red)';
+    const msptColor =
+      msptVal === null ? 'var(--muted)' : msptVal < 35 ? 'var(--green)' : msptVal < 48 ? 'var(--amber)' : 'var(--red)';
 
-    // AE2 Donut segments: Online vs Offline networks + Busy vs Idle CPUs
+    // AE2 Donut segments: Online / Offline / Stale networks + Busy / Idle CPUs (D3: each network counted once)
     const aeDonutSegments: RingDonutSegment[] = [
       { label: tr(lang, '在线网络', 'Online Nets'), value: aeOnlineNets, color: 'var(--cyan)' },
       { label: tr(lang, '离线网络', 'Offline Nets'), value: aeOfflineNets, color: 'var(--red)' },
+      ...(aeStaleNets > 0
+        ? [{ label: tr(lang, '过期网络', 'Stale Nets'), value: aeStaleNets, color: 'var(--amber)' }]
+        : []),
       { label: tr(lang, '繁忙 CPU', 'Busy CPUs'), value: aeSummary.busyCpus, color: 'var(--accent)' },
       { label: tr(lang, '空闲 CPU', 'Idle CPUs'), value: aeIdleCpus, color: 'var(--green)' }
     ];
@@ -1745,9 +1853,10 @@ export default function DashboardPanel({
       trendMetric === 'tps'
         ? {
             values: tpsSeries,
-            color: tpsVal >= 19 ? 'var(--green)' : tpsVal >= 15 ? 'var(--amber)' : 'var(--red)',
+            color:
+              tpsVal === null ? 'var(--muted)' : tpsVal >= 19 ? 'var(--green)' : tpsVal >= 15 ? 'var(--amber)' : 'var(--red)',
             unit: 'TPS',
-            headline: `${tpsVal.toFixed(2)} TPS`,
+            headline: tpsVal !== null ? `${tpsVal.toFixed(2)} TPS` : tr(lang, '暂无数据', 'No Data'),
             sub: tr(lang, '目标 20.0 TPS · 最近 16 次遥测采样', 'Target 20.0 TPS · Last 16 live samples')
           }
         : trendMetric === 'heap'
@@ -1755,29 +1864,34 @@ export default function DashboardPanel({
               values: heapSeries,
               color: heapBarColor,
               unit: '%',
-              headline: vitals ? `${vitals.heapUsedMb} / ${vitals.heapMaxMb} MB (${heapPct}%)` : `${heapPct}%`,
+              headline:
+                hasVitals && heapPct !== null
+                  ? `${vitals.heapUsedMb} / ${vitals.heapMaxMb} MB (${heapPct}%)`
+                  : tr(lang, '暂无数据', 'No Data'),
               sub: tr(lang, 'JVM 堆内存占用率实时轨迹', 'Live JVM heap occupancy trajectory')
             }
           : trendMetric === 'power'
             ? {
                 values: powerSeries,
-                color: gtNetEut >= 0 ? 'var(--green)' : 'var(--red)',
+                color: gtSummary.loaded ? (gtNetEut >= 0 ? 'var(--green)' : 'var(--red)') : 'var(--muted)',
                 unit: 'EU/t',
-                headline: formatNumRate(gtNetEut, 'EU/t', true),
+                headline: gtSummary.loaded ? formatNumRate(gtNetEut, 'EU/t', true) : tr(lang, '暂无数据', 'No Data'),
                 sub: tr(lang, 'GT5U 无线电网 / LSC 净功率变化率', 'GT5U wireless / LSC net power delta')
               }
             : {
                 values: msptSeries,
                 color: msptColor,
                 unit: 'ms',
-                headline: `${msptVal.toFixed(2)} ms`,
+                headline: msptVal !== null ? `${msptVal.toFixed(2)} ms` : tr(lang, '暂无数据', 'No Data'),
                 sub: tr(lang, '50 ms 单 Tick 预算内越低越流畅', 'Lower is smoother within 50 ms tick budget')
               };
 
     // Stacked tick-budget & subsystem breakdown bars (all scaled 0..100%)
-    const tickMs = vitals?.lastTickUsedMs ?? 0;
-    const worldTickPct = Math.min(100, Math.round((Math.max(0, msptVal - tickMs) / 50) * 100));
-    const gdTickPct = Math.min(100, Math.round((tickMs / 50) * 100));
+    const tickMs = hasVitals ? vitals.lastTickUsedMs : 0;
+    const msptNum = msptVal ?? 0;
+    const heapNum = heapPct ?? 0;
+    const worldTickPct = hasVitals ? Math.min(100, Math.round((Math.max(0, msptNum - tickMs) / 50) * 100)) : 0;
+    const gdTickPct = hasVitals ? Math.min(100, Math.round((tickMs / 50) * 100)) : 0;
     const cpuUtilPct =
       aeSummary.totalCpus > 0 ? Math.min(100, Math.round((aeSummary.busyCpus / aeSummary.totalCpus) * 100)) : 0;
     const gtRunPct =
@@ -1788,8 +1902,8 @@ export default function DashboardPanel({
       gtSummary.machinesTotal > 0
         ? Math.min(100, Math.round((gtSummary.machinesIssue / gtSummary.machinesTotal) * 100))
         : 0;
-    const tasksLoadPct = Math.min(100, (vitals?.tasksThisTick ?? 0) * 6);
-    const queueBacklogPct = Math.min(100, (vitals?.queueDepth ?? 0) * 6);
+    const tasksLoadPct = hasVitals ? Math.min(100, vitals.tasksThisTick * 6) : 0;
+    const queueBacklogPct = hasVitals ? Math.min(100, vitals.queueDepth * 6) : 0;
     const extFaultPct = totalExtsCount > 0 ? Math.round((faultedExtsCount / totalExtsCount) * 100) : 0;
 
     const subsystemBars: CapsuleBarItem[] = [
@@ -1797,16 +1911,20 @@ export default function DashboardPanel({
         label: 'Tick',
         value: worldTickPct,
         secondary: gdTickPct,
-        active: worldTickPct + gdTickPct >= 75,
+        active: hasVitals && worldTickPct + gdTickPct >= 75,
         color: msptColor,
-        tooltip: `World ${Math.max(0, msptVal - tickMs).toFixed(1)} ms + GridDeck ${tickMs.toFixed(2)} ms / 50 ms`
+        tooltip: hasVitals
+          ? `World ${Math.max(0, msptNum - tickMs).toFixed(1)} ms + GridDeck ${tickMs.toFixed(2)} ms / 50 ms`
+          : tr(lang, 'Tick 数据未知', 'Tick telemetry unavailable')
       },
       {
         label: 'Heap',
-        value: heapPct,
-        active: heapPct >= 80,
+        value: heapNum,
+        active: hasVitals && heapNum >= 80,
         color: heapBarColor,
-        tooltip: `${tr(lang, 'JVM 堆内存', 'JVM Heap')}: ${heapPct}%`
+        tooltip: hasVitals
+          ? `${tr(lang, 'JVM 堆内存', 'JVM Heap')}: ${heapNum}%`
+          : tr(lang, '堆内存数据未知', 'Heap telemetry unavailable')
       },
       {
         label: 'CPU',
@@ -1983,37 +2101,75 @@ export default function DashboardPanel({
               </div>
               <button
                 type="button"
-                class={`badge ${vitalsHealthPct >= 85 ? 'b-ok' : vitalsHealthPct >= 60 ? 'b-warn' : 'b-err'}`}
+                class={`badge ${
+                  !hasVitals
+                    ? vitalsFailed
+                      ? 'b-warn'
+                      : ''
+                    : vitalsStale
+                      ? 'b-warn'
+                      : vitalsHealthPct! >= 85
+                        ? 'b-ok'
+                        : vitalsHealthPct! >= 60
+                          ? 'b-warn'
+                          : 'b-err'
+                }`}
                 style="cursor:pointer"
                 onClick={tile1Click}
-                title={hello.user.op ? tr(lang, '进入性能诊断', 'Open Diagnostics') : tr(lang, '刷新遥测', 'Refresh Vitals')}
+                title={
+                  vitalsStale && vitalsLastOkAt > 0
+                    ? tr(
+                        lang,
+                        `最近刷新失败，显示上次成功采样 (${formatTime(vitalsLastOkAt)})`,
+                        `Latest poll failed; showing last OK sample (${formatTime(vitalsLastOkAt)})`
+                      )
+                    : hello.user.op
+                      ? tr(lang, '进入性能诊断', 'Open Diagnostics')
+                      : tr(lang, '刷新遥测', 'Refresh Vitals')
+                }
               >
-                {vitalsHealthPct >= 85
-                  ? tr(lang, '流畅', 'Healthy')
-                  : vitalsHealthPct >= 60
-                    ? tr(lang, '波动', 'Fair')
-                    : tr(lang, '过载', 'Heavy')}
+                {!hasVitals
+                  ? vitalsFailed
+                    ? tr(lang, '暂无数据', 'No Data')
+                    : tr(lang, '采样中', 'Loading')
+                  : vitalsStale
+                    ? tr(lang, `已过期 ${formatTime(vitalsLastOkAt)}`, `Stale ${formatTime(vitalsLastOkAt)}`)
+                    : vitalsHealthPct! >= 85
+                      ? tr(lang, '流畅', 'Healthy')
+                      : vitalsHealthPct! >= 60
+                        ? tr(lang, '波动', 'Fair')
+                        : tr(lang, '过载', 'Heavy')}
               </button>
             </div>
 
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
               <div style="min-width:0">
                 <div class={`gd-bento-kpi-xl ${tpsColorCls}`}>
-                  {tpsVal.toFixed(1)}
-                  <span class="gd-kpi-unit" style="font-size:0.86rem">
-                    TPS
-                  </span>
+                  {tpsVal !== null ? (
+                    <>
+                      {tpsVal.toFixed(1)}
+                      <span class="gd-kpi-unit" style="font-size:0.86rem">
+                        TPS
+                      </span>
+                    </>
+                  ) : (
+                    '—'
+                  )}
                 </div>
                 <div class="muted mono-sm" style="margin-top:4px;font-size:0.84rem">
-                  {msptVal.toFixed(1)} ms · {tr(lang, '堆', 'Heap')} {heapPct}%
+                  {hasVitals && msptVal !== null && heapPct !== null
+                    ? `${msptVal.toFixed(1)} ms · ${tr(lang, '堆', 'Heap')} ${heapPct}%`
+                    : vitalsFailed
+                      ? tr(lang, '遥测暂无数据', 'Telemetry unavailable')
+                      : tr(lang, '等待遥测采样…', 'Waiting for sample…')}
                 </div>
                 <div class="muted" style="font-size:0.8rem;margin-top:2px">
-                  {vitals ? `${vitals.heapUsedMb} / ${vitals.heapMaxMb} MB` : '—'}
+                  {hasVitals ? `${vitals.heapUsedMb} / ${vitals.heapMaxMb} MB` : '—'}
                 </div>
               </div>
               <SemiGauge
-                percent={vitalsHealthPct}
-                valueText={`${vitalsHealthPct}%`}
+                percent={vitalsHealthPct ?? 0}
+                valueText={vitalsHealthPct !== null ? `${vitalsHealthPct}%` : '—'}
                 label={tr(lang, '健康度', 'Health')}
                 color={vitalsHealthColor}
                 size={112}
@@ -2080,6 +2236,15 @@ export default function DashboardPanel({
                   </span>
                   <strong class="mono-sm">{aeOfflineNets}</strong>
                 </div>
+                {aeStaleNets > 0 && (
+                  <div class="row" style="justify-content:space-between;font-size:0.84rem">
+                    <span class="row" style="gap:5px">
+                      <span style="width:8px;height:8px;border-radius:99px;background:var(--amber);display:inline-block" />
+                      <span class="muted">{tr(lang, '过期网络', 'Stale')}</span>
+                    </span>
+                    <strong class="mono-sm">{aeStaleNets}</strong>
+                  </div>
+                )}
                 <div class="row" style="justify-content:space-between;font-size:0.84rem">
                   <span class="row" style="gap:5px">
                     <span style="width:8px;height:8px;border-radius:99px;background:var(--accent);display:inline-block" />
@@ -2327,24 +2492,54 @@ export default function DashboardPanel({
                 onClick={tile1Click}
                 onKeyDown={(e) => onTileKeyDown(e, tile1Click)}
                 style={`margin-bottom:0;padding:9px 12px;cursor:pointer;border-left:3.5px solid ${
-                  tpsVal >= 19 ? 'var(--green)' : tpsVal >= 15 ? 'var(--amber)' : 'var(--red)'
+                  !hasVitals || vitalsStale
+                    ? 'var(--amber)'
+                    : vitals.tps >= 19
+                      ? 'var(--green)'
+                      : vitals.tps >= 15
+                        ? 'var(--amber)'
+                        : 'var(--red)'
                 };background:${
-                  tpsVal >= 19
-                    ? 'rgba(61, 214, 140, 0.11)'
-                    : tpsVal >= 15
-                      ? 'rgba(240, 173, 56, 0.13)'
-                      : 'rgba(239, 100, 97, 0.13)'
+                  !hasVitals || vitalsStale
+                    ? 'rgba(240, 173, 56, 0.12)'
+                    : vitals.tps >= 19
+                      ? 'rgba(61, 214, 140, 0.11)'
+                      : vitals.tps >= 15
+                        ? 'rgba(240, 173, 56, 0.13)'
+                        : 'rgba(239, 100, 97, 0.13)'
                 }`}
               >
                 <span class="gd-status-strip-item" style="font-weight:600">
-                  {tpsVal >= 19
-                    ? tr(lang, '服务端主循环运行平稳', 'Server Tick Loop Nominal')
-                    : tpsVal >= 15
-                      ? tr(lang, '服务端 TPS 轻度波动', 'Server TPS Slight Dip')
-                      : tr(lang, '服务端 TPS 过载告警', 'Server TPS Overloaded')}
+                  {!hasVitals
+                    ? vitalsFailed
+                      ? tr(lang, '服务端主循环遥测暂无数据', 'Server Tick Telemetry Unavailable')
+                      : tr(lang, '正在获取服务端主循环遥测…', 'Loading Server Telemetry…')
+                    : vitalsStale
+                      ? tr(
+                          lang,
+                          `服务端主循环读数已过期（最后成功 ${formatTime(vitalsLastOkAt)}）`,
+                          `Server Telemetry Stale (Last OK ${formatTime(vitalsLastOkAt)})`
+                        )
+                      : vitals.tps >= 19
+                        ? tr(lang, '服务端主循环运行平稳', 'Server Tick Loop Nominal')
+                        : vitals.tps >= 15
+                          ? tr(lang, '服务端 TPS 轻度波动', 'Server TPS Slight Dip')
+                          : tr(lang, '服务端 TPS 过载告警', 'Server TPS Overloaded')}
                 </span>
-                <span class={`gd-pill ${tpsVal >= 19 ? 'pill-ok' : tpsVal >= 15 ? 'pill-warn' : 'pill-err'}`}>
-                  {tpsVal.toFixed(1)} TPS · {msptVal.toFixed(1)} ms
+                <span
+                  class={`gd-pill ${
+                    !hasVitals || vitalsStale
+                      ? 'pill-warn'
+                      : vitals.tps >= 19
+                        ? 'pill-ok'
+                        : vitals.tps >= 15
+                          ? 'pill-warn'
+                          : 'pill-err'
+                  }`}
+                >
+                  {hasVitals && msptVal !== null
+                    ? `${vitals.tps.toFixed(1)} TPS · ${msptVal.toFixed(1)} ms`
+                    : tr(lang, '暂无数据', 'No Data')}
                 </span>
               </div>
 
@@ -2556,14 +2751,28 @@ export default function DashboardPanel({
             </span>
           </div>
           <div class={`gd-gauge-main ${tpsColorCls}`}>
-            {tpsVal.toFixed(1)}
-            <span class="gd-kpi-unit">TPS</span>
+            {tpsVal !== null ? (
+              <>
+                {tpsVal.toFixed(1)}
+                <span class="gd-kpi-unit">TPS</span>
+              </>
+            ) : (
+              tr(lang, '暂无数据', 'No Data')
+            )}
           </div>
           <div class="gd-gauge-sub">
-            {msptVal.toFixed(1)} MSPT · {isEn ? 'Heap' : '堆内存'} {heapPct}%
+            {hasVitals && msptVal !== null && heapPct !== null
+              ? `${msptVal.toFixed(1)} MSPT · ${isEn ? 'Heap' : '堆内存'} ${heapPct}%${
+                  vitalsStale && vitalsLastOkAt > 0
+                    ? tr(lang, ` · 已过期 ${formatTime(vitalsLastOkAt)}`, ` · Stale ${formatTime(vitalsLastOkAt)}`)
+                    : ''
+                }`
+              : vitalsFailed
+                ? tr(lang, '遥测读取失败', 'Telemetry failed')
+                : tr(lang, '等待采样…', 'Loading…')}
           </div>
           <div class="ae-progress-track" style="height:4px;margin-top:5px">
-            <div class="ae-progress-fill" style={segmentedBarStyle(heapPct, heapBarColor)} />
+            <div class="ae-progress-fill" style={segmentedBarStyle(heapPct ?? 0, heapBarColor)} />
           </div>
         </div>
 
@@ -2603,8 +2812,8 @@ export default function DashboardPanel({
           <div class="gd-gauge-sub">
             {activeExtIds.has('ae')
               ? isEn
-                ? `${aeSummary.busyCpus}/${aeSummary.totalCpus} CPU · ${aeSummary.networks} online net`
-                : `${aeSummary.busyCpus}/${aeSummary.totalCpus} CPU · ${aeSummary.networks} 个在线网络`
+                ? `${aeSummary.busyCpus}/${aeSummary.totalCpus} CPU · ${aeOnlineNets} online net`
+                : `${aeSummary.busyCpus}/${aeSummary.totalCpus} CPU · ${aeOnlineNets} 个在线网络`
               : isEn
                 ? 'AE2 extension offline'
                 : 'AE2 扩展未启用'}

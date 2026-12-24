@@ -13,8 +13,8 @@
 | **GD-01** | **P0** | 任务报超时失败后，排队中的 AE 扣料仍在下一 Tick 执行；执行中超时防重入与部分退款差额核算 | W1–W4 | `ContractBus.java` · `QuestCoordinatorService.java` | 本提交 | 通过（5 项新增 + 222 项既有全绿） | 待实机 | `[~]` |
 | **GD-02** | **P1** | 切换 AE 网络或刷新详情后，任务多选一奖励被重置为索引 0 | U1 | `QuestbookPanel.tsx` | 本提交 | 通过（4 项新增 + 24 项既有全绿） | 待复查 | `[x]` |
 | **GD-03** | **P1** | 计划器超过 512 个查询键被 AE 上限静默截断，误报缺货；局部失败未区分未知与零库存 | D2 | `PlannerService.java` · `AeNetworkManager.java` · `PlannerPanel.tsx` | 本提交 | 通过（6 项 Java + 1 项前端新增全绿） | 待复查 | `[x]` |
-| **GD-04** | **P1** | 首次 `platform.vitals` 读取失败，Bento 驾驶舱仍显示 20 TPS / 100% 健康度 / 运行平稳 | D1 | `DashboardPanel.tsx` | 待修复 | 失败（复现） | 不适用/待复查 | `[ ]` |
-| **GD-05** | **P1** | 单个已失败的 AE 网络同时被计入在线 1 和离线 1 | D3 | `DashboardPanel.tsx` | 待修复 | 失败（复现） | 不适用/待复查 | `[ ]` |
+| **GD-04** | **P1** | 首次 `platform.vitals` 读取失败，Bento 驾驶舱仍显示 20 TPS / 100% 健康度 / 运行平稳 | D1 | `DashboardPanel.tsx` | 本提交 | 通过（3 项新增 + 全量 35 项全绿） | 待复查 | `[x]` |
+| **GD-05** | **P1** | 单个已失败的 AE 网络同时被计入在线 1 和离线 1 | D3 | `DashboardPanel.tsx` | 本提交 | 通过（3 项新增 + 全量 35 项全绿） | 待复查 | `[x]` |
 | **GD-06** | **P1** | AI 副驾驶按对象解析 `metrics.alerts` 字符串数组，漏掉 JVM 简报告警并退化为 GT 故障数 | D4–D5 | `AiToolOrchestrator.java` · `AiCopilotDrawer.tsx` | 待修复 | 失败（复现） | 不适用/待复查 | `[ ]` |
 | **GD-07** | **P2** | 从经典侧栏/悬浮 Dock 切换到顶部导航后，设置页未提交 JSON 输入被卸载清空 | U2 | `App.tsx` | 待修复 | 失败（复现） | 不适用/待复查 | `[ ]` |
 
@@ -72,23 +72,23 @@
 ### GD-04（P1 · 仪表盘首次失败禁止伪造健康默认值）
 ```text
 编号与适用条款    GD-04 · D1
-基线 → 修复提交   4cf4c03 → 待修复
-影响范围与复现    DashboardPanel.tsx 默认读数与历史采样
-预期值 / 实际值   预期：首次读取失败显示暂无数据/未知，不出现 20.0 TPS / 100% 健康度 / 运行平稳；连续失败不追加旧样本。实际：首次失败显示 20.0 TPS、健康度 100%、运行平稳。
-自动化命令与结果  未测
-实机环境与结果    未测
-剩余风险与回退    待修复后补充
+基线 → 修复提交   4cf4c03 → fix(gd-04/gd-05)
+影响范围与复现    DashboardPanel.tsx vitals 状态、历史采样与经典/Bento 视图
+预期值 / 实际值   修复前：首次失败仍显示 20.0 TPS、健康度 100%、服务端主循环运行平稳，后续失败继续把旧读数追加进历史曲线。修复后：首次失败显示“暂无数据”与“—”，不出现 20 TPS/100%/运行平稳；后续失败标明“已过期”与最后成功时间且不追加重复样本；恢复后清除过期标记并继续采样。
+自动化命令与结果  npm --prefix web run typecheck && npm --prefix web test → 通过（DashboardTelemetry.test.tsx 6/6 + 全量 35/35 全绿）
+实机环境与结果    未测（已用真实 DashboardPanel 与模拟 RPC 全覆盖）
+剩余风险与回退    仅本提交独立可 git revert。
 ```
 
 ### GD-05（P1 · AE 网络按 ID 合并去重单次归类）
 ```text
 编号与适用条款    GD-05 · D3
-基线 → 修复提交   4cf4c03 → 待修复
-影响范围与复现    DashboardPanel.tsx AE 网络在线/离线计数
-预期值 / 实际值   预期：单个健康网络显示在线 1 离线 0；单个失败网络显示在线 0 离线 1；过期单列。实际：单个失败网络同时显示在线 1、离线 1。
-自动化命令与结果  未测
-实机环境与结果    未测
-剩余风险与回退    待修复后补充
+基线 → 修复提交   4cf4c03 → fix(gd-04/gd-05)
+影响范围与复现    DashboardPanel.tsx classifyAeNetworks + AE 网络计数
+预期值 / 实际值   修复前：单个 failed/active=false 网络同时显示在线 1、离线 1。修复后：按 networkId/bridgeId 合并去重，每个网络只归入唯一互斥状态（在线 / 离线 / 过期 / 未知），健康网络显在线 1 离线 0，失败网络显在线 0 离线 1，过期网络单列为过期 1。
+自动化命令与结果  npm --prefix web run typecheck && npm --prefix web test → 通过（DashboardTelemetry.test.tsx 6/6 + 全量 35/35 全绿）
+实机环境与结果    未测（已用真实 DashboardPanel 与模拟 RPC 全覆盖）
+剩余风险与回退    仅本提交独立可 git revert。
 ```
 
 ### GD-06（P1 · AI 副驾驶解析简报告警字符串数组）
