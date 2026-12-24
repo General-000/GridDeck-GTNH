@@ -15,7 +15,7 @@
 | **GD-03** | **P1** | 计划器超过 512 个查询键被 AE 上限静默截断，误报缺货；局部失败未区分未知与零库存 | D2 | `PlannerService.java` · `AeNetworkManager.java` · `PlannerPanel.tsx` | 本提交 | 通过（6 项 Java + 1 项前端新增全绿） | 待复查 | `[x]` |
 | **GD-04** | **P1** | 首次 `platform.vitals` 读取失败，Bento 驾驶舱仍显示 20 TPS / 100% 健康度 / 运行平稳 | D1 | `DashboardPanel.tsx` | 本提交 | 通过（3 项新增 + 全量 35 项全绿） | 待复查 | `[x]` |
 | **GD-05** | **P1** | 单个已失败的 AE 网络同时被计入在线 1 和离线 1 | D3 | `DashboardPanel.tsx` | 本提交 | 通过（3 项新增 + 全量 35 项全绿） | 待复查 | `[x]` |
-| **GD-06** | **P1** | AI 副驾驶按对象解析 `metrics.alerts` 字符串数组，漏掉 JVM 简报告警并退化为 GT 故障数 | D4–D5 | `AiToolOrchestrator.java` · `AiCopilotDrawer.tsx` | 待修复 | 失败（复现） | 不适用/待复查 | `[ ]` |
+| **GD-06** | **P1** | AI 副驾驶按对象解析 `metrics.alerts` 字符串数组，漏掉 JVM 简报告警并退化为 GT 故障数 | D4–D5 | `AiToolOrchestrator.java` · `AiCopilotDrawer.tsx` | 本提交 | 通过（4 项新增 + 全量 39 项全绿） | 待复查 | `[x]` |
 | **GD-07** | **P2** | 从经典侧栏/悬浮 Dock 切换到顶部导航后，设置页未提交 JSON 输入被卸载清空 | U2 | `App.tsx` | 待修复 | 失败（复现） | 不适用/待复查 | `[ ]` |
 
 ---
@@ -94,12 +94,12 @@
 ### GD-06（P1 · AI 副驾驶解析简报告警字符串数组）
 ```text
 编号与适用条款    GD-06 · D4–D5
-基线 → 修复提交   4cf4c03 → 待修复
-影响范围与复现    AiToolOrchestrator.java + AiCopilotDrawer.tsx
-预期值 / 实际值   预期：堆占用 90% 且简报含 1 条 JVM 告警、GT 故障 0 时，副驾驶显示 1 条简报告警且不漏报、不重复扣分。实际：按对象解析数组失败并退化为 GT 故障数 0，显示活跃告警 0 / 健康评分 100%。
-自动化命令与结果  未测
-实机环境与结果    未测
-剩余风险与回退    待修复后补充
+基线 → 修复提交   4cf4c03 → fix(gd-06)
+影响范围与复现    AiCopilotDrawer.tsx parseBriefingSnapshot + computeBaseHealth + 简报告警卡片
+预期值 / 实际值   修复前：把 metrics.alerts 字符串数组当对象解析失败，又退化取 gt.issueCount=0，导致堆占 90% 时显示活跃告警 0 / 健康评分 100%。修复后：直接解析 metrics.alerts 字符串数组并明确标注“简报告警”与展示告警详情，缺失时显“未知”且关键遥测缺失不给 100%，评分按 TPS/GT 去重不重复扣分。
+自动化命令与结果  npm --prefix web run typecheck && npm --prefix web test → 通过（AiCopilotBriefing.test.tsx 4/4 + 全量 39/39 全绿）
+实机环境与结果    未测（已用 Java AiToolOrchestrator 真实产出字段样例验证组件）
+剩余风险与回退    仅本提交独立可 git revert。
 ```
 
 ### GD-07（P2 · 切换导航布局保留工作区未提交输入）

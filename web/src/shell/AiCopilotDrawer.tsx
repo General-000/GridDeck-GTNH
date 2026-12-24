@@ -30,7 +30,8 @@ interface PersonalEndpointMeta {
 interface BriefingSnapshot {
   tps?: number;
   mspt?: number;
-  activeAlerts?: number;
+  briefingAlerts?: string[];
+  briefingAlertCount?: number;
   gtIssues?: number;
   summaryText: string;
   generatedAt: number;
@@ -134,20 +135,31 @@ function parseBriefingSnapshot(rawPayload: unknown): BriefingSnapshot {
   const metrics = asRec(p.metrics);
   const perf = asRec(metrics.perf ?? metrics.vitals ?? metrics.server);
   const gt = asRec(metrics.gt ?? metrics.power ?? metrics.gtPower);
-  const alerts = asRec(metrics.alerts ?? metrics.alert);
 
   const tps = asOptionalNum(metrics.tps ?? perf.tps ?? metrics.serverTps);
   const mspt = asOptionalNum(metrics.mspt ?? perf.mspt ?? metrics.serverMspt);
-  const activeAlerts = asOptionalNum(
-    metrics.activeAlerts ??
-      metrics.unackedAlerts ??
-      metrics.alertCount ??
-      metrics.alertsCount ??
-      alerts.unackedCount ??
-      alerts.activeCount ??
-      alerts.unacked ??
-      alerts.count
-  );
+
+  // AiToolOrchestrator.buildBaseBriefing emits `metrics.alerts` as List<String> (D4/D5).
+  let briefingAlerts: string[] | undefined;
+  let briefingAlertCount: number | undefined;
+  if (Array.isArray(metrics.alerts)) {
+    briefingAlerts = metrics.alerts
+      .map((item) => (typeof item === 'string' ? item.trim() : asStr(asRec(item).message ?? asRec(item).title, '').trim()))
+      .filter(Boolean);
+    briefingAlertCount = briefingAlerts.length;
+  } else if (metrics.alerts && typeof metrics.alerts === 'object') {
+    const alertObj = asRec(metrics.alerts);
+    const cnt = asOptionalNum(alertObj.unackedCount ?? alertObj.activeCount ?? alertObj.unacked ?? alertObj.count);
+    if (cnt !== undefined) {
+      briefingAlertCount = Math.max(0, Math.round(cnt));
+    }
+  } else {
+    const explicit = asOptionalNum(metrics.briefingAlertCount ?? metrics.alertCount ?? metrics.alertsCount);
+    if (explicit !== undefined) {
+      briefingAlertCount = Math.max(0, Math.round(explicit));
+    }
+  }
+
   const gtIssues = asOptionalNum(
     metrics.gtIssueCount ??
       metrics.gtIssues ??
@@ -155,6 +167,7 @@ function parseBriefingSnapshot(rawPayload: unknown): BriefingSnapshot {
       metrics.machineIssues ??
       metrics.faultyMachines ??
       gt.issueCount ??
+      gt.abnormalMachineCount ??
       gt.issuesCount ??
       gt.faultyMachines ??
       gt.issues
@@ -163,35 +176,59 @@ function parseBriefingSnapshot(rawPayload: unknown): BriefingSnapshot {
   return {
     tps,
     mspt,
-    activeAlerts: activeAlerts !== undefined ? Math.max(0, Math.round(activeAlerts)) : undefined,
+    briefingAlerts,
+    briefingAlertCount,
     gtIssues: gtIssues !== undefined ? Math.max(0, Math.round(gtIssues)) : undefined,
     summaryText: asStr(p.summaryMarkdown ?? p.summary ?? p.markdown, '').trim(),
     generatedAt: asOptionalNum(p.generatedAt) ?? Date.now()
   };
 }
 
+/**
+ * Computes deduplicated base health score from briefing telemetry (D5):
+ * - Returns `score: null` when critical vitals (`tps` and `mspt`) are missing (never returns 100% on missing inputs).
+ * - Deduplicates `briefingAlerts` entries already reflected in TPS or GT issue penalties so one fault is never penalized twice.
+ */
 function computeBaseHealth(snap: BriefingSnapshot | null): {
-  score: number;
+  score: number | null;
   color: string;
   statusZh: string;
   statusEn: string;
 } {
   if (!snap) {
-    return { score: 0, color: 'var(--muted)', statusZh: '待检测', statusEn: 'Pending' };
+    return { score: null, color: 'var(--muted)', statusZh: '待检测', statusEn: 'Pending' };
+  }
+  if (snap.tps === undefined && snap.mspt === undefined) {
+    return { score: null, color: 'var(--muted)', statusZh: '数据不足', statusEn: 'Unknown' };
   }
   let score = 100;
-  if (snap.tps !== undefined && snap.tps < 20) {
+  const hasTpsPenalty = snap.tps !== undefined && snap.tps < 20;
+  if (hasTpsPenalty && snap.tps !== undefined) {
     score -= Math.min(55, (20 - snap.tps) * 4.5);
   }
   if (snap.mspt !== undefined && snap.mspt > 35) {
     score -= Math.min(30, (snap.mspt - 35) * 0.85);
   }
-  if (snap.activeAlerts !== undefined && snap.activeAlerts > 0) {
-    score -= Math.min(25, snap.activeAlerts * 5);
-  }
-  if (snap.gtIssues !== undefined && snap.gtIssues > 0) {
+  const hasGtPenalty = snap.gtIssues !== undefined && snap.gtIssues > 0;
+  if (hasGtPenalty && snap.gtIssues !== undefined) {
     score -= Math.min(25, snap.gtIssues * 4);
   }
+  if (snap.briefingAlerts !== undefined) {
+    let extraAlerts = 0;
+    for (const msg of snap.briefingAlerts) {
+      const coveredByTps = hasTpsPenalty && /\bTPS\b/i.test(msg);
+      const coveredByGt = hasGtPenalty && /(GT\s*机器|GT\s*machines|异常\/维护中\s*GT)/i.test(msg);
+      if (!coveredByTps && !coveredByGt) {
+        extraAlerts++;
+      }
+    }
+    if (extraAlerts > 0) {
+      score -= Math.min(30, extraAlerts * 10);
+    }
+  } else if (snap.briefingAlertCount !== undefined && snap.briefingAlertCount > 0) {
+    score -= Math.min(25, snap.briefingAlertCount * 5);
+  }
+
   const clamped = Math.max(0, Math.min(100, Math.round(score)));
   if (clamped >= 85) {
     return { score: clamped, color: 'var(--green)', statusZh: '运行良好', statusEn: 'Optimal' };
@@ -454,13 +491,20 @@ export function AiCopilotDrawer({
   const health = computeBaseHealth(briefing);
   const tpsVal = briefing?.tps;
   const msptVal = briefing?.mspt;
-  const alertCount = briefing?.activeAlerts ?? briefing?.gtIssues;
+  const briefingAlertCount = briefing?.briefingAlertCount;
+  const briefingAlertItems = briefing?.briefingAlerts || [];
   const tpsColor =
     tpsVal === undefined ? 'var(--muted)' : tpsVal >= 19 ? 'var(--green)' : tpsVal >= 16 ? 'var(--amber)' : 'var(--red)';
   const msptColor =
     msptVal === undefined ? 'var(--muted)' : msptVal <= 35 ? 'var(--green)' : msptVal <= 50 ? 'var(--amber)' : 'var(--red)';
   const alertsColor =
-    alertCount === undefined ? 'var(--muted)' : alertCount === 0 ? 'var(--green)' : alertCount <= 2 ? 'var(--amber)' : 'var(--red)';
+    briefingAlertCount === undefined
+      ? 'var(--muted)'
+      : briefingAlertCount === 0
+        ? 'var(--green)'
+        : briefingAlertCount <= 2
+          ? 'var(--amber)'
+          : 'var(--red)';
 
   const subLabel = !aiEnabled
     ? tr(lang, 'AI 扩展未启用', 'ext.ai disabled')
@@ -596,8 +640,8 @@ export function AiCopilotDrawer({
 
           <div style="display:flex;justify-content:center;padding:2px 0">
             <SemiGauge
-              percent={briefing ? health.score : 0}
-              valueText={briefing ? `${health.score}%` : '--'}
+              percent={health.score !== null ? health.score : 0}
+              valueText={health.score !== null ? `${health.score}%` : '--'}
               label={tr(lang, '健康评分', 'Health')}
               subLabel={subLabel}
               color={health.color}
@@ -605,7 +649,7 @@ export function AiCopilotDrawer({
             />
           </div>
 
-          {/* 3-Stat Strip: TPS / MSPT / Active Alerts */}
+          {/* 3-Stat Strip: TPS / MSPT / Briefing Alerts (D5: separated from GT faults and Alert Center) */}
           <div style="display:grid;grid-template-columns:repeat(3, minmax(0, 1fr));gap:6px">
             <div style="background:var(--slot-bg);border:1px solid var(--border);border-radius:var(--radius-sm, 6px);padding:6px 7px;text-align:center">
               <div class="muted" style="font-size:0.72rem;line-height:1.1">TPS</div>
@@ -621,13 +665,34 @@ export function AiCopilotDrawer({
             </div>
             <div style="background:var(--slot-bg);border:1px solid var(--border);border-radius:var(--radius-sm, 6px);padding:6px 7px;text-align:center">
               <div class="muted" style="font-size:0.72rem;line-height:1.1">
-                {tr(lang, '活跃告警', 'Alerts')}
+                {tr(lang, '简报告警', 'Briefing Alerts')}
               </div>
-              <div class="mono-sm" style={`font-weight:800;font-size:0.92rem;margin-top:2px;color:${alertsColor}`}>
-                {alertCount !== undefined ? String(alertCount) : '--'}
+              <div
+                data-copilot-stat="briefing-alerts"
+                class="mono-sm"
+                style={`font-weight:800;font-size:0.92rem;margin-top:2px;color:${alertsColor}`}
+              >
+                {briefingAlertCount !== undefined
+                  ? String(briefingAlertCount)
+                  : briefing
+                    ? tr(lang, '未知', 'Unknown')
+                    : '--'}
               </div>
             </div>
           </div>
+
+          {briefingAlertItems.length > 0 && (
+            <div style="display:flex;flex-direction:column;gap:4px">
+              {briefingAlertItems.slice(0, 4).map((msg, idx) => (
+                <div
+                  key={`${idx}-${msg}`}
+                  style="font-size:0.76rem;padding:4px 8px;border-radius:var(--radius-sm, 6px);background:rgba(240, 173, 56, 0.12);border:1px solid rgba(240, 173, 56, 0.36);color:var(--amber);line-height:1.35;word-break:break-word"
+                >
+                  {msg}
+                </div>
+              ))}
+            </div>
+          )}
 
           {briefing?.gtIssues !== undefined && briefing.gtIssues > 0 && (
             <div
