@@ -422,7 +422,7 @@ public final class ServerOnlyAeAnchor implements AeNetworkAnchor {
     }
 
     @Override
-    public World getWorldObj() {
+    public World getAnchorWorld() {
         if (hostTile != null && !hostTile.isInvalid() && hostTile.getWorldObj() != null) {
             return hostTile.getWorldObj();
         }

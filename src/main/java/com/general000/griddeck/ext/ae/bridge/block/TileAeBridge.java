@@ -7,6 +7,7 @@ import net.minecraft.block.Block;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.tileentity.TileEntity;
+import net.minecraft.world.World;
 import net.minecraftforge.common.util.ForgeDirection;
 
 import appeng.api.AEApi;
@@ -135,6 +136,11 @@ public class TileAeBridge extends TileEntity implements IGridHost, IActionHost, 
     @Override
     public MachineSource getActionSource() {
         return actionSource;
+    }
+
+    @Override
+    public World getAnchorWorld() {
+        return worldObj;
     }
 
     @Override

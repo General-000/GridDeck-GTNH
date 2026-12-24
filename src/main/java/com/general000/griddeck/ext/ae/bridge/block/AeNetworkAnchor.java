@@ -22,7 +22,12 @@ public interface AeNetworkAnchor {
         return "";
     }
 
-    World getWorldObj();
+    /**
+     * Returns the Minecraft {@link World} hosting this anchor.
+     * Named distinctly from {@code TileEntity#getWorldObj()} so Forge 1.7.10 SRG reobfuscation
+     * ({@code func_145831_w}) never leaves {@link TileAeBridge} with an unimplemented interface method.
+     */
+    World getAnchorWorld();
 
     int getDimId();
 

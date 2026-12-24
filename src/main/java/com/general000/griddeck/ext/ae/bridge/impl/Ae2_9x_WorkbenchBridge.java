@@ -257,7 +257,7 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
         IGrid grid = te.getActiveGrid();
         IStorageGrid sg = grid.getCache(IStorageGrid.class);
         IMEMonitor<IAEItemStack> itemMon = getItemMonitor(sg);
-        World world = te.getWorldObj();
+        World world = te.getAnchorWorld();
 
         InventoryCrafting inv = new InventoryCrafting(DummyContainerHolder.INSTANCE, 3, 3);
         Map<String, Integer> neededPerBatch = new LinkedHashMap<String, Integer>();
@@ -347,7 +347,7 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
             res.message = "AE2 物品存储监控不可用";
             return res;
         }
-        final World world = te.getWorldObj();
+        final World world = te.getAnchorWorld();
 
         InventoryCrafting inv = new InventoryCrafting(DummyContainerHolder.INSTANCE, 3, 3);
         List<AeWorkbenchTransaction.IngredientReq<IAEItemStack>> rawReqs =
@@ -864,7 +864,7 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
         IGrid grid = te.getActiveGrid();
         IStorageGrid sg = grid.getCache(IStorageGrid.class);
         IMEMonitor<IAEItemStack> itemMon = getItemMonitor(sg);
-        World world = te.getWorldObj();
+        World world = te.getAnchorWorld();
         if (itemMon == null) {
             res.encoded = false;
             res.message = "AE2 物品存储不可用";
@@ -1063,7 +1063,7 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
         IGrid grid = te.getActiveGrid();
         IStorageGrid sg = grid.getCache(IStorageGrid.class);
         IMEMonitor<IAEItemStack> itemMon = getItemMonitor(sg);
-        World world = te.getWorldObj();
+        World world = te.getAnchorWorld();
         if (itemMon == null) {
             res.encoded = false;
             res.message = "AE2 物品存储不可用";
@@ -1205,7 +1205,7 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
         }
         AeNetworkAnchor te = requireActiveBridge(bridgeId);
         IGrid grid = te.getActiveGrid();
-        World world = te.getWorldObj();
+        World world = te.getAnchorWorld();
 
         IInterfaceViewable iv = findInterfaceById(grid, interfaceId);
         if (iv == null) {

@@ -144,8 +144,8 @@ public final class Ae2_9x_TopologyBridge implements AeTopologyBridge {
                 rn.x = loc.x;
                 rn.y = loc.y;
                 rn.z = loc.z;
-            } else if (te.getWorldObj() != null) {
-                rn.dim = te.getWorldObj().provider.dimensionId;
+            } else if (te.getAnchorWorld() != null) {
+                rn.dim = te.getAnchorWorld().provider.dimensionId;
             }
             rn.side = AeStackKeyUtil.extractPartSide(host);
 

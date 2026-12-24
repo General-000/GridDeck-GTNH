@@ -165,7 +165,7 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
         if (hasIgnoreMissingAndLiteMode && craftingGrid instanceof CraftingGridCache) {
             CraftingMode mode = ignoreMissing ? CraftingMode.IGNORE_MISSING : CraftingMode.STANDARD;
             aeFuture = ((CraftingGridCache) craftingGrid).beginCraftingJob(
-                te.getWorldObj(),
+                te.getAnchorWorld(),
                 grid,
                 te.getActionSource(),
                 request,
@@ -174,7 +174,7 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
                 callback);
         } else {
             aeFuture = craftingGrid.beginCraftingJob(
-                te.getWorldObj(),
+                te.getAnchorWorld(),
                 grid,
                 te.getActionSource(),
                 request,
@@ -432,7 +432,7 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
             if (inv == null) continue;
 
             DimensionalCoord loc = iv.getLocation();
-            World world = (loc != null && loc.getWorld() != null) ? loc.getWorld() : te.getWorldObj();
+            World world = (loc != null && loc.getWorld() != null) ? loc.getWorld() : te.getAnchorWorld();
 
             AeInterfaceGroup g = new AeInterfaceGroup();
             g.rawName = AeStackKeyUtil.safeString(iv.getName());
