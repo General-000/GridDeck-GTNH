@@ -696,6 +696,10 @@ public final class AeNetworkManager {
             miss.put("stackType", "item");
             miss.put("displayName", "");
             miss.put("networksQueried", Integer.valueOf(0));
+            miss.put("networksAnswered", Integer.valueOf(0));
+            miss.put("known", Boolean.FALSE);
+            miss.put("complete", Boolean.FALSE);
+            miss.put("stockStatus", "unknown");
             return ContractResult.ok(miss);
         }
 
@@ -712,11 +716,16 @@ public final class AeNetworkManager {
         boolean anyCraftable = false;
         String stackType = "item";
         String displayName = "";
+        int answeredBridges = 0;
 
         for (String id : targets) {
             Map<String, AeBridge.StackQueryResult> resMap = queryKeysForBridgeOnMainThread(id, singleKeyList);
-            AeBridge.StackQueryResult r = resMap.get(targetKey);
-            if (r != null && r.found) {
+            AeBridge.StackQueryResult r = resMap != null ? resMap.get(targetKey) : null;
+            if (r == null) {
+                continue;
+            }
+            answeredBridges++;
+            if (r.found) {
                 found = true;
                 totalCount += r.count;
                 if (r.craftable) anyCraftable = true;
@@ -725,6 +734,7 @@ public final class AeNetworkManager {
             }
         }
 
+        boolean known = !targets.isEmpty() && answeredBridges == targets.size();
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("found", Boolean.valueOf(found));
         out.put("count", Long.valueOf(totalCount));
@@ -732,6 +742,10 @@ public final class AeNetworkManager {
         out.put("stackType", stackType);
         out.put("displayName", displayName);
         out.put("networksQueried", Integer.valueOf(targets.size()));
+        out.put("networksAnswered", Integer.valueOf(answeredBridges));
+        out.put("known", Boolean.valueOf(known));
+        out.put("complete", Boolean.valueOf(known));
+        out.put("stockStatus", known ? "known" : "unknown");
         return ContractResult.ok(out);
     }
 
@@ -770,7 +784,9 @@ public final class AeNetworkManager {
             Map<String, Object> empty = new LinkedHashMap<String, Object>();
             empty.put("ok", Boolean.TRUE);
             empty.put("networksQueried", Integer.valueOf(0));
+            empty.put("complete", Boolean.valueOf(cleanKeys.isEmpty()));
             empty.put("results", Collections.<String, Object>emptyMap());
+            empty.put("missingKeys", cleanKeys);
             return ContractResult.ok(empty);
         }
 
@@ -783,18 +799,27 @@ public final class AeNetworkManager {
         Map<String, long[]> aggCounts = new LinkedHashMap<String, long[]>(cleanKeys.size());
         Map<String, Boolean> aggCraftable = new HashMap<String, Boolean>(cleanKeys.size());
         Map<String, Boolean> aggFound = new HashMap<String, Boolean>(cleanKeys.size());
+        Map<String, int[]> aggAnswered = new HashMap<String, int[]>(cleanKeys.size());
         for (String k : cleanKeys) {
             aggCounts.put(k, new long[] { 0L });
             aggCraftable.put(k, Boolean.FALSE);
             aggFound.put(k, Boolean.FALSE);
+            aggAnswered.put(k, new int[] { 0 });
         }
 
         if (!cleanKeys.isEmpty()) {
             for (String id : targets) {
                 Map<String, AeBridge.StackQueryResult> bridgeRes = queryKeysForBridgeOnMainThread(id, cleanKeys);
+                if (bridgeRes == null || bridgeRes.isEmpty()) {
+                    continue;
+                }
                 for (String k : cleanKeys) {
                     AeBridge.StackQueryResult r = bridgeRes.get(k);
-                    if (r != null && r.found) {
+                    if (r == null) {
+                        continue;
+                    }
+                    aggAnswered.get(k)[0]++;
+                    if (r.found) {
                         aggFound.put(k, Boolean.TRUE);
                         aggCounts.get(k)[0] += r.count;
                         if (r.craftable) {
@@ -806,18 +831,31 @@ public final class AeNetworkManager {
         }
 
         Map<String, Map<String, Object>> resultsMap = new LinkedHashMap<String, Map<String, Object>>(cleanKeys.size());
+        List<String> missingKeys = new ArrayList<String>();
+        int targetCount = targets.size();
         for (String k : cleanKeys) {
+            int answered = aggAnswered.get(k)[0];
+            boolean known = targetCount > 0 && answered == targetCount;
+            if (!known) {
+                missingKeys.add(k);
+                continue;
+            }
             Map<String, Object> item = new LinkedHashMap<String, Object>();
             item.put("count", Long.valueOf(aggCounts.get(k)[0]));
             item.put("craftable", aggCraftable.get(k));
             item.put("found", aggFound.get(k));
+            item.put("known", Boolean.TRUE);
+            item.put("complete", Boolean.TRUE);
+            item.put("stockStatus", "known");
             resultsMap.put(k, item);
         }
 
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("ok", Boolean.TRUE);
-        out.put("networksQueried", Integer.valueOf(targets.size()));
+        out.put("networksQueried", Integer.valueOf(targetCount));
+        out.put("complete", Boolean.valueOf(missingKeys.isEmpty()));
         out.put("results", resultsMap);
+        out.put("missingKeys", missingKeys);
         return ContractResult.ok(out);
     }
 

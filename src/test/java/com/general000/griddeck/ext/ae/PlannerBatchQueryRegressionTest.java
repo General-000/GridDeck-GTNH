@@ -62,6 +62,9 @@ public class PlannerBatchQueryRegressionTest {
     private final List<Integer> querySizes = new ArrayList<Integer>();
     private final AtomicInteger batchCallCount = new AtomicInteger(0);
     private volatile boolean failSecondBatch = false;
+    private volatile boolean emptySecondResponse = false;
+    private volatile boolean explicitZero = false;
+    private volatile int omitEveryNthKey = 0;
 
     private CoreScheduler scheduler;
     private ContractBus bus;
@@ -107,13 +110,24 @@ public class PlannerBatchQueryRegressionTest {
                     int callNum = batchCallCount.incrementAndGet();
                     Collection<?> keys = (Collection<?>) a[1];
                     querySizes.add(Integer.valueOf(keys.size()));
+                    if (emptySecondResponse && callNum == 2) {
+                        // Same response as Ae2_9x_Bridge when the selected bridge is inactive.
+                        return Collections.emptyMap();
+                    }
                     if (failSecondBatch && callNum >= 2) {
                         throw new RuntimeException("Simulated second batch failure");
                     }
                     Map<String, AeBridge.StackQueryResult> rows = new HashMap<String, AeBridge.StackQueryResult>();
+                    int idx = 0;
                     for (Object key : keys) {
-                        rows.put(key.toString(),
-                            new AeBridge.StackQueryResult(true, stock.get(), false, "item", key.toString()));
+                        idx++;
+                        if (omitEveryNthKey > 0 && (idx % omitEveryNthKey == 0)) {
+                            // Simulate a partial-missing single batch where only a subset of keys returned
+                            continue;
+                        }
+                        rows.put(key.toString(), explicitZero && callNum == 2
+                            ? new AeBridge.StackQueryResult(false, 0L, false, "item", "")
+                            : new AeBridge.StackQueryResult(true, stock.get(), false, "item", key.toString()));
                     }
                     return rows;
                 default:
@@ -183,6 +197,72 @@ public class PlannerBatchQueryRegressionTest {
         }
         assertEquals(512, availableOk);
         assertEquals(38, unknownCount);
+    }
+
+    @Test
+    public void missingSecondResponseIsUnknown() {
+        checkMissingOrZero(true);
+    }
+
+    @Test
+    public void explicitSecondBatchZeroIsKnown() {
+        checkMissingOrZero(false);
+    }
+
+    @Test
+    public void partialMissingKeysInSingleBatchMarksMissingUnknownAndPreservesKnown() {
+        omitEveryNthKey = 5; // 20 out of 100 keys omitted in a single batch -> 80 known (100 stock), 20 unknown
+        PlannerService planner = new PlannerService(context(new PlannerExtension()));
+        createTargets(planner, 100);
+
+        Map<String, Object> data = planner.listPlans(NET, null, null, "Alice", false, "OWNER", "");
+        int known = 0;
+        int unknown = 0;
+        int zero = 0;
+        for (Object plan : (List<?>) data.get("plans")) {
+            for (Object row : (List<?>) ((Map<?, ?>) plan).get("targets")) {
+                Map<?, ?> target = (Map<?, ?>) row;
+                if ("unknown".equals(target.get("stockStatus"))) {
+                    assertEquals(Boolean.FALSE, target.get("aeAvailable"));
+                    unknown++;
+                } else if (Long.valueOf(100L).equals(target.get("have"))) {
+                    assertEquals("known", target.get("stockStatus"));
+                    assertEquals(Boolean.TRUE, target.get("aeAvailable"));
+                    known++;
+                } else if (Long.valueOf(0L).equals(target.get("have"))) {
+                    zero++;
+                }
+            }
+        }
+        assertEquals(80, known);
+        assertEquals(20, unknown);
+        assertEquals(0, zero);
+    }
+
+    private void checkMissingOrZero(boolean missing) {
+        emptySecondResponse = missing;
+        explicitZero = !missing;
+        PlannerService planner = new PlannerService(context(new PlannerExtension()));
+        createTargets(planner, 550);
+        Map<String, Object> data = planner.listPlans(NET, null, null, "Alice", false, "OWNER", "");
+        int known = 0;
+        int unknown = 0;
+        int zero = 0;
+        for (Object plan : (List<?>) data.get("plans")) {
+            for (Object row : (List<?>) ((Map<?, ?>) plan).get("targets")) {
+                Map<?, ?> target = (Map<?, ?>) row;
+                if ("unknown".equals(target.get("stockStatus"))) {
+                    unknown++;
+                } else if (Long.valueOf(100L).equals(target.get("have"))) {
+                    known++;
+                } else if (Long.valueOf(0L).equals(target.get("have"))) {
+                    zero++;
+                }
+            }
+        }
+        assertEquals(512, known);
+        assertEquals(missing ? 38 : 0, unknown);
+        assertEquals(missing ? 0 : 38, zero);
     }
 
     @Test

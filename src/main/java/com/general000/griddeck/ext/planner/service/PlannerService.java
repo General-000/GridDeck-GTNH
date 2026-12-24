@@ -575,9 +575,10 @@ public final class PlannerService {
                     PlanTarget t = e.getValue();
                     String k = t.key.trim();
                     StockSnapshot snap = mergedBatchMap.get(k);
-                    if ((snap == null || !snap.found) && t.fluid && !k.contains(":")) {
+                    if ((snap == null || !snap.available || !snap.found) && t.fluid && !k.contains(":")) {
                         StockSnapshot prefixed = mergedBatchMap.get("fluid:" + k);
-                        if (prefixed != null && (prefixed.found || snap == null)) {
+                        if (prefixed != null && prefixed.available
+                            && (prefixed.found || snap == null || !snap.available)) {
                             snap = prefixed;
                         }
                     }
@@ -651,8 +652,16 @@ public final class PlannerService {
     }
 
     private static StockSnapshot parseSingleBatchValue(Object val) {
+        if (val == null) {
+            return StockSnapshot.unavailable();
+        }
         if (val instanceof Map) {
             Map<?, ?> m = (Map<?, ?>) val;
+            if (Boolean.FALSE.equals(m.get("known"))
+                || Boolean.FALSE.equals(m.get("complete"))
+                || "unknown".equals(m.get("stockStatus"))) {
+                return StockSnapshot.unavailable();
+            }
             boolean found = Boolean.TRUE.equals(m.get("found"));
             long count = m.get("count") instanceof Number ? ((Number) m.get("count")).longValue() : 0L;
             if (!m.containsKey("found") && count > 0L) {
@@ -666,7 +675,7 @@ public final class PlannerService {
             long c = ((Number) val).longValue();
             return new StockSnapshot(true, c > 0L, c, false, "");
         }
-        return new StockSnapshot(true, false, 0L, false, "");
+        return StockSnapshot.unavailable();
     }
 
     private StockSnapshot queryAeStock(String bridgeId, String key, boolean fluid,
@@ -697,6 +706,11 @@ public final class PlannerService {
                 return StockSnapshot.unavailable();
             }
             Map<?, ?> data = (Map<?, ?>) cr.getData();
+            if (Boolean.FALSE.equals(data.get("known"))
+                || Boolean.FALSE.equals(data.get("complete"))
+                || "unknown".equals(data.get("stockStatus"))) {
+                return StockSnapshot.unavailable();
+            }
             boolean found = Boolean.TRUE.equals(data.get("found"));
             long count = data.get("count") instanceof Number ? ((Number) data.get("count")).longValue() : 0L;
             boolean craftable = Boolean.TRUE.equals(data.get("craftable"));
@@ -766,7 +780,7 @@ public final class PlannerService {
                 targetMaps.add(tm);
                 targetsTotal++;
                 long deficit = ((Number) tm.get("deficit")).longValue();
-                if (deficit == 0L) {
+                if (Boolean.TRUE.equals(tm.get("aeAvailable")) && deficit == 0L) {
                     targetsMet++;
                 }
                 pctSum += ((Number) tm.get("progressPct")).doubleValue();
