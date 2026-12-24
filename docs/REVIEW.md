@@ -10,7 +10,7 @@
 
 | 编号 | 优先级 | 问题摘要 | 适用条款 | 源码入口 | 修复提交 | 自动化验证 | 实机验证 | 状态 |
 |---|---|---|---|---|---|---|---|---|
-| **GD-01** | **P0** | 任务报超时失败后，排队中的 AE 扣料仍在下一 Tick 执行；执行中超时防重入与部分退款差额核算 | W1–W4 | `ContractBus.java` · `QuestCoordinatorService.java` | 待修复 | 失败（复现） | 待实机 | `[ ]` |
+| **GD-01** | **P0** | 任务报超时失败后，排队中的 AE 扣料仍在下一 Tick 执行；执行中超时防重入与部分退款差额核算 | W1–W4 | `ContractBus.java` · `QuestCoordinatorService.java` | 本提交 | 通过（5 项新增 + 222 项既有全绿） | 待实机 | `[~]` |
 | **GD-02** | **P1** | 切换 AE 网络或刷新详情后，任务多选一奖励被重置为索引 0 | U1 | `QuestbookPanel.tsx` | 待修复 | 失败（复现） | 不适用/待复查 | `[ ]` |
 | **GD-03** | **P1** | 计划器超过 512 个查询键被 AE 上限静默截断，误报缺货；局部失败未区分未知与零库存 | D2 | `PlannerService.java` · `AeNetworkManager.java` · `PlannerPanel.tsx` | 待修复 | 失败（复现） | 不适用/待复查 | `[ ]` |
 | **GD-04** | **P1** | 首次 `platform.vitals` 读取失败，Bento 驾驶舱仍显示 20 TPS / 100% 健康度 / 运行平稳 | D1 | `DashboardPanel.tsx` | 待修复 | 失败（复现） | 不适用/待复查 | `[ ]` |
@@ -39,12 +39,12 @@
 ### GD-01（P0 · 契约排队超时防扣料 / 操作 ID 防重入 / 退款逐项核算）
 ```text
 编号与适用条款    GD-01 · W1–W4
-基线 → 修复提交   4cf4c03 → 待修复
-影响范围与复现    ContractBus.call + QuestCoordinatorService.submitQuestTask / refundEscrowEntries
-预期值 / 实际值   预期：库存 100 正常交 64 剩 36 提交 1 次；查完库存暂停主线程待超时返回后恢复调度，库存仍 100 提交 0 次；执行中超时凭 operationId 防重复扣料；部分退款显示应退/已退/差额。实际：排队超时后下一 Tick 仍扣料剩 36 且提交 0 次。
-自动化命令与结果  未测（待合入回归测试并复跑）
-实机环境与结果    未测（待隔离存档复验）
-剩余风险与回退    待修复后补充
+基线 → 修复提交   4cf4c03 → fix(gd-01)
+影响范围与复现    ContractBus.call + ContractResult + QuestCoordinatorService + QuestExtension
+预期值 / 实际值   修复前：排队超时后下一 Tick 仍扣料 64 且提示已全额退回；部分退款 40/64 仍报已全额退回。修复后：排队超时零扣料且报“未扣料”；执行中超时记为 UNCERTAIN 并凭 operationId / 持久账本阻断重复扣料；部分退款精准报告应退 64 / 已退 40 / 尚差 24。
+自动化命令与结果  .\gradlew.bat verifyCoreBoundary test checkstyleMain checkstyleTest -PskipWebBuild --no-daemon → 通过（全部 227 项 Java 单测含 5 项 QuestContractTimeoutRegressionTest 全绿）
+实机环境与结果    未测（待隔离测试存档实机核对真实 AE 库存与 BetterQuesting 进度）
+剩余风险与回退    仅本提交独立可 git revert；真实存档断线/区块卸载核账待 M-03 补测。
 ```
 
 ### GD-02（P1 · 切换 AE 网络保留多选一奖励）

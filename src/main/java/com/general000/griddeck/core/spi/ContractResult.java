@@ -9,20 +9,30 @@ public final class ContractResult {
     private final Object data;
     private final String errorCode;
     private final String errorMessage;
+    private final boolean timedOutAfterStart;
 
-    private ContractResult(boolean ok, Object data, String errorCode, String errorMessage) {
+    private ContractResult(boolean ok, Object data, String errorCode, String errorMessage, boolean timedOutAfterStart) {
         this.ok = ok;
         this.data = data;
         this.errorCode = errorCode;
         this.errorMessage = errorMessage;
+        this.timedOutAfterStart = timedOutAfterStart;
     }
 
     public static ContractResult ok(Object data) {
-        return new ContractResult(true, data, null, null);
+        return new ContractResult(true, data, null, null, false);
     }
 
     public static ContractResult error(String errorCode, String errorMessage) {
-        return new ContractResult(false, null, errorCode, errorMessage);
+        return new ContractResult(false, null, errorCode, errorMessage, false);
+    }
+
+    public static ContractResult error(String errorCode, String errorMessage, Object data) {
+        return new ContractResult(false, data, errorCode, errorMessage, false);
+    }
+
+    public static ContractResult timeoutAfterStart(String errorCode, String errorMessage, Object settlementFuture) {
+        return new ContractResult(false, settlementFuture, errorCode, errorMessage, true);
     }
 
     public boolean isOk() {
@@ -39,5 +49,9 @@ public final class ContractResult {
 
     public String getErrorMessage() {
         return errorMessage;
+    }
+
+    public boolean isTimedOutAfterStart() {
+        return timedOutAfterStart;
     }
 }

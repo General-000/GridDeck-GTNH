@@ -149,6 +149,7 @@ public final class QuestExtension implements GridDeckExtension {
             int taskIndex = JsonParams.intVal(obj, "taskIndex", -1);
             String bridgeId = JsonParams.str(obj, "bridgeId");
             boolean chainPrereqs = JsonParams.boolVal(obj, "chainPrereqs", false);
+            String operationId = JsonParams.str(obj, "operationId");
             boolean isGuest = isGuestSession(ctx, sid, user, op);
             if (isGuest) {
                 throw new SecurityException("访客只读会话不允许提交任务");
@@ -162,7 +163,7 @@ public final class QuestExtension implements GridDeckExtension {
             String auditActor = auditActor(user, actorPlayer);
             try {
                 Map<String, Object> res = coordinator.submitQuestTask(
-                    questId, taskIndex, bridgeId, chainPrereqs, actorPlayer, false, op, role, guestOwner);
+                    questId, taskIndex, bridgeId, chainPrereqs, actorPlayer, false, op, role, guestOwner, operationId);
                 ctx.recordAudit(
                     "quest",
                     auditActor,
@@ -172,6 +173,7 @@ public final class QuestExtension implements GridDeckExtension {
                         + ", taskIndex=" + taskIndex
                         + ", chain=" + chainPrereqs
                         + ", bridge=" + safeAudit(bridgeId, "auto")
+                        + ", opId=" + safeAudit(res != null ? res.get("operationId") : operationId, "")
                         + ", ok=" + (res != null ? res.get("ok") : Boolean.FALSE)
                         + ", state=" + safeAudit(res != null ? res.get("state") : null, "")
                         + ", msg=" + safeAudit(res != null ? res.get("message") : null, ""));
@@ -184,9 +186,16 @@ public final class QuestExtension implements GridDeckExtension {
                     questId.trim(),
                     "player=" + actorPlayer
                         + ", taskIndex=" + taskIndex
+                        + ", opId=" + safeAudit(operationId, "")
                         + ", ok=false, error=" + safeAudit(e.getMessage(), e.getClass().getSimpleName()));
                 throw e;
             }
+        });
+
+        ctx.registerHandler("operation.status", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            String operationId = JsonParams.strNonEmpty(obj, "operationId");
+            return coordinator.getOperationStatus(operationId, user, op);
         });
 
         ctx.registerHandler("claim", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> {

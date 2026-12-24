@@ -17,6 +17,7 @@ public final class ErrorCodes {
     public static final String BUSY = "busy";
     public static final String OVERLOADED = "overloaded";
     public static final String TIMEOUT = "timeout";
+    public static final String TIMEOUT_UNCERTAIN = "timeout_uncertain";
     public static final String INTERNAL_ERROR = "internal_error";
 
     private ErrorCodes() {}

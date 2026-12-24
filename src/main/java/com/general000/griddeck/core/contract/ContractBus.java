@@ -7,6 +7,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 import org.apache.logging.log4j.Logger;
@@ -31,6 +32,10 @@ import com.general000.griddeck.core.spi.ExecutionMode;
  *   extensions automatically re-evaluate and recover
  */
 public final class ContractBus {
+
+    private static final int EXEC_PENDING = 0;
+    private static final int EXEC_STARTED = 1;
+    private static final int EXEC_TIMED_OUT = 2;
 
     private static final class Entry {
         final String key;
@@ -111,41 +116,71 @@ public final class ContractBus {
         }
 
         final long effectiveTimeout = timeoutMs > 0 ? timeoutMs : config.defaultContractTimeoutMs;
+        final AtomicInteger execState = new AtomicInteger(EXEC_PENDING);
+        final CompletableFuture<ContractResult> settlementFuture = new CompletableFuture<ContractResult>();
         final CompletableFuture<ContractResult> resultFuture = new CompletableFuture<ContractResult>();
 
         final ScheduledFuture<?> timeoutTask = scheduler.getAsyncPool().schedule(new Runnable() {
             @Override
             public void run() {
-                if (!resultFuture.isDone()) {
+                if (execState.compareAndSet(EXEC_PENDING, EXEC_TIMED_OUT)) {
+                    ContractResult timedOut = ContractResult.error(
+                        ErrorCodes.TIMEOUT,
+                        "Contract '" + contractKey + "' timed out before execution after " + effectiveTimeout + "ms");
+                    settlementFuture.complete(timedOut);
+                    resultFuture.complete(timedOut);
+                } else if (!resultFuture.isDone()) {
                     resultFuture.complete(
-                        ContractResult.error(
+                        ContractResult.timeoutAfterStart(
                             ErrorCodes.TIMEOUT,
-                            "Contract '" + contractKey + "' timed out after " + effectiveTimeout + "ms"));
+                            "Contract '" + contractKey + "' timed out after execution started (" + effectiveTimeout + "ms); outcome uncertain",
+                            settlementFuture));
                 }
             }
         }, effectiveTimeout, TimeUnit.MILLISECONDS);
 
-        resultFuture.whenComplete((r, ex) -> timeoutTask.cancel(false));
+        resultFuture.whenComplete((r, ex) -> {
+            timeoutTask.cancel(false);
+            if (resultFuture.isCancelled()) {
+                execState.compareAndSet(EXEC_PENDING, EXEC_TIMED_OUT);
+            }
+        });
 
         final ContractCallContext callCtx = new ContractCallContext(callerExtId, contractKey, false);
         if (entry.mode == ExecutionMode.MAIN_THREAD) {
             scheduler.runOnMainThread(entry.ownerExtId, "contract:" + contractKey, new Callable<CompletableFuture<ContractResult>>() {
                 @Override
                 public CompletableFuture<ContractResult> call() throws Exception {
+                    if (!execState.compareAndSet(EXEC_PENDING, EXEC_STARTED)) {
+                        return null;
+                    }
+                    if (contracts.get(contractKey) != entry) {
+                        return CompletableFuture.completedFuture(
+                            ContractResult.error(
+                                ErrorCodes.EXTENSION_UNAVAILABLE,
+                                "Contract unregistered before execution: " + contractKey));
+                    }
                     return entry.handler.handle(callCtx, payload);
                 }
             }).whenComplete((innerFuture, err) -> {
+                if (execState.get() == EXEC_TIMED_OUT) {
+                    return;
+                }
                 if (err != null) {
                     Throwable cause = unwrap(err);
-                    completeWithException(entry, contractKey, cause, resultFuture);
+                    completeWithException(entry, contractKey, cause, settlementFuture, resultFuture);
                 } else if (innerFuture == null) {
-                    resultFuture.complete(ContractResult.ok(null));
+                    ContractResult okNull = ContractResult.ok(null);
+                    settlementFuture.complete(okNull);
+                    resultFuture.complete(okNull);
                 } else {
                     innerFuture.whenComplete((res, innerErr) -> {
                         if (innerErr != null) {
-                            completeWithException(entry, contractKey, unwrap(innerErr), resultFuture);
+                            completeWithException(entry, contractKey, unwrap(innerErr), settlementFuture, resultFuture);
                         } else {
-                            resultFuture.complete(res != null ? res : ContractResult.ok(null));
+                            ContractResult settled = res != null ? res : ContractResult.ok(null);
+                            settlementFuture.complete(settled);
+                            resultFuture.complete(settled);
                         }
                     });
                 }
@@ -154,16 +189,32 @@ public final class ContractBus {
             scheduler.getAsyncPool().execute(new Runnable() {
                 @Override
                 public void run() {
+                    if (!execState.compareAndSet(EXEC_PENDING, EXEC_STARTED)) {
+                        return;
+                    }
+                    if (contracts.get(contractKey) != entry) {
+                        ContractResult unavail = ContractResult.error(
+                            ErrorCodes.EXTENSION_UNAVAILABLE,
+                            "Contract unregistered before execution: " + contractKey);
+                        settlementFuture.complete(unavail);
+                        resultFuture.complete(unavail);
+                        return;
+                    }
                     try {
                         CompletableFuture<ContractResult> inner = entry.handler.handle(callCtx, payload);
                         if (inner == null) {
-                            resultFuture.complete(ContractResult.ok(null));
+                            ContractResult okNull = ContractResult.ok(null);
+                            settlementFuture.complete(okNull);
+                            resultFuture.complete(okNull);
                         } else {
                             inner.whenComplete((res, innerErr) -> {
                                 if (innerErr != null) {
-                                    completeWithException(entry, contractKey, unwrap(innerErr), resultFuture);
+                                    completeWithException(
+                                        entry, contractKey, unwrap(innerErr), settlementFuture, resultFuture);
                                 } else {
-                                    resultFuture.complete(res != null ? res : ContractResult.ok(null));
+                                    ContractResult settled = res != null ? res : ContractResult.ok(null);
+                                    settlementFuture.complete(settled);
+                                    resultFuture.complete(settled);
                                 }
                             });
                         }
@@ -171,7 +222,7 @@ public final class ContractBus {
                         if (t instanceof VirtualMachineError) {
                             throw (VirtualMachineError) t;
                         }
-                        completeWithException(entry, contractKey, t, resultFuture);
+                        completeWithException(entry, contractKey, t, settlementFuture, resultFuture);
                     }
                 }
             });
@@ -265,14 +316,16 @@ public final class ContractBus {
     }
 
     private void completeWithException(Entry entry, String contractKey, Throwable t,
-        CompletableFuture<ContractResult> resultFuture) {
+        CompletableFuture<ContractResult> settlementFuture, CompletableFuture<ContractResult> resultFuture) {
         CoreScheduler.ExtensionFaultSink sink = faultSink;
         if (sink != null) {
             sink.onExtensionException(entry.ownerExtId, "contract:" + contractKey, t);
         } else {
             log.warn("Contract '" + contractKey + "' failed", t);
         }
-        resultFuture.complete(ContractResult.error(ErrorCodes.INTERNAL_ERROR, t.getMessage()));
+        ContractResult failed = ContractResult.error(ErrorCodes.INTERNAL_ERROR, t.getMessage());
+        settlementFuture.complete(failed);
+        resultFuture.complete(failed);
     }
 
     private static Throwable unwrap(Throwable t) {
