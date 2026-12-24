@@ -451,7 +451,9 @@ public final class BqApiProbe {
             Method m = cls.getMethod(name, params);
             m.setAccessible(true);
             return m;
-        } catch (NoSuchMethodException ignored) {}
+        } catch (NoSuchMethodException ignored) {
+            // Fall through to walk declared methods across superclass hierarchy.
+        }
         Class<?> cur = cls;
         while (cur != null && cur != Object.class) {
             try {

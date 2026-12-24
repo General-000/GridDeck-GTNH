@@ -156,7 +156,9 @@ public final class CoreCryptoUtil {
         } finally {
             try {
                 reader.close();
-            } catch (IOException ignored) {}
+            } catch (IOException closeErr) {
+                // Safe to ignore: JsonReader wraps an in-memory StringReader with no external OS handle.
+            }
         }
     }
 

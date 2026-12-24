@@ -1001,7 +1001,9 @@ public final class BqReflectBridge implements QuestBridge {
         String clean = playerName.trim();
         try {
             return UUID.fromString(clean);
-        } catch (IllegalArgumentException ignored) {}
+        } catch (IllegalArgumentException ignored) {
+            // Expected when caller passes a Minecraft username instead of a canonical UUID string.
+        }
 
         MinecraftServer server = MinecraftServer.getServer();
         if (server != null) {
@@ -1081,7 +1083,9 @@ public final class BqReflectBridge implements QuestBridge {
         String clean = raw.trim();
         try {
             return UUID.fromString(clean);
-        } catch (IllegalArgumentException ignored) {}
+        } catch (IllegalArgumentException ignored) {
+            // Fall through to BetterQuesting's compact UUID decoder when not canonical RFC-4122.
+        }
         if (probe.mUuidConverterDecode != null) {
             try {
                 Object decoded = probe.mUuidConverterDecode.invoke(null, clean);
@@ -2274,7 +2278,9 @@ public final class BqReflectBridge implements QuestBridge {
         if (at > 0 && at + 1 < body.length()) {
             try {
                 meta = Integer.parseInt(body.substring(at + 1));
-            } catch (NumberFormatException ignored) {}
+            } catch (NumberFormatException ignored) {
+                // Malformed @meta suffix defaults to metadata 0.
+            }
         }
         Item item = (Item) Item.itemRegistry.getObject(regName);
         if (item == null) {

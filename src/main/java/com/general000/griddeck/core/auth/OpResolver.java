@@ -11,6 +11,9 @@ import java.util.Set;
 
 import net.minecraft.server.MinecraftServer;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -22,6 +25,8 @@ import com.google.gson.JsonParser;
  * {@code ops.json} snapshot (eliminating per-request disk I/O while reflecting {@code /op}/{@code /deop} live).
  */
 public final class OpResolver {
+
+    private static final Logger LOG = LogManager.getLogger(OpResolver.class);
 
     public static final class OpResult {
         public final boolean op;
@@ -150,8 +155,9 @@ public final class OpResolver {
                     }
                 }
             }
-        } catch (Exception ignored) {
-            // Return empty set on unreadable/malformed ops.json
+        } catch (Exception e) {
+            LOG.warn("[GridDeck] Failed to parse ops.json at {}: {} (defaulting to empty op set)",
+                opsFile.getAbsolutePath(), e.getMessage());
         }
         return Collections.unmodifiableSet(parsed);
     }

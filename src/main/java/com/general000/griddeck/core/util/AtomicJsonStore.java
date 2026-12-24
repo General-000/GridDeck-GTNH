@@ -10,6 +10,9 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.concurrent.ConcurrentHashMap;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
 import com.google.gson.Gson;
 
 /**
@@ -22,6 +25,7 @@ import com.google.gson.Gson;
  */
 public final class AtomicJsonStore {
 
+    private static final Logger LOG = LogManager.getLogger(AtomicJsonStore.class);
     private static final ConcurrentHashMap<String, Object> PATH_LOCKS = new ConcurrentHashMap<String, Object>();
 
     private AtomicJsonStore() {}
@@ -89,8 +93,9 @@ public final class AtomicJsonStore {
                     fos.flush();
                     try {
                         fos.getFD().sync();
-                    } catch (IOException ignoredSync) {
-                        // Some virtual filesystems / RAM disks do not support fsync
+                    } catch (IOException syncErr) {
+                        // Safe to continue: some virtual filesystems / RAM disks do not support fsync.
+                        LOG.debug("[GridDeck/Store] fsync unsupported for {}: {}", tmp.getName(), syncErr.getMessage());
                     }
                 } finally {
                     fos.close();
@@ -100,8 +105,10 @@ public final class AtomicJsonStore {
                     File bak = backupFile(absTarget);
                     try {
                         Files.copy(absTarget.toPath(), bak.toPath(), StandardCopyOption.REPLACE_EXISTING);
-                    } catch (IOException ignoredBackup) {
-                        // Best-effort backup; proceed with atomic replacement
+                    } catch (IOException backupErr) {
+                        // Proceed with atomic move of the new tmp file; old backup (if any) remains untouched.
+                        LOG.warn("[GridDeck/Store] Best-effort backup copy failed for {}: {}",
+                            absTarget.getName(), backupErr.getMessage());
                     }
                 }
 
@@ -179,8 +186,9 @@ public final class AtomicJsonStore {
                 if (parsed != null) {
                     return parsed;
                 }
-            } catch (Exception ignoredPrimary) {
-                // Fall through to .bak
+            } catch (Exception primaryErr) {
+                LOG.warn("[GridDeck/Store] Primary JSON unreadable for {} ({}); attempting .bak fallback",
+                    absTarget.getName(), primaryErr.getMessage());
             }
         }
         File bak = backupFile(absTarget);
@@ -188,7 +196,8 @@ public final class AtomicJsonStore {
             try {
                 String raw = new String(Files.readAllBytes(bak.toPath()), StandardCharsets.UTF_8);
                 return gson.fromJson(raw, type);
-            } catch (Exception ignoredBak) {
+            } catch (Exception bakErr) {
+                LOG.warn("[GridDeck/Store] Backup JSON unreadable for {}: {}", bak.getName(), bakErr.getMessage());
                 return null;
             }
         }

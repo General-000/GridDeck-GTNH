@@ -345,7 +345,12 @@ public final class AeCraftCoordinator {
         if (bridge.isAvailable()) {
             try {
                 listCpus(bridgeId);
-            } catch (Exception ignored) {}
+            } catch (Exception e) {
+                if (ctx != null && ctx.logger() != null) {
+                    ctx.logger().debug("[ext.ae] CPU analytics live refresh skipped for bridge={}: {}",
+                        bridgeId, e.getMessage());
+                }
+            }
         }
         return cpuHistory.queryAnalytics(bridgeId, windowHours, statusFilter, System.currentTimeMillis());
     }
@@ -833,7 +838,9 @@ public final class AeCraftCoordinator {
         if (v instanceof String) {
             try {
                 return Long.parseLong(((String) v).trim());
-            } catch (NumberFormatException ignored) {}
+            } catch (NumberFormatException ignored) {
+                // Non-numeric string input falls back to caller-provided default.
+            }
         }
         return def;
     }

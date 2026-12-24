@@ -2108,7 +2108,9 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
         if (at > 0 && at + 1 < body.length()) {
             try {
                 meta = Integer.parseInt(body.substring(at + 1));
-            } catch (NumberFormatException ignored) {}
+            } catch (NumberFormatException ignored) {
+                // Malformed @meta suffix defaults to metadata 0.
+            }
         }
         Item item = (Item) Item.itemRegistry.getObject(regName);
         if (item == null) {

@@ -321,7 +321,12 @@ public final class AeNetworkManager {
             AeSnapshotData snap = null;
             try {
                 snap = ensureFreshSnapshot(summary.bridgeId, false);
-            } catch (Exception ignored) {}
+            } catch (Exception e) {
+                if (ctx != null && ctx.logger() != null) {
+                    ctx.logger().warn("[ext.ae] Snapshot refresh failed while summarizing bridge={}: {}",
+                        summary.bridgeId, e.getMessage());
+                }
+            }
             AeNetworkSummary ov = (snap != null && snap.overview != null) ? snap.overview : summary;
             List<AeStackEntry> items = (snap != null && snap.items != null)
                 ? snap.items : Collections.<AeStackEntry>emptyList();

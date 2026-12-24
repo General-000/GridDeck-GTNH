@@ -2105,9 +2105,10 @@ public final class QuestCoordinatorService {
     private static void releaseLocks(List<ReentrantLock> locks) {
         if (locks == null) return;
         for (int i = locks.size() - 1; i >= 0; i--) {
-            try {
-                locks.get(i).unlock();
-            } catch (IllegalMonitorStateException ignored) {}
+            ReentrantLock lock = locks.get(i);
+            if (lock != null && lock.isHeldByCurrentThread()) {
+                lock.unlock();
+            }
         }
     }
 

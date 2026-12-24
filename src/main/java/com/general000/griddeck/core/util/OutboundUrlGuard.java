@@ -429,7 +429,9 @@ public final class OutboundUrlGuard {
                 if (addr instanceof Inet6Address || addr instanceof Inet4Address) {
                     return addr.getHostAddress().toLowerCase(Locale.ROOT);
                 }
-            } catch (Exception ignored) {}
+            } catch (Exception parseErr) {
+                // Safe fallback: leave malformed literal unchanged so downstream DNS/IP validation rejects it cleanly.
+            }
         }
         return s;
     }
