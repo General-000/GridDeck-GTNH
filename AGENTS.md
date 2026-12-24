@@ -1,79 +1,195 @@
-# GridDeck-GTNH Engineering Rules & Session Handoff (`v2.6.0+`)
+# GridDeck-GTNH 工程规范
 
-This repository contains **GridDeck（网格中枢）**, a microkernel Web + 3D RTS command platform for **GT New Horizons 2.9.0** (`MC 1.7.10` · Forge `10.13.4.1614` · `lwjgl3ify` · zero Mixin · MIT License).
+适用于人工开发、AI 协作、代码评审和发布验收。目标环境为 GTNH 2.9.0、Minecraft 1.7.10、Forge 10.13.4.1614、lwjgl3ify，保持零 Mixin。
 
-Any new agent or developer session MUST follow these invariants so upgrades never regress architecture, save safety, or multiplayer security.
+**状态**　正式执行规范。依据 `v2.7.0 · 4cf4c03` 维护复盘定稿。第 1–6 节为长期规则，附录 A 索引当前稳定性验收表（详细状态跟踪见 [docs/REVIEW.md](docs/REVIEW.md)），附录 B 保留 GTNH 2.9.0 环境注意事项。
 
----
+**决策顺序**　存档与物品安全、权限隔离、密钥保护必须同时满足。无法兼顾时停止受影响的写入，保留可核对的状态。其后依次考虑数据准确性、兼容性、可维护性和新功能。
 
-## 1. Environment & Toolchain
-
-- **JDK**: JDK 25 (`C:\Program Files\Java\jdk-25.0.4.1+1` on local dev Windows) compiling **Java 8 bytecode via Jabel**.
-  - **NEVER** use Java 9+ stdlib APIs (`List.of`, `Map.of`, `Set.of`, `String.isBlank`, `Path.of`, `Files.readString`, `var`, `Stream.toList`). Always write Java 8 compatible code.
-- **Node / Frontend**: Node 22 + Vite 5 + Preact + Three.js + Vitest under `web/`.
-  - `web/tsconfig.json` has `"strict": true` — **ZERO** `: any`, `as any`, or `<any>`.
-  - Single version source: `build.gradle.kts` (`project.extra["modVersion"]`) and `web/package.json` (`version`) MUST match; Vite injects `__APP_VERSION__` via `GRIDDECK_VERSION`.
-- **Gradle Verification Gate**:
-  ```powershell
-  $env:JAVA_HOME = "C:\Program Files\Java\jdk-25.0.4.1+1"
-  $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
-  cd web && npm run typecheck && npm test && cd ..
-  .\gradlew.bat verifyCoreBoundary test build -x spotlessCheck --no-daemon
-  .\gradlew.bat verifyCoreBoundary -PenableFaultTest --no-daemon
-  ```
-  - `buildWebSpa` runs automatically before `processResources` unless `-PskipWebBuild` is passed; `processResources` enforces `assets/griddeck/web/index.html` existence & freshness plus `META-INF/LICENSE` and `META-INF/THIRD-PARTY-NOTICES.txt`.
+**按任务查阅**　改库存或任务先读 W1–W4，改仪表盘或遥测看 D1–D5，改表单或导航看 U1–U3。提交前按第 5 节选验证范围，第 6 节留有交接模板。
 
 ---
 
-## 2. Hard Architecture Invariants
+## 1. 一次改动怎样算完成
 
-1. **Microkernel Boundary (`verifyCoreBoundary`)**:
-   - `core/**` MUST NOT import `appeng.`, `gregtech.`, `betterquesting.`, `com.general000.griddeck.ext.`, `net.minecraft.client.`, or `org.lwjgl.`.
-   - `ext/<A>/**` MUST NOT import `ext/<B>/**`. Cross-extension calls MUST go through `ContractBus` (`ctx.contracts()`).
-   - Third-party mod and client-only imports (`appeng.`, `gregtech.`, `betterquesting.`, `net.minecraft.client.`, `org.lwjgl.`) MUST live strictly inside `ext/<id>/bridge/**`.
-   - Shared pure-Java / MC-server utilities live in `com.general000.griddeck.core.util.*` (`AtomicJsonStore`, `CoreCryptoUtil`, `JsonParams`, `OutboundUrlGuard`, `ExtReflectUtil`, `ExtCommandUtil`, `LoadedChunkTeScanner`).
-2. **Save-Safe Block Registration (`BlockPlaceholderGuard`, V6)**:
-   - When `compat.serverOnlyMode = false`, blocks belonging to disabled extensions (such as `griddeck:example_beacon` with `setCreativeTab(null)`) MUST stay registered in `onRegister` so existing worlds upgrade without Forge missing-block prompts (`/fml confirm`).
-   - When `compat.serverOnlyMode = true`, skip ALL custom block/item/entity registrations so vanilla clients can join.
-3. **Permanent Strict Multiplayer Isolation (No Shared-Read Override)**:
-   - Non-OP players (`OWNER`) and guests (`GUEST`) MUST NOT read or mutate another player's/team's networks, storage, machines, quests, markers, plans, monitors, blueprints, drawers, reactors, or vehicles.
-   - Unowned resources default strictly to **OP-only** until an OP assigns an owner.
-   - Guest usernames are strictly namespaced `guest:<owner>:<alias>`. NEVER use username heuristics; always use `ctx.sessions().isGuest(sid)`, `getRole(sid)`, `getGuestOwner(sid)`, and `ctx.canAccessNetwork(...)` / `canAccessNetworkByActor(...)`.
-   - Every RPC / binary handler MUST register an explicit `AccessMode` (`READ_ONLY`, `WRITE_OWNER`, `ADMIN_OP`).
-4. **AI Option A & Offline Strict CSP**:
-   - Keep `HttpStaticHandler.HTML_CSP_POLICY` strictly offline (`connect-src 'self' ws: wss:;`).
-   - Personal AI keys are session-only (memory / opt-in `sessionStorage`, NEVER `localStorage`, cleared on logout) and routed through `ext.ai.chat` (`mode="personal_proxy"`) / `ext.ai.personal.test` without writing keys to disk, vault, logs, or audit.
-   - All outbound HTTP(S) URLs (LLM, webhooks, personal proxy) MUST pass `OutboundUrlGuard` (DNS resolution + private/loopback/metadata blocking; local services like Ollama require explicit `core.network.outboundAllowedHosts`).
-5. **Threading, Persistence & Anti-Dupe**:
-   - Never block Netty's 2-thread EventLoop (`MessageRouter` offloads RPCs/PBKDF2 to `GridDeck-RpcWorker`).
-   - Never touch live MC `World` / `Entity` / `TileEntity` / `ItemStack` / `ChunkProviderServer.loadedChunkHashMap` off the Minecraft server main thread.
-   - Never hold extension locks while blocking on `ContractBus.call(...).get(...)` (avoids AB-BA main-thread deadlocks).
-   - All JSON/config writes MUST go through `AtomicJsonStore`; `SecretVault` MUST fail closed if an existing master key is unreadable.
-   - Multi-tick inventory/AE/quest transfers MUST use atomic main-thread execution or `AtomicInteger` (`PENDING/STARTED/TIMED_OUT`) guards so timeouts can never duplicate or void items.
+| 阶段 | 维护者要回答的问题 | 所需证据 |
+|---|---|---|
+| 开工前 | 谁能操作什么资源？失败、超时或重启后允许出现哪些结果？ | 问题编号、受影响路径、正常与异常各一个例子 |
+| 合并前 | 旧行为能复现吗？修复后正常路径还成立吗？ | 修复前失败、修复后通过的回归测试，相关构建结果和评审记录 |
+| 发布前 | 在目标整合包和旧存档上是否仍然成立？出错怎样恢复？ | 按第 5 节选取的实机记录、正式包核对结果及回退方案 |
+
+**“必须”是验收条件，“建议”允许有理由的替代方案。** 第 5 节列出已有自动检查（`[CI]`）与待补自动门禁（`[待CI]`）。其余规则由评审者核对，涉及实机的项目单列。
+
+- **阻止合并**　变更引入存档损坏、物品丢失或复制、越权、密钥泄露等风险，或相关测试仍失败。允许单独合并缩小旧问题影响范围且自身通过验证的修复。
+- **阻止发布**　候选包仍可触发上述问题，或受影响的高风险路径缺少实机证据。若选择暂时停用功能，须验证停用后的旧存档兼容性及所有相关入口。
+
+一次变更只处理一个可独立验证的问题。开发者和 AI 先读相关实现、调用方与测试，再修改。范围外的发现记入 [docs/REVIEW.md](docs/REVIEW.md)，不顺带改默认行为、依赖或存档格式。发布、推送和操作正式存档均需单独授权。
 
 ---
 
-## 3. Verified MC 1.7.10 / GTNH 2.9.0 Gotchas
+## 2. 存档、权限与线程边界
 
-- **Non-Ticking TileEntities (`canUpdate() == false`)**: AE2 `TileCableBus` (`IPartHost`), `AEBaseTile`, and passive drawers are NOT in `World.loadedTileEntityList`. Always use `LoadedChunkTeScanner` (`ChunkProviderServer.loadedChunks -> chunk.chunkTileEntityMap` with fair per-dimension budget so Personal Dimension `DIM 180` never starves).
-- **Command Exit Status**: MC 1.7.10 `CommandHandler.executeCommand` catches `CommandException` and returns `0` with red chat text. Always use `ExtCommandUtil.execute(...)` (`resultCount > 0` + red/generic error inspection).
-- **AE2 GTNH Fork**: Derive `modId` from `regName` before calling `IAEStack.getModId()` (`AEItemDef.uniqueID` throws `NoSuchFieldError`).
-- **Headless JUnit**: Forge `new Configuration(file)` throws NPE (`FMLInjectionData.data()[6]` is null) in headless JUnit — use `CoreConfig.setConfigDirForTest(tempDir)` in tests so tests never touch Forge config or pollute repo root `./griddeck/`.
-- **Web Frontend**: Use `web/src/core/usePolling.ts` (pauses on `document.hidden`, gates on `socket.isOpen`, stops on `enabled=false`), `socket.subscribeTopic(...)` (reference-counted + auto-resubscribe), `web/src/core/parse.ts`, `web/src/core/format.ts`, and semantic CSS variables (`var(--slot-bg)` / `var(--panel-alt)`) — never hardcode dark hex backgrounds.
+### S · 存档与持久化
+
+- **S1**　`compat.serverOnlyMode=false` 时，停用扩展仍须通过 `onRegister` 和 `BlockPlaceholderGuard` 保留历史注册项。隐藏停用方块的创造栏入口。不得靠确认丢弃缺失方块来完成升级。
+- **S2**　`serverOnlyMode=true` 时跳过 GridDeck 自定义方块、物品和实体注册，客户端可不装 GridDeck。其他整合包依赖照常适用。切换模式需重启。有相关方块、物品或载具的旧世界，先在副本验证清理、迁移与回退，未确认前维持原模式。
+- **S3**　项目自管 JSON 通过 `AtomicJsonStore` 写入，Forge 的 `.cfg` 使用原生配置接口。同步、备份与原子移动可能受文件系统限制。单文件替换无法保证 AE 库存、任务进度与本地记录同时提交。
+- **S4**　`SecretVault` 已有主密钥不可读时，拒绝依赖它的操作，保留原文件并报告恢复所需信息。禁止自动重建密钥覆盖旧数据。
+
+### P · 授权与敏感数据
+
+- **P1**　扩展文本 RPC 和二进制处理器显式声明 `READ_ONLY`、`WRITE_OWNER` 或 `ADMIN_OP`。入口检查动作权限，实际读写前再检查目标资源。列表、详情、订阅、批量查询、缓存和 AI 工具使用同一授权口径。排队期间权限可能变化，执行写入前复核。
+- **P2**　以服务端会话为身份来源。使用 `ctx.sessions()` 与资源所属模块的授权接口，网络使用 `canAccessNetwork` 或 `canAccessNetworkByActor`。禁止从用户名、前端传入的角色或操作 ID 推断权限。访客采用 `guest:<owner>:<alias>` 命名。
+
+| 身份 | 网络访问边界 |
+|---|---|
+| OWNER | 访问本人拥有的网络，写入另受动作权限限制 |
+| GUEST | 只读签发人拥有或由网络规则明确授权的网络，拒绝写入 |
+| OP | 可管理未指派网络及执行管理员操作，仍受存档与写入一致性约束 |
+
+未指派归属的受控资源仅 OP 可访问。其他资源按所属扩展的个人或队伍授权判定，不提供全局共享读取兜底。
+
+- **P3**　Web 资源随包提供，保留 CSP 的 `connect-src 'self' ws: wss:`，禁止外部 CDN、字体和图片依赖。服务端 HTTP(S) 出站统一经过 `OutboundUrlGuard`，本地服务通过 `core.network.outboundAllowedHosts` 显式放行。
+- **P4**　个人 AI 密钥只放内存或用户主动选择的 `sessionStorage`，退出时清除。使用 `personal_proxy` 与个人连接测试接口，禁止写入 `localStorage`、磁盘、密钥库、日志或审计。用户选择的本地、共享和个人模式须在不同入口保持一致，不得静默切换服务方。
+
+### T · 线程与生命周期
+
+- **T1**　Netty EventLoop 不做阻塞工作。RPC 与口令计算交给工作线程。只在 MC 服务端主线程访问实时 `World`、`Entity`、`TileEntity`、`ItemStack` 和区块容器，跨线程传递值快照。
+- **T2**　主线程不得等待依赖后续 Tick 才能完成的任务。持有扩展锁时不得阻塞等待跨扩展调用。先取快照、释放锁，再请求其他扩展。写入前重新确认目标仍有效。
+- **T3**　停用、重载、区块卸载或关服时停止接收相关新写入，清理订阅与周期任务。未启动的旧回调不得在新实例中执行。已启动的操作按第 3 节核对结果。
 
 ---
 
-## 4. Local Test Server & Release Flow
+## 3. 物品、任务与其他有副作用的写入
 
-- **Local GTNH 2.9.0 Test Server**: `C:\0-Minecraft\服务端\GTNH-2.9.0-Test`
-  - OP player in `ops.json`: `Starshards456`
-  - Startup command (PowerShell):
-    ```powershell
-    cd "C:\0-Minecraft\服务端\GTNH-2.9.0-Test"
-    & "C:\Program Files\Java\jdk-25.0.4.1+1\bin\java.exe" -Xms6G -Xmx6G "-Dfml.readTimeout=180" "@java9args.txt" -jar lwjgl3ify-forgePatches.jar nogui
-    ```
-  - Always stop the test server cleanly (`stop`) when finished to free 6 GB RAM.
-- **GitHub Releases**:
-  - Update `CHANGELOG.md` under `## [<version>]` BEFORE tagging `v<version>`.
-  - `.github/workflows/release.yml` automatically extracts `## [<version>]` from `CHANGELOG.md`, builds & tests Node + Gradle, verifies JAR contents & `SHA256SUMS.txt`, and publishes the GitHub Release.
-  - Non-interactive GitHub push uses `GITHUB_USER` / `GITHUB_TOKEN` from parent workspace `.env` via `git -c http.https://github.com/.extraheader=...` (never print tokens or commit `.env`).
+**W1 · 把排队和执行分开。** 跨线程写入必须让超时与开始执行竞争同一原子状态（`PENDING -> STARTED | TIMED_OUT`）。检查一次 `future.isDone()`、取消外层等待或延长超时都不足以阻止已入队的回调。入口、契约总线和业务服务使用一致的截止时间与执行结果。
+
+| 观察到的事实 | 允许的处理 | 用户能看到的结果 |
+|---|---|---|
+| 超时先把 `PENDING` 改为 `TIMED_OUT` | 后续回调跳过本步写入，核对前序已执行的步骤 | 本步未执行，列出前序处理结果 |
+| 执行先把 `PENDING` 改为 `STARTED`，等待方超时 | 保存操作 ID，继续接收最终结果，禁止盲目重试、补发或退款 | 结果待确认，可按原操作查询 |
+| 有可靠回执证明写入成功或明确未发生 | 按实际数量推进业务或结束操作 | 已完成或未执行，数量可核对 |
+| 只完成部分写入，或回执缺失 | 分开记录已确认数量、差额和未决步骤。仅补偿已确认应退的部分 | 部分完成或待核对，禁止统一报成功 |
+
+**W2 · 重复请求只处理同一笔。** 扣料、发奖、流体转移、样板覆写等重复执行会产生损失的操作，在首次提交前建立 `operationId`。服务端把它与操作者、目标、动作及关键参数绑定。同一请求重试沿用原 ID，返回处理中或原结果。同一 ID 携带不同参数时拒绝，查询结果时再次鉴权。并发重复点击不得产生两次写入。普通可安全重复的偏好保存无需交易日志。
+
+**W3 · 断线和重启后有核对依据。** 对不可安全重放的写入，副作用发生前持久记录操作意图和分步标识，收到回执后记录实际结果。记录不可用时不启动新写入。若在外部写入完成、结果落盘之前崩溃，恢复后先按操作核对外部记录。共享库存的总量变化不能单独证明某笔操作已完成。无法证明结果时保留待核对记录，暂停冲突操作，交由管理员处理。禁止用新 ID 自动重放。
+
+**W4 · 退款逐项核算。** 每项保留物品或流体标识、必要的 NBT、单位及 `requestedRefund`、`refunded`、`remaining`。数值已确认时，应退量等于实退量加差额。只有全部应退项都有成功回执、差额为零且无未决步骤，才能提示“已全额退回”。确认未扣料时写“未扣料”。空退款列表无法证明未扣料。
+
+> **验收例**　第一种材料已扣 64，第二种失败。第一种只确认退回 40，界面显示“应退 64，已退 40，尚差 24”。再次处理前先确认前一次退款已结束。若退款本身超时，显示“退款待核对”，不再自动退 64。
+
+---
+
+## 4. 数据、界面与错误处理
+
+### D · 数据契约
+
+| 规则 | 实现和验收要求 |
+|---|---|
+| **D1 读数有来源** | 有效读数可为零。首次失败或缺字段显示未知。上次成功值仍可展示时标记过期和最后成功时间。失败不更新成功时间，不向曲线追加旧样本。后端与前端都不得用理想值填补缺测。 |
+| **D2 批量查询完整** | 按最终去重键分批，AE 每批至多 512 个键，流体别名也占额度。保留网络和授权上下文，按键合并。提供方不得静默截断。局部失败保留成功项，漏项标为未知并排除在已确认缺口之外。 |
+| **D3 实体只计一次** | 对齐 `networkId` 与 `bridgeId`，按稳定标识、来源与采样时间归并。证据冲突且无法判定时列为未知。各互斥状态数量之和等于去重后的可见总数。 |
+| **D4 字段有明确含义** | 按 Java 实际输出核对类型、空值、单位、上限与失败语义。用脱敏的生产方样例同时验证序列化和前端解析。破坏现有契约时增设版本或兼容读取，并写明迁移办法。 |
+| **D5 告警口径分开** | `metrics.alerts` 是简报告警字符串数组，`metrics.gt.issueCount` 是 GT 故障数量。告警中心未确认事件另计。不能彼此替代。评分写明输入、缺测处理和去重规则，关键输入缺失时不给出满分结论。 |
+
+### U · 用户输入
+
+- **U1**　按任务、奖励组与选项的稳定标识保留选择。只有位置索引时同步核对内容，无法唯一对应就要求重选。切换实体先隔离旧详情，丢弃过期响应。刷新未完成或详情与当前目标不一致时暂停提交。
+- **U2**　布局切换保留工作区组件身份和未提交输入。确实需要重建时，先保存在当前会话内。退出或切换用户后清除私有草稿。不得为保留输入而持久化敏感数据。
+- **U3**　复用 `usePolling`、`socket.subscribeTopic`、`core/parse.ts`、`core/format.ts` 与语义化 CSS 变量。隐藏、断线和卸载时按生命周期停止相应请求或清理订阅。
+
+### E · 异常与降级
+
+- **E1**　物品、权限、持久化和反射桥路径必须给出明确失败结果或受控降级。日志保留操作类型、必要的目标标识、操作 ID 与脱敏原因。高频错误限流。不得记录完整请求、凭据或私密内容。
+- **E2**　不得新增无解释的异常吞没。允许忽略的清理或可选能力探测异常，写明为何安全及替代行为。反射自检报告缺失的类、方法或字段，仅停用受影响能力。写入能力未经确认时拒绝写入。
+
+---
+
+## 5. 验证与发布
+
+### 5.1 自动检查的范围
+
+| 依据 | `[CI]` 当前可证明 | `[待CI]` / 仍需另验 |
+|---|---|---|
+| `.github/workflows/build.yml` | Gradle 与 Web 版本一致，前端类型检查、测试与构建，Java 测试，正式包和 FaultTest 包内容检查 | `[待CI]` 显式 `any` 拦截、空 `catch` 增量门禁；实服故障隔离、存档兼容、语义正确性 |
+| `verifyCoreBoundary` (`build.gradle.kts`) | 按行检查指定 Java 导入前缀、跨扩展导入和桥接目录 | 反射、全限定名、运行时调用、数据契约 |
+| `.github/workflows/release.yml` | 核对标签、Gradle、Web 版本，构建正式包，生成并核验 `SHA256SUMS.txt`，发布附件 | 缺失更新日志章节会回退到默认标题，发布前需人工检查；此流程不构建 FaultTest 包 |
+
+**架构要求**　`core/**` 禁止直接依赖扩展、第三方模组和客户端包。扩展之间通过 `ContractBus`（`ctx.contracts()`）交互，第三方及客户端适配放入 `ext/<id>/bridge/**`。共用的纯 Java 或服务端工具放入 `core.util`，不把具体模组对象泄漏给调用方。当前自动扫描的第三方和客户端前缀限于 `appeng.`、`gregtech.`、`betterquesting.`、`net.minecraft.client.`、`org.lwjgl.`。
+
+**工具链**　JDK 25 与 Jabel，目标为 Java 8 字节码，不使用 Java 9+ 标准库 API（`List.of`、`Map.of`、`Set.of`、`String.isBlank`、`Path.of`、`Files.readString`、`var`、`Stream.toList` 等）。前端沿用 Node 22、Vite 5、Preact、Three.js 和 Vitest。TypeScript 保持 `strict`，禁止显式 `any`，外部数据先按 `unknown` 收窄（当前 `tsc --noEmit` 不会自动拒绝所有显式 `any`，需评审复核）。
+
+### 5.2 本地复验
+
+在仓库根目录使用 PowerShell 7，确保 JDK 25 和 Node 22 已就绪。第一组构建正常包。前端构建失败时不得沿用旧资源继续打包。
+
+```powershell
+npm.cmd --prefix web ci &&
+  npm.cmd --prefix web run typecheck &&
+  npm.cmd --prefix web test &&
+  npm.cmd --prefix web run build &&
+  .\gradlew.bat verifyCoreBoundary test build -PskipWebBuild -x spotlessCheck --no-daemon
+```
+
+核对正常包包含 Web 入口、主类、SPI 注册、许可证及第三方声明，且没有 `ext/faulttest/`。**先将正常包单独留存，再执行第二组。两次构建会写入同名 JAR。**
+
+```powershell
+.\gradlew.bat verifyCoreBoundary jar reobfJar -PenableFaultTest -PskipWebBuild -x spotlessCheck --no-daemon
+```
+
+验证包应包含 `ext/faulttest/FaultTestExtension.class`，单独标记，仅供测试。仅运行 `verifyCoreBoundary -PenableFaultTest` 不会验证 JAR 内容。验证包构建成功也不能证明实服隔离有效。正式发布使用发布工作流产出的正常包。
+
+### 5.3 测试按变更风险选择
+
+缺陷修复应将自动化用例随代码提交到 `src/test/java` 或 `web/src` 下的 `*.test.ts`、`*.test.tsx`。保留正常对照，覆盖实际失败的边界。并发测试优先控制入队、开始、返回次序，避免只靠固定等待时间。无法自动化的项目写出手工步骤和预期结果。
+
+| 变更涉及 | 合并前 | 发布前需补的验证 |
+|---|---|---|
+| 扣料、发奖、写入与退款 | 真实调度器与契约总线配模拟游戏接口，覆盖超时前后、重复请求、部分退款 | 隔离存档核对库存、消耗、任务进度和差额。覆盖断线、区块卸载与重启，确认没有重复执行 |
+| 角色、共享范围、资源归属 | 按身份验证允许与拒绝，覆盖列表、详情、订阅和写操作 | 两名普通玩家、一名访客及必要的 OP 对照。核对跨用户、无主资源及授权撤销 |
+| 注册、模式、存档结构 | 旧数据读取、迁移失败和恢复路径 | 备份后在副本验证升级、停用、重启和回退，确认无意外缺块或数据丢失 |
+| 调度、熔断、扩展生命周期 | 核对正常包与验证包，覆盖停用后排队回调 | 在隔离测试服触发故障，确认其他扩展继续运行，验证重启恢复 |
+| 仅界面或只读展示 | 组件测试覆盖成功、缺测、刷新和切换，核对发送参数 | 在受影响布局和视口复查交互。未涉及游戏状态时无需启动整个整合包 |
+
+同一改动触及多行时合并覆盖范围。涉及高风险路径的实机验证未完成时标记“待实机”，不得宣称已验证或放行该路径。模拟测试与实机结果分别记录。
+
+### 5.4 版本与回退
+
+发布前核对 `build.gradle.kts` 的 `modVersion`、`web/package.json` 的 `version` 与 `v<version>` 标签，检查 `GRIDDECK_VERSION` 注入值。扩展自身版本、Core API 和协议版本按兼容性独立管理。打标签前填写 `CHANGELOG.md` 的 `## [<version>]` 章节，写明行为变化、迁移、已知限制与回退条件。
+
+涉及存档或配置迁移时备份旧 JAR、世界、配置和关联状态，先在副本验证恢复。若新版本已写入不兼容数据，按同一时间点恢复整套备份。对未决物品操作先核账，再恢复写入。
+
+---
+
+## 6. 范围与交接
+
+- **C1**　一个提交对应一项可独立回退的修复或重构。测试和必要说明与修复同行。格式化、拆文件和行为修改分开。
+- **C2**　800 行用作拆分评审提示。超过阈值且新增独立职责时，优先提取可测试的纯计算、请求逻辑或视图。紧急修复可先做最小改动。禁止靠压缩排版或机械切文件达标。
+- **C3**　新能力说明依赖、默认状态、维护成本、停用和旧配置迁移。缺依赖的 `WAITING_DEP`、管理员停用、实验性标记分别处理。实验性能力同样遵守安全规则。
+- **C4**　扩展分级、批量修改默认开关、删除主题或导航属于单独的产品决策，需另列兼容、迁移与回退方案。
+
+**交接记录与诚实报告要求**　在 [docs/REVIEW.md](docs/REVIEW.md) 中维护当前轮次缺陷与复核记录。交付汇报必须明确写出：改了什么、涉及哪些红线条款、实际跑了哪些命令及结果、以及**哪些没有验证（没跑过的不得写成通过）**。每项记录采用以下模板，结果可填“通过、失败、未测、不适用”（后两项须写明原因）：
+
+```text
+编号与适用条款    ____
+基线 → 修复提交   ____
+影响范围与复现    ____
+预期值 / 实际值   ____
+自动化命令与结果  ____
+实机环境与结果    ____
+剩余风险与回退    ____
+```
+
+---
+
+## 附录 A · 稳定性跟踪与维护基线
+
+当前 `v2.7.1` 稳定性清单（`GD-01`–`GD-07`）与维护基线（`4cf4c03` 基线下超 800 行文件 59 个、JDK 25 语法树统计 `src/main/java` 无执行语句 `catch` 块 183 处）统一记录与跟踪在 [docs/REVIEW.md](docs/REVIEW.md)。
+
+## 附录 B · GTNH 2.9.0 开发注意事项
+
+- 扫描非 Tick 方块实体时使用 `LoadedChunkTeScanner`，为各维度分配扫描预算，避免只遍历 `loadedTileEntityList`。
+- 通过 `ExtCommandUtil.execute(...)` 同时检查命令返回值和错误反馈。MC 1.7.10 的命令处理器可能捕获异常后返回 0。
+- AE2 优先从 `regName` 获取模组 ID，兼容 GTNH 分支中 `IAEStack.getModId()` 可能出现的 `NoSuchFieldError`。
+- 无头 JUnit 使用 `CoreConfig.setConfigDirForTest(tempDir)`。测试服使用隔离目录和存档，结束时用 `stop` 正常关服。本机路径、账号、令牌不写入共享规范。
