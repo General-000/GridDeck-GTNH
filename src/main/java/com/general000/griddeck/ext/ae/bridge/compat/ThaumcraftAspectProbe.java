@@ -10,6 +10,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
+import com.general000.griddeck.ext.ae.service.AeGuard;
+
 /**
  * Pure-reflection Thaumcraft 4 Aspect metadata probe (vanilla GTNH 2.9.0 compatible).
  * Loads {@code thaumcraft.api.aspects.Aspect.aspects} lazily and gracefully degrades if Thaumcraft is absent.
@@ -218,7 +220,9 @@ public final class ThaumcraftAspectProbe {
                         AspectInfo info = new AspectInfo(tag, colorHex, primal, components, locName);
                         byTag.put(tag.toLowerCase(Locale.ROOT), info);
                         byName.put(locName.toLowerCase(Locale.ROOT), info);
-                    } catch (Throwable ignored) {}
+                    } catch (Throwable t) {
+                        AeGuard.warnOnce("tc.aspectEntry", "Failed inspecting Thaumcraft Aspect entry", t);
+                    }
                 }
 
                 if (!byTag.isEmpty()) {
@@ -226,7 +230,8 @@ public final class ThaumcraftAspectProbe {
                     aspectsByName = Collections.unmodifiableMap(byName);
                     available = true;
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                AeGuard.rethrowIfFatal(t);
                 available = false;
             } finally {
                 probed = true;
@@ -251,7 +256,9 @@ public final class ThaumcraftAspectProbe {
                 if (!t.isEmpty()) {
                     list.add(t);
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                AeGuard.warnOnce("tc.aspectComp", "Failed reading Thaumcraft Aspect component tag", t);
+            }
         }
         return list.toArray(new String[list.size()]);
     }

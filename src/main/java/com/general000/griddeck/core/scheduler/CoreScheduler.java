@@ -1,10 +1,8 @@
 package com.general000.griddeck.core.scheduler;
 
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
+import java.util.HashMap;
 import java.util.Iterator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
@@ -21,7 +19,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.logging.log4j.Logger;
 
 import com.general000.griddeck.core.config.CoreConfig;
-import com.general000.griddeck.core.host.ExtensionContainer;
 import com.general000.griddeck.core.host.ExtensionHost;
 import com.general000.griddeck.core.perf.PerfDiagnosticsProbe;
 import com.general000.griddeck.core.spi.TickSliceJob;
@@ -29,8 +26,9 @@ import com.general000.griddeck.core.spi.TickSliceJob;
 /**
  * Unified Core scheduler enforcing:
  * - Bounded server main-thread task queue with 50ms slow-task watchdog
- * - Global per-tick slicing budget (default 1.0ms) and per-extension tick quota (default 0.5ms)
- * - Shared daemon ScheduledExecutorService (extensions never spawn raw threads)
+ * - Fair round-robin cooperative tick slicing within global (default 1.0ms) and per-extension (default 0.5ms) budgets
+ * - Shared daemon {@link ScheduledExecutorService} with explicit stop latch preventing post-stop resurrection
+ * - Single-source per-extension MSPT billing delegated directly to {@link PerfDiagnosticsProbe}
  */
 public final class CoreScheduler {
 
@@ -70,55 +68,6 @@ public final class CoreScheduler {
         }
     }
 
-    private static final class ExtExecStats {
-        private static final int WINDOW = 120;
-        final double[] ring = new double[WINDOW];
-        int cursor = 0;
-        int filled = 0;
-        double lastMs = 0.0D;
-        double maxMs = 0.0D;
-        long executions = 0L;
-        long overBudgetCount = 0L;
-
-        synchronized void record(double ms, boolean overBudget) {
-            if (ms < 0.0D) {
-                ms = 0.0D;
-            }
-            lastMs = ms;
-            if (ms > maxMs) {
-                maxMs = ms;
-            }
-            ring[cursor] = ms;
-            cursor = (cursor + 1) % WINDOW;
-            if (filled < WINDOW) {
-                filled++;
-            }
-            executions++;
-            if (overBudget) {
-                overBudgetCount++;
-            }
-        }
-
-        synchronized Map<String, Object> toBillRow(String extId, String extName, double quotaMs, String state) {
-            double sum = 0.0D;
-            for (int i = 0; i < filled; i++) {
-                sum += ring[i];
-            }
-            double avg = filled > 0 ? (sum / filled) : 0.0D;
-            Map<String, Object> m = new LinkedHashMap<String, Object>();
-            m.put("extId", extId);
-            m.put("extName", extName);
-            m.put("lastMs", Double.valueOf(Math.round(lastMs * 100.0D) / 100.0D));
-            m.put("avgMs", Double.valueOf(Math.round(avg * 100.0D) / 100.0D));
-            m.put("maxMs", Double.valueOf(Math.round(maxMs * 100.0D) / 100.0D));
-            m.put("quotaMs", Double.valueOf(Math.round(quotaMs * 100.0D) / 100.0D));
-            m.put("executions", Long.valueOf(executions));
-            m.put("overBudgetCount", Long.valueOf(overBudgetCount));
-            m.put("state", state);
-            return m;
-        }
-    }
-
     private final Logger log;
     private final CoreConfig config;
     private final ConcurrentLinkedQueue<MainTask<?>> mainQueue = new ConcurrentLinkedQueue<MainTask<?>>();
@@ -126,14 +75,19 @@ public final class CoreScheduler {
     private final Map<String, SliceEntry> sliceJobs = new ConcurrentHashMap<String, SliceEntry>();
     private final Map<String, ScheduledFuture<?>> asyncTasks = new ConcurrentHashMap<String, ScheduledFuture<?>>();
     private final Map<String, AtomicInteger> extTaskCounts = new ConcurrentHashMap<String, AtomicInteger>();
-    private final Map<String, ExtExecStats> extExecStats = new ConcurrentHashMap<String, ExtExecStats>();
+    /** Reused exclusively on the server main thread inside {@link #onServerTick()} to avoid per-tick allocations. */
+    private final Map<String, Long> reusableUsedPerExt = new HashMap<String, Long>();
+
+    private final PerfDiagnosticsProbe fallbackProbe = new PerfDiagnosticsProbe();
 
     private volatile Thread serverMainThread;
     private volatile ScheduledExecutorService asyncPool;
+    private volatile boolean stopped = false;
     private volatile ExtensionFaultSink faultSink;
     private volatile PerfDiagnosticsProbe perfProbe;
     private volatile double lastTickUsedMs;
     private volatile int tasksExecutedLastTick;
+    private int sliceCursor = 0;
 
     public CoreScheduler(Logger log, CoreConfig config) {
         this.log = log;
@@ -149,6 +103,7 @@ public final class CoreScheduler {
     }
 
     public synchronized void start() {
+        stopped = false;
         if (asyncPool != null && !asyncPool.isShutdown()) {
             return;
         }
@@ -163,7 +118,12 @@ public final class CoreScheduler {
         });
     }
 
-    public synchronized void stop() {
+    /**
+     * Marks scheduler as stopping immediately so no new main-thread or async tasks are accepted
+     * while downstream subsystems (webServer, extensions) tear down.
+     */
+    public synchronized void beginStop() {
+        stopped = true;
         for (ScheduledFuture<?> f : asyncTasks.values()) {
             f.cancel(false);
         }
@@ -176,7 +136,10 @@ public final class CoreScheduler {
             mainQueueSize.decrementAndGet();
             pending.future.completeExceptionally(new IllegalStateException("GridDeck scheduler stopped"));
         }
+    }
 
+    public synchronized void stop() {
+        beginStop();
         if (asyncPool != null) {
             asyncPool.shutdownNow();
             try {
@@ -189,11 +152,44 @@ public final class CoreScheduler {
         serverMainThread = null;
     }
 
+    public synchronized void resetForServerStop() {
+        lastTickUsedMs = 0.0D;
+        tasksExecutedLastTick = 0;
+        sliceCursor = 0;
+        reusableUsedPerExt.clear();
+        fallbackProbe.resetForServerStop();
+    }
+
+    public boolean isStopped() {
+        return stopped;
+    }
+
     public ScheduledExecutorService getAsyncPool() {
-        if (asyncPool == null || asyncPool.isShutdown()) {
-            start();
+        if (stopped) {
+            throw new IllegalStateException("GridDeck scheduler is stopped");
         }
-        return asyncPool;
+        ScheduledExecutorService pool = asyncPool;
+        if (pool == null || pool.isShutdown()) {
+            synchronized (this) {
+                if (stopped) {
+                    throw new IllegalStateException("GridDeck scheduler is stopped");
+                }
+                if (asyncPool == null || asyncPool.isShutdown()) {
+                    start();
+                }
+                pool = asyncPool;
+            }
+        }
+        return pool;
+    }
+
+    /** Non-throwing accessor returning the async pool only when currently active (null if stopped). */
+    public ScheduledExecutorService getAsyncPoolIfActive() {
+        if (stopped) {
+            return null;
+        }
+        ScheduledExecutorService pool = asyncPool;
+        return (pool != null && !pool.isShutdown()) ? pool : null;
     }
 
     public boolean isOnMainThread() {
@@ -236,6 +232,10 @@ public final class CoreScheduler {
 
     public <T> CompletableFuture<T> runOnMainThread(String extId, String label, Callable<T> task) {
         CompletableFuture<T> future = new CompletableFuture<T>();
+        if (stopped) {
+            future.completeExceptionally(new IllegalStateException("GridDeck scheduler stopped"));
+            return future;
+        }
         if (isOnMainThread()) {
             executeMainCallable(extId, label, task, future);
             return future;
@@ -250,55 +250,75 @@ public final class CoreScheduler {
     }
 
     public void scheduleTickSliced(String extId, String jobId, TickSliceJob job) {
-        String key = extId + ":" + jobId;
-        if (!sliceJobs.containsKey(key)) {
-            checkAndIncrementTaskQuota(extId);
+        if (stopped) {
+            throw new IllegalStateException("GridDeck scheduler stopped");
         }
-        sliceJobs.put(key, new SliceEntry(extId, jobId, job));
+        String key = extId + ":" + jobId;
+        SliceEntry next = new SliceEntry(extId, jobId, job);
+        SliceEntry prev = sliceJobs.put(key, next);
+        if (prev == null) {
+            try {
+                checkAndIncrementTaskQuota(extId);
+            } catch (IllegalStateException quotaErr) {
+                sliceJobs.remove(key, next);
+                throw quotaErr;
+            }
+        }
     }
 
     public void scheduleAsync(final String extId, final String taskId, final Runnable task, long periodMs) {
+        if (stopped) {
+            throw new IllegalStateException("GridDeck scheduler stopped");
+        }
         String key = extId + ":" + taskId;
         ScheduledFuture<?> prev = asyncTasks.remove(key);
+        boolean incremented = false;
         if (prev != null) {
             prev.cancel(false);
         } else {
             checkAndIncrementTaskQuota(extId);
+            incremented = true;
         }
         long safePeriod = Math.max(50L, periodMs);
-        ScheduledFuture<?> future = getAsyncPool().scheduleAtFixedRate(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    task.run();
-                } catch (Throwable t) {
-                    if (t instanceof VirtualMachineError) {
-                        throw (VirtualMachineError) t;
+        try {
+            ScheduledFuture<?> future = getAsyncPool().scheduleAtFixedRate(new Runnable() {
+                @Override
+                public void run() {
+                    if (stopped) {
+                        return;
                     }
-                    ExtensionFaultSink sink = faultSink;
-                    if (sink != null) {
-                        sink.onExtensionException(extId, "async:" + taskId, t);
-                    } else {
-                        log.warn("Async task failed [" + extId + ":" + taskId + "]", t);
+                    try {
+                        task.run();
+                    } catch (Throwable t) {
+                        if (t instanceof VirtualMachineError) {
+                            throw (VirtualMachineError) t;
+                        }
+                        ExtensionFaultSink sink = faultSink;
+                        if (sink != null) {
+                            sink.onExtensionException(extId, "async:" + taskId, t);
+                        } else if (log != null) {
+                            log.warn("Async task failed [" + extId + ":" + taskId + "]", t);
+                        }
                     }
                 }
+            }, safePeriod, safePeriod, TimeUnit.MILLISECONDS);
+            asyncTasks.put(key, future);
+        } catch (RuntimeException e) {
+            if (incremented) {
+                decrementTaskQuota(extId);
             }
-        }, safePeriod, safePeriod, TimeUnit.MILLISECONDS);
-        asyncTasks.put(key, future);
+            throw e;
+        }
     }
 
     public void cancelTask(String extId, String taskId) {
         String key = extId + ":" + taskId;
-        boolean removed = false;
         ScheduledFuture<?> f = asyncTasks.remove(key);
         if (f != null) {
             f.cancel(false);
-            removed = true;
+            decrementTaskQuota(extId);
         }
         if (sliceJobs.remove(key) != null) {
-            removed = true;
-        }
-        if (removed) {
             decrementTaskQuota(extId);
         }
     }
@@ -327,6 +347,9 @@ public final class CoreScheduler {
      */
     public void onServerTick() {
         serverMainThread = Thread.currentThread();
+        if (stopped) {
+            return;
+        }
         long tickStart = System.nanoTime();
         long globalBudgetNs = (long) (config.serverLimits.maxTickBudgetMs * 1_000_000.0D);
         long extBudgetNs = (long) (config.defaultExtTickQuotaMs * 1_000_000.0D);
@@ -353,19 +376,27 @@ public final class CoreScheduler {
             probe.recordTickStage("serverTasks", tasksElapsedNs);
         }
 
-        // 2. Run cooperative tick-sliced jobs within remaining global and per-extension budget
+        // 2. Run cooperative tick-sliced jobs using round-robin cursor to prevent tail starvation
         long slicePhaseStartNs = System.nanoTime();
         int slicesRan = 0;
         if (!sliceJobs.isEmpty()) {
-            Map<String, Long> usedPerExt = new ConcurrentHashMap<String, Long>();
+            reusableUsedPerExt.clear();
             List<Map.Entry<String, SliceEntry>> snapshot = new ArrayList<Map.Entry<String, SliceEntry>>(sliceJobs.entrySet());
-            for (Map.Entry<String, SliceEntry> entry : snapshot) {
+            int totalJobs = snapshot.size();
+            int startIdx = (totalJobs > 0) ? ((sliceCursor & 0x7FFFFFFF) % totalJobs) : 0;
+            int visited = 0;
+
+            for (int offset = 0; offset < totalJobs; offset++) {
                 long elapsedGlobal = System.nanoTime() - tickStart;
                 if (elapsedGlobal >= globalBudgetNs) {
                     break;
                 }
+                int idx = (startIdx + offset) % totalJobs;
+                visited = offset + 1;
+                Map.Entry<String, SliceEntry> entry = snapshot.get(idx);
                 SliceEntry se = entry.getValue();
-                long extUsed = usedPerExt.containsKey(se.extId) ? usedPerExt.get(se.extId).longValue() : 0L;
+                Long prevUsed = reusableUsedPerExt.get(se.extId);
+                long extUsed = prevUsed != null ? prevUsed.longValue() : 0L;
                 if (extUsed >= extBudgetNs) {
                     continue;
                 }
@@ -387,7 +418,7 @@ public final class CoreScheduler {
                 slicesRan++;
                 long sliceElapsed = System.nanoTime() - sliceStart;
                 long totalExtNs = extUsed + sliceElapsed;
-                usedPerExt.put(se.extId, Long.valueOf(totalExtNs));
+                reusableUsedPerExt.put(se.extId, Long.valueOf(totalExtNs));
                 recordExtTickExecution(se.extId, sliceElapsed, totalExtNs > extBudgetNs);
 
                 ExtensionFaultSink sink = faultSink;
@@ -407,6 +438,10 @@ public final class CoreScheduler {
                     }
                 }
             }
+            if (totalJobs > 0 && visited > 0) {
+                sliceCursor = (startIdx + visited) % totalJobs;
+            }
+            reusableUsedPerExt.clear();
         }
         long slicePhaseElapsedNs = System.nanoTime() - slicePhaseStartNs;
         tasksExecutedLastTick = drained + slicesRan;
@@ -452,71 +487,28 @@ public final class CoreScheduler {
         if (extId == null || extId.isEmpty()) {
             return;
         }
-        ExtExecStats st = extExecStats.computeIfAbsent(extId, k -> new ExtExecStats());
-        st.record(elapsedNs / 1_000_000.0D, overBudget);
-        PerfDiagnosticsProbe probe = perfProbe;
-        if (probe != null) {
-            probe.recordExtExecution(extId, elapsedNs, overBudget);
-        }
+        PerfDiagnosticsProbe probe = perfProbe != null ? perfProbe : fallbackProbe;
+        probe.recordExtExecution(extId, elapsedNs, overBudget);
     }
 
     public List<Map<String, Object>> buildExtMsptBill(ExtensionHost host, CoreConfig cfg) {
-        PerfDiagnosticsProbe probe = perfProbe;
-        if (probe != null) {
-            return probe.buildExtMsptBill(host, cfg);
-        }
-        List<Map<String, Object>> rows = new ArrayList<Map<String, Object>>();
-        if (host == null) {
-            return rows;
-        }
-        double quotaMs = cfg != null ? cfg.defaultExtTickQuotaMs : config.defaultExtTickQuotaMs;
-        double roundedQuota = Math.round(quotaMs * 100.0D) / 100.0D;
-        for (ExtensionContainer c : host.listContainers()) {
-            ExtExecStats st = extExecStats.get(c.id);
-            if (st != null) {
-                rows.add(st.toBillRow(c.id, c.extension.displayName(), quotaMs, c.getState().name()));
-            } else {
-                Map<String, Object> m = new LinkedHashMap<String, Object>();
-                m.put("extId", c.id);
-                m.put("extName", c.extension.displayName());
-                m.put("lastMs", Double.valueOf(0.0D));
-                m.put("avgMs", Double.valueOf(0.0D));
-                m.put("maxMs", Double.valueOf(0.0D));
-                m.put("quotaMs", Double.valueOf(roundedQuota));
-                m.put("executions", Long.valueOf(0L));
-                m.put("overBudgetCount", Long.valueOf(0L));
-                m.put("state", c.getState().name());
-                rows.add(m);
-            }
-        }
-        Collections.sort(rows, new Comparator<Map<String, Object>>() {
-            @Override
-            public int compare(Map<String, Object> a, Map<String, Object> b) {
-                int cmp = Double.compare(
-                    ((Number) b.get("avgMs")).doubleValue(),
-                    ((Number) a.get("avgMs")).doubleValue());
-                if (cmp != 0) {
-                    return cmp;
-                }
-                cmp = Double.compare(
-                    ((Number) b.get("maxMs")).doubleValue(),
-                    ((Number) a.get("maxMs")).doubleValue());
-                if (cmp != 0) {
-                    return cmp;
-                }
-                return String.valueOf(a.get("extId")).compareTo(String.valueOf(b.get("extId")));
-            }
-        });
-        return rows;
+        PerfDiagnosticsProbe probe = perfProbe != null ? perfProbe : fallbackProbe;
+        return probe.buildExtMsptBill(host, cfg != null ? cfg : config);
     }
 
     private void checkAndIncrementTaskQuota(String extId) {
         AtomicInteger counter = extTaskCounts.computeIfAbsent(extId, k -> new AtomicInteger(0));
-        int current = counter.get();
-        if (current >= config.defaultExtMaxTasks) {
-            throw new IllegalStateException("Extension '" + extId + "' exceeded max scheduled tasks quota (" + config.defaultExtMaxTasks + ")");
+        int limit = config.defaultExtMaxTasks;
+        while (true) {
+            int current = counter.get();
+            if (current >= limit) {
+                throw new IllegalStateException(
+                    "Extension '" + extId + "' exceeded max scheduled tasks quota (" + limit + ")");
+            }
+            if (counter.compareAndSet(current, current + 1)) {
+                return;
+            }
         }
-        counter.incrementAndGet();
     }
 
     private void decrementTaskQuota(String extId) {

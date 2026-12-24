@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { GameIcon } from '../../components/GameIcon';
+import { tr } from '../../core/i18n';
+import { UiLang } from '../../core/panelRegistry';
 import { formatCompactCount, formatExactCount, formatFlow } from './format';
 
 export interface AeStackEntry {
@@ -24,6 +26,7 @@ interface Props {
   iconPreload: string;
   canCraft: boolean;
   canTree: boolean;
+  lang?: UiLang;
   onTogglePin: (key: string) => void;
   onOpenCraft: (item: AeStackEntry) => void;
   onOpenTree: (item: AeStackEntry) => void;
@@ -47,7 +50,7 @@ function SlotIcon({ iconKey, name, stackType, eager, size = 36 }: { iconKey: str
 const RECESSED_WELL_STYLE =
   'background:var(--slot-bg);border-top:2px solid var(--slot-lo);border-left:2px solid var(--slot-lo);border-right:1px solid var(--slot-hi);border-bottom:1px solid var(--slot-hi);border-radius:3px';
 
-export function AeSlotGrid({ items, viewMode, pinnedKeys, iconPreload, canCraft, canTree, onTogglePin, onOpenCraft, onOpenTree, onNotify }: Props) {
+export function AeSlotGrid({ items, viewMode, pinnedKeys, iconPreload, canCraft, canTree, lang, onTogglePin, onOpenCraft, onOpenTree, onNotify }: Props) {
   const [hovered, setHovered] = useState<{ item: AeStackEntry; x: number; y: number } | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ item: AeStackEntry; x: number; y: number } | null>(null);
   const eager = iconPreload === 'eager';
@@ -76,9 +79,9 @@ export function AeSlotGrid({ items, viewMode, pinnedKeys, iconPreload, canCraft,
     if (e.button === 1) {
       e.preventDefault();
       if (!canCraft) {
-        onNotify('当前服务端未启用 AE 远程合成能力');
+        onNotify(tr(lang, '当前服务端未启用 AE 远程合成能力', 'AE remote crafting is not enabled on this server'));
       } else if (!item.craftable) {
-        onNotify(`「${item.displayName}」暂无合成样板，无法下单`);
+        onNotify(tr(lang, `「${item.displayName}」暂无合成样板，无法下单`, `"${item.displayName}" has no crafting pattern`));
       } else {
         onOpenCraft(item);
       }
@@ -88,7 +91,7 @@ export function AeSlotGrid({ items, viewMode, pinnedKeys, iconPreload, canCraft,
   if (items.length === 0) {
     return (
       <div class="muted" style={`${RECESSED_WELL_STYLE};text-align:center;padding:34px 16px`}>
-        当前筛选条件下没有物品或流体
+        {tr(lang, '当前筛选条件下没有物品或流体', 'No items or fluids match the current filters')}
       </div>
     );
   }
@@ -125,8 +128,8 @@ export function AeSlotGrid({ items, viewMode, pinnedKeys, iconPreload, canCraft,
                 {Math.abs(flow) >= 0.05 && (
                   <span class={`ae-flow-dot ${flow > 0 ? 'up' : 'down'}`} />
                 )}
-                <span class="ae-slot-count" style={isCraftOnly ? 'color:var(--cyan)' : isFluid ? 'color:#7dd3fc' : ''}>
-                  {item.count > 0 ? formatCompactCount(item.count, item.unit) : (item.craftable ? '合成' : '0')}
+                <span class="ae-slot-count" style={isCraftOnly || isFluid ? 'color:var(--cyan)' : ''}>
+                  {item.count > 0 ? formatCompactCount(item.count, item.unit) : (item.craftable ? tr(lang, '合成', 'Craft') : '0')}
                 </span>
               </div>
             );
@@ -137,12 +140,12 @@ export function AeSlotGrid({ items, viewMode, pinnedKeys, iconPreload, canCraft,
           <table>
             <thead>
               <tr>
-                <th style="width:50px">槽位</th>
-                <th>名称 / 注册名</th>
-                <th style="width:86px">类型</th>
-                <th style="width:130px">库存数量</th>
-                <th style="width:110px">流速</th>
-                <th style="width:205px">操作</th>
+                <th style="width:50px">{tr(lang, '槽位', 'Slot')}</th>
+                <th>{tr(lang, '名称 / 注册名', 'Name / Registry')}</th>
+                <th style="width:86px">{tr(lang, '类型', 'Type')}</th>
+                <th style="width:130px">{tr(lang, '库存数量', 'In Stock')}</th>
+                <th style="width:110px">{tr(lang, '流速', 'Flow')}</th>
+                <th style="width:205px">{tr(lang, '操作', 'Actions')}</th>
               </tr>
             </thead>
             <tbody>
@@ -167,8 +170,8 @@ export function AeSlotGrid({ items, viewMode, pinnedKeys, iconPreload, canCraft,
                     <td style="min-width:180px">
                       <div class="row" style="gap:6px">
                         <strong>{item.displayName}</strong>
-                        {pinned && <span class="badge b-warn">★ 置顶</span>}
-                        {item.craftable && <span class="badge b-info">+ 可合成</span>}
+                        {pinned && <span class="badge b-warn">{tr(lang, '★ 置顶', '★ Pinned')}</span>}
+                        {item.craftable && <span class="badge b-info">{tr(lang, '+ 可合成', '+ Craftable')}</span>}
                       </div>
                       <div class="muted mono-sm" style="font-size:0.85rem;margin-top:2px">
                         <code>{item.regName}{item.meta ? `:${item.meta}` : ''}</code> · {item.modId}
@@ -176,7 +179,13 @@ export function AeSlotGrid({ items, viewMode, pinnedKeys, iconPreload, canCraft,
                     </td>
                     <td>
                       <span class={`badge ${isFluid ? 'b-info' : isEssentia ? 'b-warn' : ''}`}>
-                        {isFluid ? '流体' : isEssentia ? '源质' : item.stackType === 'item' ? '物品' : item.stackType}
+                        {isFluid
+                          ? tr(lang, '流体', 'Fluid')
+                          : isEssentia
+                            ? tr(lang, '源质', 'Essentia')
+                            : item.stackType === 'item'
+                              ? tr(lang, '物品', 'Item')
+                              : item.stackType}
                       </span>
                     </td>
                     <td>
@@ -190,13 +199,17 @@ export function AeSlotGrid({ items, viewMode, pinnedKeys, iconPreload, canCraft,
                     <td>
                       <div class="row" style="gap:4px">
                         {item.craftable && canCraft && (
-                          <button class="btn btn-xs accent" onClick={() => onOpenCraft(item)}>下单</button>
+                          <button type="button" class="btn btn-xs accent" onClick={() => onOpenCraft(item)}>
+                            {tr(lang, '下单', 'Order')}
+                          </button>
                         )}
                         {item.craftable && canTree && (
-                          <button class="btn btn-xs primary" onClick={() => onOpenTree(item)}>材料树</button>
+                          <button type="button" class="btn btn-xs primary" onClick={() => onOpenTree(item)}>
+                            {tr(lang, '材料树', 'Tree')}
+                          </button>
                         )}
-                        <button class={`btn btn-xs ${pinned ? 'active' : ''}`} onClick={() => onTogglePin(item.key)}>
-                          {pinned ? '取消置顶' : '置顶 ★'}
+                        <button type="button" class={`btn btn-xs ${pinned ? 'active' : ''}`} onClick={() => onTogglePin(item.key)}>
+                          {pinned ? tr(lang, '取消置顶', 'Unpin') : tr(lang, '置顶 ★', 'Pin ★')}
                         </button>
                       </div>
                     </td>
@@ -213,25 +226,27 @@ export function AeSlotGrid({ items, viewMode, pinnedKeys, iconPreload, canCraft,
           class="ae-tooltip"
           style={`left:${Math.min(hovered.x + 14, window.innerWidth - 300)}px;top:${Math.min(hovered.y + 14, window.innerHeight - 155)}px`}
         >
-          <div style="font-weight:700;color:#fff;font-size:0.95rem">{hovered.item.displayName}</div>
+          <div style="font-weight:700;color:var(--text);font-size:0.95rem">{hovered.item.displayName}</div>
           {hovered.item.enName && hovered.item.enName !== hovered.item.displayName && (
             <div class="muted" style="font-size:0.85rem">{hovered.item.enName}</div>
           )}
           <div style="color:var(--cyan);font-size:0.88rem;margin-top:3px;font-family:var(--mono)">
-            数量：{formatExactCount(hovered.item.count, hovered.item.unit)}
-            {hovered.item.craftable ? ' · 可合成 (+)' : ''}
+            {tr(lang, '数量：', 'Stored: ')}{formatExactCount(hovered.item.count, hovered.item.unit)}
+            {hovered.item.craftable ? tr(lang, ' · 可合成 (+)', ' · Craftable (+)') : ''}
           </div>
           {Math.abs(hovered.item.flowPerSec) >= 0.05 && (
             <div style={`font-size:0.85rem;font-family:var(--mono);color:${hovered.item.flowPerSec > 0 ? 'var(--green)' : 'var(--red)'}`}>
-              速率：{formatFlow(hovered.item.flowPerSec, hovered.item.unit)}
+              {tr(lang, '速率：', 'Flow: ')}{formatFlow(hovered.item.flowPerSec, hovered.item.unit)}
             </div>
           )}
-          <div class="muted" style="font-size:0.85rem;margin-top:4px;padding-top:4px;border-top:1px solid rgba(255,255,255,0.08)">
+          <div class="muted" style="font-size:0.85rem;margin-top:4px;padding-top:4px;border-top:1px solid var(--border)">
             <span style="color:var(--indigo);font-style:italic">{hovered.item.modId}</span> ·{' '}
             <code>{hovered.item.regName}{hovered.item.meta ? `@${hovered.item.meta}` : ''}</code>
           </div>
           <div class="muted" style="font-size:0.85rem;margin-top:3px">
-            {hovered.item.craftable ? '中键快速下单 · 右键操作菜单' : '右键打开操作菜单'}
+            {hovered.item.craftable
+              ? tr(lang, '中键快速下单 · 右键操作菜单', 'Middle-click to order · Right-click menu')
+              : tr(lang, '右键打开操作菜单', 'Right-click for actions')}
           </div>
         </div>
       )}
@@ -264,7 +279,7 @@ export function AeSlotGrid({ items, viewMode, pinnedKeys, iconPreload, canCraft,
             style="color:var(--text);padding:5px 8px;font-size:0.88rem"
             onClick={() => { onTogglePin(ctxMenu.item.key); setCtxMenu(null); }}
           >
-            {pinnedKeys.has(ctxMenu.item.key) ? '取消置顶' : '置顶 ★'}
+            {pinnedKeys.has(ctxMenu.item.key) ? tr(lang, '取消置顶', 'Unpin') : tr(lang, '置顶 ★', 'Pin ★')}
           </button>
           <button
             type="button"
@@ -272,11 +287,11 @@ export function AeSlotGrid({ items, viewMode, pinnedKeys, iconPreload, canCraft,
             style="color:var(--text);padding:5px 8px;font-size:0.88rem"
             onClick={() => {
               navigator.clipboard?.writeText(ctxMenu.item.key);
-              onNotify(`已复制标识：${ctxMenu.item.key}`);
+              onNotify(tr(lang, `已复制标识：${ctxMenu.item.key}`, `Copied key: ${ctxMenu.item.key}`));
               setCtxMenu(null);
             }}
           >
-            复制完整标识
+            {tr(lang, '复制完整标识', 'Copy Full Key')}
           </button>
           <button
             type="button"
@@ -289,7 +304,9 @@ export function AeSlotGrid({ items, viewMode, pinnedKeys, iconPreload, canCraft,
               onOpenCraft(it);
             }}
           >
-            {ctxMenu.item.craftable ? '下单合成（或中键）' : '下单合成（无样板）'}
+            {ctxMenu.item.craftable
+              ? tr(lang, '下单合成（或中键）', 'Order Craft (or Middle-Click)')
+              : tr(lang, '下单合成（无样板）', 'Order Craft (No Pattern)')}
           </button>
           {canTree && (
             <button
@@ -303,7 +320,7 @@ export function AeSlotGrid({ items, viewMode, pinnedKeys, iconPreload, canCraft,
                 onOpenTree(it);
               }}
             >
-              查看递归材料树
+              {tr(lang, '查看递归材料树', 'View Craft Tree')}
             </button>
           )}
         </div>

@@ -1,16 +1,19 @@
 package com.general000.griddeck.ext.planner;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
+import com.general000.griddeck.core.spi.AccessMode;
 import com.general000.griddeck.core.spi.ContractResult;
 import com.general000.griddeck.core.spi.ExecutionMode;
 import com.general000.griddeck.core.spi.GridDeckContext;
 import com.general000.griddeck.core.spi.GridDeckExtension;
+import com.general000.griddeck.core.util.JsonParams;
 import com.general000.griddeck.ext.planner.model.PlanTarget;
 import com.general000.griddeck.ext.planner.service.PlannerService;
 import com.google.gson.JsonArray;
@@ -40,7 +43,7 @@ public final class PlannerExtension implements GridDeckExtension {
 
     @Override
     public String version() {
-        return "2.0.0-alpha.3";
+        return "2.6.0";
     }
 
     @Override
@@ -50,7 +53,9 @@ public final class PlannerExtension implements GridDeckExtension {
 
     @Override
     public Set<String> optional() {
-        return Collections.singleton(PlannerService.CONTRACT_AE_STORAGE);
+        return Collections.unmodifiableSet(new LinkedHashSet<String>(Arrays.asList(
+            PlannerService.CONTRACT_AE_STORAGE,
+            PlannerService.CONTRACT_AE_STORAGE_BATCH)));
     }
 
     @Override
@@ -83,80 +88,103 @@ public final class PlannerExtension implements GridDeckExtension {
             payload -> CompletableFuture.completedFuture(plannerService.handleManageContract(payload)));
 
         // ---- WebSocket RPC Handlers (ext.planner.*) ----
-        ctx.registerHandler("list", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String bridgeId = str(obj, "bridgeId");
-            String group = str(obj, "group");
-            if (group == null) group = str(obj, "groupFilter");
-            String query = str(obj, "query");
-            return plannerService.listPlans(bridgeId, group, query);
+        ctx.registerHandler("list", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            String bridgeId = JsonParams.str(obj, "bridgeId");
+            if (bridgeId != null && !bridgeId.trim().isEmpty() && !ctx.canAccessNetwork(sid, bridgeId.trim(), false)) {
+                throw new SecurityException("无权访问指定的 AE 网络: " + bridgeId);
+            }
+            String group = JsonParams.str(obj, "group");
+            if (group == null) group = JsonParams.str(obj, "groupFilter");
+            String query = JsonParams.str(obj, "query");
+            String role = resolveRole(ctx, sid, op);
+            String guestOwner = resolveGuestOwner(ctx, sid);
+            return plannerService.listPlans(bridgeId, group, query, user, op, role, guestOwner);
         });
 
-        ctx.registerHandler("create", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String title = str(obj, "title");
-            String group = str(obj, "group");
-            String notes = str(obj, "notes");
-            String priority = str(obj, "priority");
+        ctx.registerHandler("create", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> {
+            if (ctx.sessions() != null && sid != null && ctx.sessions().isGuest(sid)) {
+                throw new SecurityException("访客会话不允许创建生产计划");
+            }
+            JsonObject obj = JsonParams.asObj(payload);
+            String title = JsonParams.str(obj, "title");
+            String group = JsonParams.str(obj, "group");
+            String notes = JsonParams.str(obj, "notes");
+            String priority = JsonParams.str(obj, "priority");
             List<PlanTarget> targets = parseTargets(obj.get("targets"));
             return plannerService.createPlan(title, group, notes, priority, targets, user);
         });
 
-        ctx.registerHandler("update", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String id = str(obj, "id");
-            if (id == null) id = str(obj, "planId");
-            String title = obj.has("title") && !obj.get("title").isJsonNull() ? str(obj, "title") : null;
-            String group = obj.has("group") && !obj.get("group").isJsonNull() ? str(obj, "group") : null;
-            String notes = obj.has("notes") && !obj.get("notes").isJsonNull() ? str(obj, "notes") : null;
-            String priority = obj.has("priority") && !obj.get("priority").isJsonNull() ? str(obj, "priority") : null;
-            Boolean done = optBool(obj, "done");
-            if (done == null) done = optBool(obj, "completed");
+        ctx.registerHandler("update", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> {
+            if (ctx.sessions() != null && sid != null && ctx.sessions().isGuest(sid)) {
+                throw new SecurityException("访客会话不允许修改生产计划");
+            }
+            JsonObject obj = JsonParams.asObj(payload);
+            String id = JsonParams.str(obj, "id");
+            if (id == null) id = JsonParams.str(obj, "planId");
+            String title = JsonParams.str(obj, "title");
+            String group = JsonParams.str(obj, "group");
+            String notes = JsonParams.str(obj, "notes");
+            String priority = JsonParams.str(obj, "priority");
+            Boolean done = JsonParams.optBool(obj, "done");
+            if (done == null) done = JsonParams.optBool(obj, "completed");
             List<PlanTarget> targets = obj.has("targets") && !obj.get("targets").isJsonNull()
                 ? parseTargets(obj.get("targets"))
                 : null;
             return plannerService.updatePlan(id, title, group, notes, priority, done, targets, user, op);
         });
 
-        ctx.registerHandler("toggle", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String id = str(obj, "id");
-            if (id == null) id = str(obj, "planId");
-            Boolean done = optBool(obj, "done");
-            if (done == null) done = optBool(obj, "completed");
-            return plannerService.togglePlan(id, done);
+        ctx.registerHandler("toggle", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> {
+            if (ctx.sessions() != null && sid != null && ctx.sessions().isGuest(sid)) {
+                throw new SecurityException("访客会话不允许修改生产计划");
+            }
+            JsonObject obj = JsonParams.asObj(payload);
+            String id = JsonParams.str(obj, "id");
+            if (id == null) id = JsonParams.str(obj, "planId");
+            Boolean done = JsonParams.optBool(obj, "done");
+            if (done == null) done = JsonParams.optBool(obj, "completed");
+            return plannerService.togglePlan(id, done, user, op);
         });
 
-        ctx.registerHandler("delete", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String id = str(obj, "id");
-            if (id == null) id = str(obj, "planId");
+        ctx.registerHandler("delete", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> {
+            if (ctx.sessions() != null && sid != null && ctx.sessions().isGuest(sid)) {
+                throw new SecurityException("访客会话不允许删除生产计划");
+            }
+            JsonObject obj = JsonParams.asObj(payload);
+            String id = JsonParams.str(obj, "id");
+            if (id == null) id = JsonParams.str(obj, "planId");
             return plannerService.deletePlan(id, user, op);
         });
 
-        ctx.registerHandler("target.add", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String planId = str(obj, "planId");
-            if (planId == null) planId = str(obj, "id");
-            String key = str(obj, "key");
-            String name = str(obj, "name");
-            if (name == null) name = str(obj, "displayName");
-            String iconKey = str(obj, "iconKey");
-            long targetAmount = longVal(obj, "targetAmount", longVal(obj, "amount", 0L));
-            Boolean fluidOpt = optBool(obj, "fluid");
+        ctx.registerHandler("target.add", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> {
+            if (ctx.sessions() != null && sid != null && ctx.sessions().isGuest(sid)) {
+                throw new SecurityException("访客会话不允许修改计划目标");
+            }
+            JsonObject obj = JsonParams.asObj(payload);
+            String planId = JsonParams.str(obj, "planId");
+            if (planId == null) planId = JsonParams.str(obj, "id");
+            String key = JsonParams.str(obj, "key");
+            String name = JsonParams.str(obj, "name");
+            if (name == null) name = JsonParams.str(obj, "displayName");
+            String iconKey = JsonParams.str(obj, "iconKey");
+            long targetAmount = JsonParams.longVal(obj, "targetAmount", JsonParams.longVal(obj, "amount", 0L));
+            Boolean fluidOpt = JsonParams.optBool(obj, "fluid");
             boolean fluid = fluidOpt != null
                 ? fluidOpt.booleanValue()
-                : "fluid".equalsIgnoreCase(str(obj, "stackType"));
-            return plannerService.addTarget(planId, key, name, iconKey, targetAmount, fluid);
+                : "fluid".equalsIgnoreCase(JsonParams.str(obj, "stackType"));
+            return plannerService.addTarget(planId, key, name, iconKey, targetAmount, fluid, user, op);
         });
 
-        ctx.registerHandler("target.remove", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String planId = str(obj, "planId");
-            if (planId == null) planId = str(obj, "id");
-            String targetId = str(obj, "targetId");
-            if (targetId == null) targetId = str(obj, "key");
-            return plannerService.removeTarget(planId, targetId);
+        ctx.registerHandler("target.remove", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> {
+            if (ctx.sessions() != null && sid != null && ctx.sessions().isGuest(sid)) {
+                throw new SecurityException("访客会话不允许修改计划目标");
+            }
+            JsonObject obj = JsonParams.asObj(payload);
+            String planId = JsonParams.str(obj, "planId");
+            if (planId == null) planId = JsonParams.str(obj, "id");
+            String targetId = JsonParams.str(obj, "targetId");
+            if (targetId == null) targetId = JsonParams.str(obj, "key");
+            return plannerService.removeTarget(planId, targetId, user, op);
         });
     }
 
@@ -175,7 +203,24 @@ public final class PlannerExtension implements GridDeckExtension {
         }
     }
 
-    // ---- JSON helpers ----
+    // ---- JSON & Session helpers ----
+
+    private static String resolveRole(GridDeckContext ctx, String sid, boolean op) {
+        if (ctx != null && ctx.sessions() != null && sid != null) {
+            if (ctx.sessions().isGuest(sid)) return "GUEST";
+            String r = ctx.sessions().getRole(sid);
+            if (r != null && !r.trim().isEmpty()) return r.trim();
+        }
+        return op ? "OP" : "OWNER";
+    }
+
+    private static String resolveGuestOwner(GridDeckContext ctx, String sid) {
+        if (ctx != null && ctx.sessions() != null && sid != null) {
+            String go = ctx.sessions().getGuestOwner(sid);
+            if (go != null) return go.trim();
+        }
+        return "";
+    }
 
     private static List<PlanTarget> parseTargets(JsonElement el) {
         if (el == null || !el.isJsonArray()) return Collections.emptyList();
@@ -184,46 +229,19 @@ public final class PlannerExtension implements GridDeckExtension {
         for (JsonElement item : arr) {
             if (item == null || !item.isJsonObject()) continue;
             JsonObject o = item.getAsJsonObject();
-            String id = str(o, "id");
-            String key = str(o, "key");
+            String id = JsonParams.str(o, "id");
+            String key = JsonParams.str(o, "key");
             if (key == null || key.trim().isEmpty()) continue;
-            String name = str(o, "name");
-            if (name == null) name = str(o, "displayName");
-            String iconKey = str(o, "iconKey");
-            long targetAmount = longVal(o, "targetAmount", longVal(o, "amount", 1L));
-            Boolean fluidOpt = optBool(o, "fluid");
+            String name = JsonParams.str(o, "name");
+            if (name == null) name = JsonParams.str(o, "displayName");
+            String iconKey = JsonParams.str(o, "iconKey");
+            long targetAmount = JsonParams.longVal(o, "targetAmount", JsonParams.longVal(o, "amount", 1L));
+            Boolean fluidOpt = JsonParams.optBool(o, "fluid");
             boolean fluid = fluidOpt != null
                 ? fluidOpt.booleanValue()
-                : "fluid".equalsIgnoreCase(str(o, "stackType"));
+                : "fluid".equalsIgnoreCase(JsonParams.str(o, "stackType"));
             out.add(new PlanTarget(id, key.trim(), name, iconKey, targetAmount, fluid));
         }
         return out;
-    }
-
-    private static JsonObject asObj(JsonElement el) {
-        return (el != null && el.isJsonObject()) ? el.getAsJsonObject() : new JsonObject();
-    }
-
-    private static String str(JsonObject obj, String key) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) return null;
-        return obj.get(key).getAsString();
-    }
-
-    private static long longVal(JsonObject obj, String key, long def) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) return def;
-        try {
-            return obj.get(key).getAsLong();
-        } catch (Exception e) {
-            return def;
-        }
-    }
-
-    private static Boolean optBool(JsonObject obj, String key) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) return null;
-        try {
-            return Boolean.valueOf(obj.get(key).getAsBoolean());
-        } catch (Exception e) {
-            return null;
-        }
     }
 }

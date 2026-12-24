@@ -1,13 +1,6 @@
 package com.general000.griddeck.ext.ae.service;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.io.Reader;
-import java.io.Writer;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -23,6 +16,7 @@ import java.util.UUID;
 
 import org.apache.logging.log4j.Logger;
 
+import com.general000.griddeck.core.util.AtomicJsonStore;
 import com.general000.griddeck.ext.ae.model.AeCpuInfo;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
@@ -541,12 +535,12 @@ public final class AeCpuHistoryStore {
     }
 
     private void load() {
-        if (file == null || !file.isFile()) {
+        if (file == null) {
             return;
         }
         boolean convertedRunningToUnknown = false;
-        try (Reader r = new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8)) {
-            PersistedState loaded = GSON.fromJson(r, PersistedState.class);
+        try {
+            PersistedState loaded = AtomicJsonStore.readJsonWithFallback(file, PersistedState.class, GSON);
             if (loaded != null) {
                 snapshotsByBridge.clear();
                 jobsByBridge.clear();
@@ -606,38 +600,15 @@ public final class AeCpuHistoryStore {
         state.snapshots = snapshotsByBridge;
         state.jobs = jobsByBridge;
 
-        File parent = file.getParentFile();
-        if (parent != null && !parent.exists()) {
-            parent.mkdirs();
-        }
-        File tmp = new File(parent, file.getName() + ".tmp");
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(tmp), StandardCharsets.UTF_8)) {
-            GSON.toJson(state, w);
-        } catch (Exception e) {
-            if (log != null) {
-                log.warn("[ext.ae] Failed to write cpu-history.json.tmp: {}", e.getMessage());
-            }
-            return;
-        }
-        if (file.exists() && !file.delete()) {
-            writeDirect(state);
-            tmp.delete();
-        } else if (!tmp.renameTo(file)) {
-            writeDirect(state);
-            tmp.delete();
-        }
-        dirty = false;
-        lastSaveAtMs = nowMs;
-    }
-
-    private void writeDirect(PersistedState state) {
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(file), StandardCharsets.UTF_8)) {
-            GSON.toJson(state, w);
+        try {
+            AtomicJsonStore.writeJsonAtomic(file, state, GSON, true);
         } catch (Exception e) {
             if (log != null) {
                 log.warn("[ext.ae] Failed to save cpu-history.json: {}", e.getMessage());
             }
         }
+        dirty = false;
+        lastSaveAtMs = nowMs;
     }
 
     private static int clampWindowHours(int windowHours) {

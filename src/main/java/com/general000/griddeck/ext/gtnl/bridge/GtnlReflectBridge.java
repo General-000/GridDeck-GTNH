@@ -24,6 +24,7 @@ import net.minecraftforge.common.DimensionManager;
 
 import org.apache.logging.log4j.Logger;
 
+import com.general000.griddeck.core.util.ExtReflectUtil;
 import com.general000.griddeck.ext.gtnl.model.GtnlModels.EnergyMonitorRow;
 import com.general000.griddeck.ext.gtnl.model.GtnlModels.EnergyMonitorSnapshot;
 import com.general000.griddeck.ext.gtnl.model.GtnlModels.PauseActionResult;
@@ -37,7 +38,6 @@ import com.general000.griddeck.ext.gtnl.model.GtnlModels.WirelessMeSnapshot;
 import com.mojang.authlib.GameProfile;
 
 import cpw.mods.fml.common.Loader;
-import cpw.mods.fml.common.ModContainer;
 
 /**
  * Pure-Java reflection bridge for GTNotLeisure ({@code sciencenotleisure-0.2.7.jar}).
@@ -112,6 +112,7 @@ public final class GtnlReflectBridge implements GtnlBridge {
     private static final class RawFreqEntry {
         Object rawKey;
         String freqStr;
+        String owner = "";
         String groupName = "";
         String clusterTitle = "";
         int entrancesFallback;
@@ -569,6 +570,8 @@ public final class GtnlReflectBridge implements GtnlBridge {
                 RawFreqEntry r = getOrCreateFreq(out, key);
                 r.freqDataObj = val;
                 if (val != null) {
+                    String o = readStrProp(val, "ownerName", "owner", "playerName", "ownerUuid");
+                    if (notBlank(o)) r.owner = o;
                     String g = firstNonBlank(
                         readStrProp(val, "groupName", "group", "ownerName", "teamName", "label"),
                         val instanceof String ? (String) val : "");
@@ -584,6 +587,8 @@ public final class GtnlReflectBridge implements GtnlBridge {
                 if (fk == null) continue;
                 RawFreqEntry r = getOrCreateFreq(out, fk);
                 r.freqDataObj = item;
+                String o = readStrProp(item, "ownerName", "owner", "playerName", "ownerUuid");
+                if (notBlank(o)) r.owner = o;
                 String g = readStrProp(item, "groupName", "group", "ownerName", "teamName", "label");
                 if (notBlank(g)) r.groupName = g;
                 String title = readStrProp(item, "clusterTitle", "title", "displayName", "name");
@@ -703,6 +708,10 @@ public final class GtnlReflectBridge implements GtnlBridge {
         Object primary = summaryObj != null ? summaryObj : raw.statsFallback;
         Object secondary = summaryObj != null ? raw.statsFallback : raw.freqDataObj;
 
+        row.owner = firstNonBlank(
+            raw.owner,
+            readStrProp(primary, "ownerName", "owner", "playerName", "ownerUuid"),
+            readStrProp(secondary, "ownerName", "owner", "playerName", "ownerUuid"));
         row.groupName = firstNonBlank(
             row.groupName,
             readStrProp(primary, "groupName", "group", "ownerName", "teamName"),
@@ -1156,18 +1165,10 @@ public final class GtnlReflectBridge implements GtnlBridge {
     }
 
     private static String detectGtnlVersion() {
-        try {
-            Loader loader = Loader.instance();
-            if (loader != null) {
-                Map<String, ModContainer> mods = loader.getIndexedModList();
-                if (mods != null) {
-                    ModContainer mc = mods.get(GTNL_MOD_ID);
-                    if (mc != null && mc.getVersion() != null && !mc.getVersion().trim().isEmpty()) {
-                        return mc.getVersion().trim();
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
+        String ver = ExtReflectUtil.detectModVersion(GTNL_MOD_ID);
+        if (ver != null && !ver.isEmpty()) {
+            return ver;
+        }
         return detectModLoaded() ? "unknown" : "not_loaded";
     }
 
@@ -1213,10 +1214,7 @@ public final class GtnlReflectBridge implements GtnlBridge {
 
     private UUID resolveTargetUuid(MinecraftServer server, String requestedOwner) {
         if (notBlank(requestedOwner)) {
-            UUID direct = resolveUuidForName(server, requestedOwner.trim());
-            if (direct != null) {
-                return direct;
-            }
+            return resolveUuidForName(server, requestedOwner.trim());
         }
         List<EntityPlayerMP> online = getOnlinePlayers(server);
         if (!online.isEmpty() && online.get(0).getUniqueID() != null) {
@@ -1430,32 +1428,11 @@ public final class GtnlReflectBridge implements GtnlBridge {
     }
 
     private static Class<?> loadClass(String className) {
-        try {
-            return Class.forName(className);
-        } catch (Throwable ignored) {
-            return null;
-        }
+        return ExtReflectUtil.loadClass(className);
     }
 
     private static Method findMethodExact(Class<?> cls, String name, Class<?>... params) {
-        if (cls == null) {
-            return null;
-        }
-        try {
-            Method m = cls.getMethod(name, params);
-            m.setAccessible(true);
-            return m;
-        } catch (Throwable ignored) {}
-        Class<?> cur = cls;
-        while (cur != null && cur != Object.class) {
-            try {
-                Method m = cur.getDeclaredMethod(name, params);
-                m.setAccessible(true);
-                return m;
-            } catch (Throwable ignored) {}
-            cur = cur.getSuperclass();
-        }
-        return null;
+        return ExtReflectUtil.findMethod(cls, name, params);
     }
 
     private static Method findMethodByName(Class<?> cls, String name, int arity) {
@@ -1465,8 +1442,7 @@ public final class GtnlReflectBridge implements GtnlBridge {
         Method[] pub = cls.getMethods();
         for (int i = 0; i < pub.length; i++) {
             if (pub[i].getName().equals(name) && pub[i].getParameterTypes().length == arity) {
-                pub[i].setAccessible(true);
-                return pub[i];
+                return ExtReflectUtil.findMethod(cls, name, pub[i].getParameterTypes());
             }
         }
         Class<?> cur = cls;
@@ -1474,8 +1450,7 @@ public final class GtnlReflectBridge implements GtnlBridge {
             Method[] decl = cur.getDeclaredMethods();
             for (int i = 0; i < decl.length; i++) {
                 if (decl[i].getName().equals(name) && decl[i].getParameterTypes().length == arity) {
-                    decl[i].setAccessible(true);
-                    return decl[i];
+                    return ExtReflectUtil.findMethod(cls, name, decl[i].getParameterTypes());
                 }
             }
             cur = cur.getSuperclass();
@@ -1484,27 +1459,7 @@ public final class GtnlReflectBridge implements GtnlBridge {
     }
 
     private static Field findField(Class<?> cls, String... names) {
-        if (cls == null || names == null) {
-            return null;
-        }
-        for (int i = 0; i < names.length; i++) {
-            String n = names[i];
-            try {
-                Field f = cls.getField(n);
-                f.setAccessible(true);
-                return f;
-            } catch (Throwable ignored) {}
-            Class<?> cur = cls;
-            while (cur != null && cur != Object.class) {
-                try {
-                    Field f = cur.getDeclaredField(n);
-                    f.setAccessible(true);
-                    return f;
-                } catch (Throwable ignored) {}
-                cur = cur.getSuperclass();
-            }
-        }
-        return null;
+        return ExtReflectUtil.findFieldAny(cls, names);
     }
 
     private static Object findSingletonInstance(Class<?> cls) {
@@ -1721,7 +1676,7 @@ public final class GtnlReflectBridge implements GtnlBridge {
         return def;
     }
 
-    private static BigInteger toBigInteger(Object v) {
+    public static BigInteger toBigInteger(Object v) {
         if (v == null) {
             return BigInteger.ZERO;
         }
@@ -1730,6 +1685,10 @@ public final class GtnlReflectBridge implements GtnlBridge {
         }
         if (v instanceof BigDecimal) {
             return ((BigDecimal) v).toBigInteger();
+        }
+        if (v instanceof Double || v instanceof Float) {
+            double d = ((Number) v).doubleValue();
+            return Double.isFinite(d) ? BigDecimal.valueOf(d).toBigInteger() : BigInteger.ZERO;
         }
         if (v instanceof Number) {
             return BigInteger.valueOf(((Number) v).longValue());

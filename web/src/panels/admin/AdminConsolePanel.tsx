@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'preact/hooks';
 import { socket } from '../../core/GridDeckSocket';
+import { formatBytes, formatDateTime, formatTime } from '../../core/format';
+import { labelExtName, labelExtState, labelNetStatus, labelRole, labelTier, t, tr } from '../../core/i18n';
 import { PanelProps } from '../../core/panelRegistry';
-import { labelExtName, labelExtState, labelNetStatus, labelRole, labelTier, t } from '../../core/i18n';
+import { asArr, asBool, asNum, asRec, asStr } from '../../core/parse';
 import { NetworkDirectoryItem } from '../../core/protocol';
+import { usePolling } from '../../core/usePolling';
 import { Icon } from '../../shell/icons';
 import { DhOpsTab } from '../addons/DhOpsTab';
 
@@ -218,26 +221,6 @@ function shareBadgeClass(pct: number): string {
   return 'gd-pill pill-ok';
 }
 
-function fmtTime(ts: number): string {
-  if (!ts) return '—';
-  const d = new Date(ts);
-  return d.toTimeString().slice(0, 8);
-}
-
-function fmtDateTime(ts: number): string {
-  if (!ts) return '—';
-  const d = new Date(ts);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-}
-
-function fmtBytes(bytes: number): string {
-  const b = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
-  if (b < 1024) return `${b} B`;
-  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
-  return `${(b / (1024 * 1024)).toFixed(2)} MB`;
-}
-
 function bridgeStatusInfo(isEn: boolean, status: string): { cls: string; label: string } {
   const s = String(status || '').toUpperCase();
   if (s === 'ACTIVE') return { cls: 'badge b-ok', label: isEn ? 'Active' : '正常' };
@@ -307,7 +290,7 @@ export default function AdminConsolePanel({ hello, lang, browsingMode, routeHint
   // Console state
   const [cmdInput, setCmdInput] = useState('');
   const [cmdOutput, setCmdOutput] = useState<string[]>([]);
-  const [confirmCmd, setConfirmCmd] = useState<string | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<{ command: string; confirmToken?: string } | null>(null);
   const [presets, setPresets] = useState<ConsolePreset[]>([]);
   const [audit, setAudit] = useState<ConsoleAudit[]>([]);
   const [players, setPlayers] = useState<PlayerInfo[]>([]);
@@ -322,9 +305,9 @@ export default function AdminConsolePanel({ hello, lang, browsingMode, routeHint
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditErr, setAuditErr] = useState('');
 
-  // Diagnostics cadence & budget editor state
-  const [budgetInput, setBudgetInput] = useState('2.0');
-  const [quotaInput, setQuotaInput] = useState('1.0');
+  // Diagnostics cadence & budget editor state (defaults aligned with CoreConfig: 1.0ms / 0.5ms)
+  const [budgetInput, setBudgetInput] = useState('1.0');
+  const [quotaInput, setQuotaInput] = useState('0.5');
   const [budgetDirty, setBudgetDirty] = useState(false);
 
   // Networks & Resources state
@@ -424,12 +407,14 @@ export default function AdminConsolePanel({ hello, lang, browsingMode, routeHint
   }
 
   useEffect(() => {
-    loadTab(tab);
-    if (tab === 'diagnostics' || tab === 'profiler') {
-      const iv = window.setInterval(() => loadTab(tab, true), tab === 'profiler' ? 2000 : 3000);
-      return () => window.clearInterval(iv);
-    }
+    void loadTab(tab);
   }, [tab]);
+
+  usePolling(
+    () => loadTab(tab, true),
+    tab === 'profiler' ? 2000 : 3000,
+    { enabled: tab === 'diagnostics' || tab === 'profiler', immediate: false, socket }
+  );
 
   useEffect(() => {
     if (tab !== 'console') return;
@@ -482,11 +467,43 @@ export default function AdminConsolePanel({ hello, lang, browsingMode, routeHint
     setNotice('');
     try {
       const res = await socket.request('platform.ops.refresh', { payload: ext ? { ext } : {} });
-      const p = (res.payload || {}) as { refreshed?: Array<{ ext: string; ok: boolean; elapsedMs: number; data: unknown }> };
-      setRefreshResults(p.refreshed || []);
-      setNotice(isEn ? 'Forced snapshot refresh complete.' : '已完成服务端快照强制刷新。');
+      const p = asRec(res.payload);
+      const refreshed = asArr(p.refreshed).map((raw) => {
+        const r = asRec(raw);
+        return {
+          ext: asStr(r.ext),
+          ok: asBool(r.ok, false),
+          elapsedMs: asNum(r.elapsedMs, 0),
+          data: r.data
+        };
+      });
+      setRefreshResults(refreshed);
+      setNotice(tr(lang, '已完成服务端快照强制刷新。', 'Forced snapshot refresh complete.'));
     } catch (e) {
-      setNotice((e as Error).message);
+      setNotice(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function reloadLiveConfig() {
+    setBusy(true);
+    setNotice('');
+    try {
+      const res = await socket.request('platform.config.reload', { payload: {} });
+      const p = asRec(res.payload);
+      const changed = asArr(p.reloadedKeys ?? p.changed).map((k) => asStr(k)).filter(Boolean);
+      const msg = asStr(
+        p.message,
+        changed.length > 0
+          ? tr(lang, `已热重载安全配置项：${changed.join(', ')}`, `Live-reloaded safe config keys: ${changed.join(', ')}`)
+          : tr(lang, '已完成 griddeck.cfg 安全配置项热重载。', 'Live-reloaded safe keys from griddeck.cfg.')
+      );
+      setBudgetDirty(false);
+      await loadTab(tab, true);
+      setNotice(msg);
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
@@ -500,45 +517,48 @@ export default function AdminConsolePanel({ hello, lang, browsingMode, routeHint
         'platform.service.config.set',
         { payload: patch }
       );
-      const p = (res.payload || {}) as { message?: string };
+      const p = asRec(res.payload);
       setBudgetDirty(false);
       await loadTab(reloadTarget, true);
-      setNotice(p.message || (isEn ? 'Configuration saved.' : '配置已保存并生效。'));
+      setNotice(asStr(p.message, tr(lang, '配置已保存并生效。', 'Configuration saved.')));
     } catch (e) {
-      setNotice((e as Error).message);
+      setNotice(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
   }
 
-  async function runConsoleCommand(raw: string, confirmed: boolean) {
+  async function runConsoleCommand(raw: string, confirmed: boolean, confirmToken?: string) {
     if (!raw.trim()) return;
     setBusy(true);
     setNotice('');
     try {
-      const res = await socket.request('platform.console.exec', {
-        payload: { command: raw.trim(), confirmed }
-      });
-      const p = (res.payload || {}) as {
-        requiresConfirmation?: boolean;
-        command?: string;
-        lines?: string[];
-        durationMs?: number;
-        audit?: ConsoleAudit[];
-      };
-      if (p.requiresConfirmation) {
-        setConfirmCmd(p.command || raw.trim());
+      const payload: Record<string, unknown> = { command: raw.trim(), confirmed };
+      if (confirmToken) {
+        payload.confirmToken = confirmToken;
+      }
+      const res = await socket.request('platform.console.exec', { payload });
+      const p = asRec(res.payload);
+      if (asBool(p.requiresConfirmation)) {
+        const tok = asStr(p.confirmToken, '').trim();
+        setPendingConfirm({
+          command: asStr(p.command, raw.trim()),
+          confirmToken: tok || undefined
+        });
         return;
       }
-      setConfirmCmd(null);
+      setPendingConfirm(null);
+      const lines = asArr(p.lines).map((l) => asStr(l));
       setCmdOutput([
-        `> /${p.command || raw.trim()} (${p.durationMs ?? 0}ms)`,
-        ...(p.lines && p.lines.length > 0 ? p.lines : ['(命令已执行，无文本输出)'])
+        `> /${asStr(p.command, raw.trim())} (${asNum(p.durationMs, 0)}ms)`,
+        ...(lines.length > 0 ? lines : [tr(lang, '(命令已执行，无文本输出)', '(Command executed with no output)')])
       ]);
-      if (p.audit) setAudit(p.audit);
+      if (Array.isArray(p.audit)) {
+        setAudit(p.audit as ConsoleAudit[]);
+      }
       void loadPersistentAudit(auditCategory, auditLimit);
     } catch (e) {
-      setNotice((e as Error).message);
+      setNotice(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
@@ -760,10 +780,10 @@ export default function AdminConsolePanel({ hello, lang, browsingMode, routeHint
                 {isEn ? 'Scan Cadence' : '扫描频率'}：{cadenceLabel(isEn, currentCadence)}
               </span>
               <span class="badge">
-                {isEn ? 'Tick Budget' : '全局预算'}：{String(opsCfg.maxTickBudgetMs ?? 2.0)} ms
+                {isEn ? 'Tick Budget' : '全局预算'}：{String(opsCfg.maxTickBudgetMs ?? 1.0)} ms
               </span>
               <span class="badge">
-                {isEn ? 'Ext Quota' : '单扩展配额'}：{String(opsCfg.defaultExtTickQuotaMs ?? 1.0)} ms
+                {isEn ? 'Ext Quota' : '单扩展配额'}：{String(opsCfg.defaultExtTickQuotaMs ?? 0.5)} ms
               </span>
             </div>
             <div class="muted" style="margin-top:8px;font-size:0.88rem">
@@ -906,7 +926,7 @@ export default function AdminConsolePanel({ hello, lang, browsingMode, routeHint
                             <span>{b.detail || '—'}</span>
                             {b.updatedAt > 0 && (
                               <span class="muted mono-sm" style="margin-left:8px;font-size:0.86rem">
-                                {fmtTime(b.updatedAt)}
+                                {formatTime(b.updatedAt)}
                               </span>
                             )}
                           </td>
@@ -931,15 +951,30 @@ export default function AdminConsolePanel({ hello, lang, browsingMode, routeHint
               : '通过 ContractBus 向各活跃扩展派发 ops.refresh.v1 契约，强制重采 AE / RTS / 载具快照并更新性能探针。'}
           </p>
           <div class="row" style="margin-bottom:14px">
-            <button class="btn primary" disabled={busy} onClick={() => triggerOpsRefresh()}>
-              {isEn ? 'Force Refresh All Extensions' : '一键刷新全部扩展快照'}
+            <button type="button" class="btn primary" disabled={busy} onClick={() => triggerOpsRefresh()}>
+              {tr(lang, '一键刷新全部扩展快照', 'Force Refresh All Extensions')}
             </button>
-            <button class="btn" disabled={busy} onClick={() => triggerOpsRefresh('ae')}>仅刷新 AE</button>
-            <button class="btn" disabled={busy} onClick={() => triggerOpsRefresh('gt')}>仅刷新 GT</button>
-            <button class="btn" disabled={busy} onClick={() => triggerOpsRefresh('recipe')}>重建配方</button>
-            <button class="btn" disabled={busy} onClick={() => triggerOpsRefresh('quest')}>刷新任务书</button>
-            <button class="btn" disabled={busy} onClick={() => triggerOpsRefresh('rts')}>仅刷新 RTS</button>
-            <button class="btn" disabled={busy} onClick={() => triggerOpsRefresh('vehicle')}>仅刷新载具</button>
+            <button type="button" class="btn accent" disabled={busy} onClick={() => reloadLiveConfig()}>
+              {tr(lang, '热重载安全配置 (config.reload)', 'Live-Reload Config (config.reload)')}
+            </button>
+            <button type="button" class="btn" disabled={busy} onClick={() => triggerOpsRefresh('ae')}>
+              {tr(lang, '仅刷新 AE', 'AE Only')}
+            </button>
+            <button type="button" class="btn" disabled={busy} onClick={() => triggerOpsRefresh('gt')}>
+              {tr(lang, '仅刷新 GT', 'GT Only')}
+            </button>
+            <button type="button" class="btn" disabled={busy} onClick={() => triggerOpsRefresh('recipe')}>
+              {tr(lang, '重建配方', 'Rebuild Recipes')}
+            </button>
+            <button type="button" class="btn" disabled={busy} onClick={() => triggerOpsRefresh('quest')}>
+              {tr(lang, '刷新任务书', 'Refresh Quests')}
+            </button>
+            <button type="button" class="btn" disabled={busy} onClick={() => triggerOpsRefresh('rts')}>
+              {tr(lang, '仅刷新 RTS', 'RTS Only')}
+            </button>
+            <button type="button" class="btn" disabled={busy} onClick={() => triggerOpsRefresh('vehicle')}>
+              {tr(lang, '仅刷新载具', 'Vehicles Only')}
+            </button>
           </div>
           {refreshResults.length > 0 && (
             <table>
@@ -973,11 +1008,16 @@ export default function AdminConsolePanel({ hello, lang, browsingMode, routeHint
       {tab === 'service' && (
         <div>
           <div class="card">
-            <h3>{isEn ? 'Web Service & Runtime Ops Settings' : '服务参数与热更新配置'}</h3>
+            <div class="row" style="justify-content:space-between;margin-bottom:10px">
+              <h3 style="margin:0">{isEn ? 'Web Service & Runtime Ops Settings' : '服务参数与热更新配置'}</h3>
+              <button type="button" class="btn btn-xs accent" disabled={busy} onClick={() => reloadLiveConfig()}>
+                {tr(lang, '热重载 griddeck.cfg', 'Live-Reload griddeck.cfg')}
+              </button>
+            </div>
             <div class="row" style="margin-bottom:12px">
-              <span class="badge b-info">监听: {String(opsCfg.bindHost || '127.0.0.1')}:{String(opsCfg.port || 8090)}</span>
-              <span class="badge">Tick 预算: {String(opsCfg.maxTickBudgetMs ?? 2.0)}ms</span>
-              <span class="badge">单扩展配额: {String(opsCfg.defaultExtTickQuotaMs ?? 1.0)}ms</span>
+              <span class="badge b-info">{tr(lang, '监听', 'Listen')}: {String(opsCfg.bindHost || '127.0.0.1')}:{String(opsCfg.port || 8090)}</span>
+              <span class="badge">{tr(lang, 'Tick 预算', 'Tick Budget')}: {String(opsCfg.maxTickBudgetMs ?? 1.0)}ms</span>
+              <span class="badge">{tr(lang, '单扩展配额', 'Ext Quota')}: {String(opsCfg.defaultExtTickQuotaMs ?? 0.5)}ms</span>
               <span class="badge">{isEn ? 'Max Tier' : '最高档位'}: {labelTier(lang, String(opsCfg.maxTier || 'L3'))}</span>
             </div>
             <div class="row" style="gap:16px">
@@ -1177,8 +1217,8 @@ export default function AdminConsolePanel({ hello, lang, browsingMode, routeHint
 
             <code class="muted" style="font-size:0.88rem">
               {isEn
-                ? `tickBudget=${String(opsCfg.maxTickBudgetMs ?? 2.0)}ms · extQuota=${String(opsCfg.defaultExtTickQuotaMs ?? 1.0)}ms · scanCadence=${cadenceLabel(true, currentCadence)} · maxTier=${labelTier(lang, String(opsCfg.maxTier ?? 'L3'))} · maxNetworks=${String(opsCfg.maxNetworksDisplayed ?? 16)} · perfLog=${opsCfg.enablePerfLog ? 'on' : 'off'}`
-                : `全局预算=${String(opsCfg.maxTickBudgetMs ?? 2.0)}ms · 单扩展配额=${String(opsCfg.defaultExtTickQuotaMs ?? 1.0)}ms · 扫描频率=${cadenceLabel(false, currentCadence)} · 最高档位=${labelTier(lang, String(opsCfg.maxTier ?? 'L3'))} · 最大网络数=${String(opsCfg.maxNetworksDisplayed ?? 16)} · 性能日志=${opsCfg.enablePerfLog ? '开启' : '关闭'}`}
+                ? `tickBudget=${String(opsCfg.maxTickBudgetMs ?? 1.0)}ms · extQuota=${String(opsCfg.defaultExtTickQuotaMs ?? 0.5)}ms · scanCadence=${cadenceLabel(true, currentCadence)} · maxTier=${labelTier(lang, String(opsCfg.maxTier ?? 'L3'))} · maxNetworks=${String(opsCfg.maxNetworksDisplayed ?? 16)} · perfLog=${opsCfg.enablePerfLog ? 'on' : 'off'}`
+                : `全局预算=${String(opsCfg.maxTickBudgetMs ?? 1.0)}ms · 单扩展配额=${String(opsCfg.defaultExtTickQuotaMs ?? 0.5)}ms · 扫描频率=${cadenceLabel(false, currentCadence)} · 最高档位=${labelTier(lang, String(opsCfg.maxTier ?? 'L3'))} · 最大网络数=${String(opsCfg.maxNetworksDisplayed ?? 16)} · 性能日志=${opsCfg.enablePerfLog ? '开启' : '关闭'}`}
             </code>
           </div>
 
@@ -1502,14 +1542,14 @@ export default function AdminConsolePanel({ hello, lang, browsingMode, routeHint
                 <select value={cmpBase} onChange={(e) => setCmpBase((e.target as HTMLSelectElement).value)}>
                   <option value="">选择基线报告…</option>
                   {profiler!.history.map((h) => (
-                    <option key={h.id} value={h.id}>{h.id} ({fmtTime(h.startedAt)} · MSPT {h.avgMspt}ms)</option>
+                    <option key={h.id} value={h.id}>{h.id} ({formatTime(h.startedAt)} · MSPT {h.avgMspt}ms)</option>
                   ))}
                 </select>
                 <span class="muted">对比</span>
                 <select value={cmpTarget} onChange={(e) => setCmpTarget((e.target as HTMLSelectElement).value)}>
                   <option value="">选择目标报告…</option>
                   {profiler!.history.map((h) => (
-                    <option key={h.id} value={h.id}>{h.id} ({fmtTime(h.startedAt)} · MSPT {h.avgMspt}ms)</option>
+                    <option key={h.id} value={h.id}>{h.id} ({formatTime(h.startedAt)} · MSPT {h.avgMspt}ms)</option>
                   ))}
                 </select>
                 <button class="btn primary" disabled={!cmpBase || !cmpTarget} onClick={runCompare}>对比两次采样</button>
@@ -1668,7 +1708,7 @@ export default function AdminConsolePanel({ hello, lang, browsingMode, routeHint
                 <tbody>
                   {audit.slice(0, 30).map((a, i) => (
                     <tr key={`${a.ts}-${i}`}>
-                      <td class="mono-sm">{fmtTime(a.ts)}</td>
+                      <td class="mono-sm">{formatTime(a.ts)}</td>
                       <td>{a.operator}</td>
                       <td><code>/{a.command}</code> {a.dangerous && <span class="badge b-err">{isEn ? 'Danger' : '高危'}</span>}</td>
                       <td class="mono-sm">{a.durationMs}ms</td>
@@ -1689,7 +1729,7 @@ export default function AdminConsolePanel({ hello, lang, browsingMode, routeHint
                 </h3>
                 <code>{persistentAudit?.filePath || 'logs/griddeck/audit.jsonl'}</code>
                 <span class="badge">
-                  {isEn ? 'Size' : '文件大小'}：{fmtBytes(persistentAudit?.totalBytes ?? 0)}
+                  {isEn ? 'Size' : '文件大小'}：{formatBytes(persistentAudit?.totalBytes ?? 0)}
                 </span>
               </div>
               <div class="row" style="gap:6px">
@@ -1761,7 +1801,7 @@ export default function AdminConsolePanel({ hello, lang, browsingMode, routeHint
                   <tbody>
                     {persistentAudit.entries.map((entry, idx) => (
                       <tr key={`${entry.ts}-${entry.action}-${idx}`}>
-                        <td class="mono-sm" style="white-space:nowrap">{fmtDateTime(entry.ts)}</td>
+                        <td class="mono-sm" style="white-space:nowrap">{formatDateTime(entry.ts)}</td>
                         <td>
                           <span class={auditCategoryBadge(entry.category)}>
                             {labelAuditCategory(isEn, entry.category)}
@@ -1789,15 +1829,32 @@ export default function AdminConsolePanel({ hello, lang, browsingMode, routeHint
             )}
           </div>
 
-          {confirmCmd && (
-            <div class="ae-modal-backdrop">
+          {pendingConfirm && (
+            <div class="ae-modal-backdrop" role="dialog" aria-modal="true" aria-label={tr(lang, '高危命令二次确认', 'Dangerous Command Confirmation')}>
               <div class="ae-modal" style="max-width:480px;border-color:var(--red)">
-                <h3 style="color:var(--red);margin-top:0">高危命令二次确认</h3>
-                <p>你即将以服务端 OP 身份执行高危命令：</p>
-                <pre style="color:var(--amber)">/{confirmCmd}</pre>
+                <h3 style="color:var(--red);margin-top:0">
+                  {tr(lang, '高危命令二次确认', 'Confirm Dangerous Command')}
+                </h3>
+                <p>
+                  {tr(lang, '你即将以服务端 OP 身份执行高危命令：', 'You are about to execute a dangerous server command as OP:')}
+                </p>
+                <pre style="color:var(--amber)">/{pendingConfirm.command}</pre>
+                {pendingConfirm.confirmToken && (
+                  <div class="muted mono-sm" style="font-size:0.82rem;margin-top:4px">
+                    {tr(lang, '一次性确认令牌', 'One-time confirm token')}: <code>{pendingConfirm.confirmToken}</code>
+                  </div>
+                )}
                 <div class="row" style="justify-content:flex-end;margin-top:14px">
-                  <button class="btn" onClick={() => setConfirmCmd(null)}>取消</button>
-                  <button class="btn danger" onClick={() => runConsoleCommand(confirmCmd, true)}>确认执行</button>
+                  <button type="button" class="btn" onClick={() => setPendingConfirm(null)}>
+                    {tr(lang, '取消', 'Cancel')}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn danger"
+                    onClick={() => runConsoleCommand(pendingConfirm.command, true, pendingConfirm.confirmToken)}
+                  >
+                    {tr(lang, '确认执行', 'Confirm & Execute')}
+                  </button>
                 </div>
               </div>
             </div>
@@ -1880,7 +1937,7 @@ export default function AdminConsolePanel({ hello, lang, browsingMode, routeHint
                     </div>
                     <div class="gd-kpi-card">
                       <div class="gd-kpi-label">图标磁盘占用</div>
-                      <div class="gd-kpi-big" style="font-size:1.57rem">{(Number(a.diskBytes ?? 0) / 1024).toFixed(1)} KB</div>
+                      <div class="gd-kpi-big" style="font-size:1.57rem">{formatBytes(asNum(a.diskBytes, 0))}</div>
                     </div>
                     <div class="gd-kpi-card">
                       <div class="gd-kpi-label">本地化名称条目</div>

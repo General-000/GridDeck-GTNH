@@ -5,6 +5,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -16,7 +17,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -24,6 +24,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import com.general000.griddeck.core.spi.GridDeckContext;
+import com.general000.griddeck.core.spi.SessionQuery;
 import com.general000.griddeck.ext.dh.bridge.DhBridge;
 import com.general000.griddeck.ext.dh.model.DhBeaconCoord;
 import com.general000.griddeck.ext.dh.model.DhCommandResult;
@@ -79,8 +80,6 @@ public final class DhOpsService {
     private final AtomicReference<DhSqliteSummary> cachedSqlite = new AtomicReference<DhSqliteSummary>();
     private final AtomicBoolean refreshRequested = new AtomicBoolean(false);
     private final AtomicBoolean refreshInFlight = new AtomicBoolean(false);
-    private final AtomicReference<CompletableFuture<DhSqliteSummary>> pendingRefresh =
-        new AtomicReference<CompletableFuture<DhSqliteSummary>>();
     private volatile boolean asyncWorkerEnabled = false;
     private volatile long lastClientTouchMs = 0L;
 
@@ -96,32 +95,71 @@ public final class DhOpsService {
 
     /**
      * Strict OP-only and non-guest guard invoked at the entry of EVERY {@code ext.dh.*} RPC.
+     * Uses real {@link SessionQuery#isGuest(String)} instead of username-prefix heuristics.
      */
     public void requireOp(String sessionId, String username, boolean op) {
-        if (!op) {
-            throw new SecurityException("Distant Horizons ops require OP permission");
-        }
-        if (ctx != null && ctx.sessions() != null && sessionId != null && !sessionId.trim().isEmpty()) {
-            if (ctx.sessions().isSessionConnected(sessionId) && !ctx.sessions().isOp(sessionId)) {
+        String actor = (username == null || username.trim().isEmpty()) ? "unknown" : username.trim();
+        SessionQuery sq = ctx != null ? ctx.sessions() : null;
+        if (sq != null && sessionId != null && !sessionId.trim().isEmpty()) {
+            if (sq.isGuest(sessionId)) {
+                if (ctx != null) {
+                    ctx.recordAudit("admin", actor, "dh.denied", "session", "guest_session");
+                }
+                throw new SecurityException("Guest sessions are not permitted to access Distant Horizons ops");
+            }
+            if (sq.isSessionConnected(sessionId) && !sq.isOp(sessionId)) {
+                if (ctx != null) {
+                    ctx.recordAudit("admin", actor, "dh.denied", "session", "session_not_op");
+                }
                 throw new SecurityException("Current session does not hold OP privileges");
             }
         }
-        String u = username == null ? "" : username.trim();
-        if (u.isEmpty()
-            || "guest".equalsIgnoreCase(u)
-            || u.toLowerCase(Locale.ROOT).startsWith("guest@")) {
-            throw new SecurityException("Guest sessions are not permitted to access Distant Horizons ops");
+        if (!op) {
+            if (ctx != null) {
+                ctx.recordAudit("admin", actor, "dh.denied", "op", "non_op");
+            }
+            throw new SecurityException("Distant Horizons ops require OP permission");
+        }
+        if (username == null || username.trim().isEmpty()) {
+            if (ctx != null) {
+                ctx.recordAudit("admin", actor, "dh.denied", "auth", "empty_username");
+            }
+            throw new SecurityException("Unauthenticated sessions are not permitted to access Distant Horizons ops");
         }
     }
 
     /**
      * Captures live Distant Horizons thread pools, chunk update queue, pregen state,
-     * online player LOD sync, and safe fields from {@code config/DistantHorizons.toml}.
+     * online player LOD sync on the Minecraft server main thread, plus safe fields from
+     * {@code config/DistantHorizons.toml}.
      */
     public Map<String, Object> getOverview(String sessionId, String username, boolean op) {
         requireOp(sessionId, username, op);
         long t0 = System.nanoTime();
-        DhOverviewSnapshot snap = bridge != null ? bridge.captureOverview() : new DhOverviewSnapshot();
+        DhOverviewSnapshot snap;
+        if (bridge == null) {
+            snap = new DhOverviewSnapshot();
+        } else if (ctx != null) {
+            try {
+                snap = ctx.runOnMainThread(() -> bridge.captureOverview()).get(4L, TimeUnit.SECONDS);
+            } catch (Exception e) {
+                String err = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                if (ctx.logger() != null) {
+                    ctx.logger().warn("[ext.dh] Main-thread captureOverview failed: {}", err);
+                }
+                Map<String, Object> degraded = new LinkedHashMap<String, Object>();
+                degraded.put("ok", Boolean.FALSE);
+                degraded.put("degraded", Boolean.TRUE);
+                degraded.put("error", "Main-thread DH overview capture failed: " + err);
+                degraded.put("available", Boolean.valueOf(bridge.isDhAvailable()));
+                degraded.put("healthStatus", bridge.getHealthStatus());
+                degraded.put("detectedVersion", bridge.getDetectedVersion());
+                degraded.put("sampledAt", Long.valueOf(System.currentTimeMillis()));
+                return degraded;
+            }
+        } else {
+            snap = bridge.captureOverview();
+        }
         if (snap == null) {
             snap = new DhOverviewSnapshot();
         }
@@ -189,8 +227,9 @@ public final class DhOpsService {
     }
 
     /**
-     * Returns 30-second cached multi-dimension SQLite disk &amp; coverage diagnostics, executing
-     * all disk/JDBC work strictly on an async thread (never on the Minecraft server tick thread).
+     * Returns 30-second cached multi-dimension SQLite disk &amp; coverage diagnostics IMMEDIATELY
+     * without ever blocking the Netty event loop thread. If missing or stale, flags the Core async
+     * worker ({@code dh_sqlite_refresh}) and immediately returns the cached/refreshing snapshot.
      */
     public Map<String, Object> getSqliteSummary(String sessionId, String username, boolean op, boolean force)
         throws Exception {
@@ -202,27 +241,32 @@ public final class DhOpsService {
         if (cached != null) {
             long ageMs = now - cached.scannedAtMs;
             if (!force && ageMs < SQLITE_CACHE_TTL_MS) {
-                return cached.toMap(true, SQLITE_CACHE_TTL_MS);
+                Map<String, Object> m = cached.toMap(true, SQLITE_CACHE_TTL_MS);
+                m.put("refreshing", Boolean.valueOf(refreshInFlight.get()));
+                return m;
             }
             if (force && ageMs < FORCE_RESCAN_MIN_GAP_MS) {
-                return cached.toMap(true, SQLITE_CACHE_TTL_MS);
+                Map<String, Object> m = cached.toMap(true, SQLITE_CACHE_TTL_MS);
+                m.put("refreshing", Boolean.valueOf(refreshInFlight.get()));
+                return m;
             }
         }
 
-        CompletableFuture<DhSqliteSummary> future = triggerAsyncSqliteScan();
-        DhSqliteSummary fresh;
-        try {
-            fresh = future.get(2_800L, TimeUnit.MILLISECONDS);
-        } catch (Exception e) {
-            DhSqliteSummary fallback = cachedSqlite.get();
-            if (fallback != null) {
-                Map<String, Object> m = fallback.toMap(true, SQLITE_CACHE_TTL_MS);
-                m.put("refreshing", Boolean.TRUE);
-                return m;
-            }
-            throw e;
+        // Request background refresh on Core's scheduled async worker (never block Netty 2.8s!)
+        refreshRequested.set(true);
+
+        if (cached != null) {
+            Map<String, Object> m = cached.toMap(true, SQLITE_CACHE_TTL_MS);
+            m.put("refreshing", Boolean.TRUE);
+            return m;
         }
-        return fresh.toMap(false, SQLITE_CACHE_TTL_MS);
+
+        DhSqliteSummary empty = new DhSqliteSummary();
+        empty.scannedAtMs = 0L;
+        empty.jdbcAvailable = bridge != null && bridge.isJdbcDriverAvailable();
+        Map<String, Object> resp = empty.toMap(false, SQLITE_CACHE_TTL_MS);
+        resp.put("refreshing", Boolean.TRUE);
+        return resp;
     }
 
     /**
@@ -230,12 +274,17 @@ public final class DhOpsService {
      * Zero-work no-op when idle.
      */
     public void runScheduledSqliteRefreshIfNeeded() {
+        if (!asyncWorkerEnabled) {
+            return;
+        }
         long now = System.currentTimeMillis();
         DhSqliteSummary cached = cachedSqlite.get();
-        boolean staleWhileWatched = cached != null
+        boolean paused = ctx != null && ctx.isScanningPaused();
+        boolean staleWhileWatched = !paused
+            && cached != null
             && (now - lastClientTouchMs) < 120_000L
             && (now - cached.scannedAtMs) >= SQLITE_CACHE_TTL_MS;
-        if (!refreshRequested.compareAndSet(true, false) && !staleWhileWatched) {
+        if (!refreshRequested.get() && !staleWhileWatched) {
             return;
         }
         executeScanAndPublish();
@@ -480,7 +529,9 @@ public final class DhOpsService {
     }
 
     /**
-     * Parses the 6 safe configuration fields from {@code config/DistantHorizons.toml}.
+     * Parses the 6 safe configuration fields from {@code config/DistantHorizons.toml},
+     * tracking {@code [section]} headers so {@code [server.*]} and {@code [common.*]} entries
+     * always take precedence over {@code [client.*]} entries.
      */
     public static Map<String, Object> parseDhConfigToml(File tomlFile) {
         Map<String, Object> result = new LinkedHashMap<String, Object>();
@@ -499,12 +550,21 @@ public final class DhOpsService {
         }
 
         Map<String, String> rawKeys = new HashMap<String, String>();
+        Map<String, Integer> keyPriorities = new HashMap<String, Integer>();
+        String currentSection = "";
         try (BufferedReader reader = new BufferedReader(
             new InputStreamReader(new FileInputStream(tomlFile), StandardCharsets.UTF_8))) {
             String line;
             while ((line = reader.readLine()) != null) {
                 String clean = stripTomlComment(line).trim();
-                if (clean.isEmpty() || clean.startsWith("[")) {
+                if (clean.isEmpty()) {
+                    continue;
+                }
+                if (clean.startsWith("[")) {
+                    int end = clean.lastIndexOf(']');
+                    if (end > 1) {
+                        currentSection = clean.substring(1, end).trim().toLowerCase(Locale.ROOT);
+                    }
                     continue;
                 }
                 int eq = clean.indexOf('=');
@@ -514,8 +574,14 @@ public final class DhOpsService {
                 String k = unquote(clean.substring(0, eq).trim());
                 String v = unquote(clean.substring(eq + 1).trim());
                 if (!k.isEmpty()) {
-                    rawKeys.put(k, v);
-                    rawKeys.put(k.toLowerCase(Locale.ROOT), v);
+                    int prio = tomlSectionPriority(currentSection);
+                    String lower = k.toLowerCase(Locale.ROOT);
+                    Integer existingPrio = keyPriorities.get(lower);
+                    if (existingPrio == null || prio >= existingPrio.intValue()) {
+                        keyPriorities.put(lower, Integer.valueOf(prio));
+                        rawKeys.put(k, v);
+                        rawKeys.put(lower, v);
+                    }
                 }
             }
         } catch (Exception ignored) {
@@ -548,11 +614,16 @@ public final class DhOpsService {
         return result;
     }
 
+    public static DhSqliteSummary scanSqliteDisk(File worldDir, DhBridge bridge, long jdbcBudgetMs) {
+        return scanSqliteDisk(worldDir, bridge, null, jdbcBudgetMs);
+    }
+
     /**
      * Pure-Java recursive scanner for {@code <worldDir>/** /data/DistantHorizons.sqlite} (and {@code -wal}/{@code -shm})
-     * with optional read-only JDBC inspection bounded by {@code jdbcBudgetMs}.
+     * with pre-captured main-thread dimension names and optional read-only JDBC inspection bounded by {@code jdbcBudgetMs}.
      */
-    public static DhSqliteSummary scanSqliteDisk(File worldDir, DhBridge bridge, long jdbcBudgetMs) {
+    public static DhSqliteSummary scanSqliteDisk(File worldDir, DhBridge bridge,
+        Map<Integer, String> preCapturedDimNames, long jdbcBudgetMs) {
         long t0 = System.nanoTime();
         DhSqliteSummary summary = new DhSqliteSummary();
         summary.scannedAtMs = System.currentTimeMillis();
@@ -574,7 +645,7 @@ public final class DhOpsService {
             stat.dim = item.dim;
             stat.hasDimId = item.hasDimId;
             stat.folder = item.relFolder;
-            stat.name = resolveDisplayDimensionName(item, bridge);
+            stat.name = resolveDisplayDimensionName(item, preCapturedDimNames);
 
             File sqlite = item.sqliteFile;
             File wal = new File(item.dataDir, "DistantHorizons.sqlite-wal");
@@ -648,52 +719,50 @@ public final class DhOpsService {
 
     // ---- Internal async scan & command execution helpers ----
 
-    private CompletableFuture<DhSqliteSummary> triggerAsyncSqliteScan() {
-        CompletableFuture<DhSqliteSummary> existing = pendingRefresh.get();
-        if (existing != null && !existing.isDone()) {
-            return existing;
-        }
-        CompletableFuture<DhSqliteSummary> created = new CompletableFuture<DhSqliteSummary>();
-        if (!pendingRefresh.compareAndSet(existing, created)) {
-            CompletableFuture<DhSqliteSummary> raced = pendingRefresh.get();
-            if (raced != null) {
-                return raced;
-            }
-        }
-        if (asyncWorkerEnabled) {
-            refreshRequested.set(true);
-            return created;
-        }
-        // Fallback for unit tests or contexts without a running scheduleAsync ticker: run off-thread
-        CompletableFuture.runAsync(new Runnable() {
-            @Override
-            public void run() {
-                executeScanAndPublish();
-            }
-        });
-        return created;
-    }
-
     private void executeScanAndPublish() {
         if (!refreshInFlight.compareAndSet(false, true)) {
             return;
         }
         try {
-            File worldDir = bridge != null ? bridge.resolveWorldDir() : null;
-            DhSqliteSummary summary = scanSqliteDisk(worldDir, bridge, JDBC_BUDGET_MS);
-            cachedSqlite.set(summary);
-            if (ctx != null) {
-                ctx.recordStageTiming("snapshot", "dh.sqlite", summary.scanDurationMs * 1_000_000L);
-                ctx.recordCacheCount("sqliteDims", summary.dimensionCount);
-            }
-            CompletableFuture<DhSqliteSummary> fut = pendingRefresh.getAndSet(null);
-            if (fut != null) {
-                fut.complete(summary);
-            }
+            do {
+                refreshRequested.set(false);
+                // Snapshot worldDir and Forge DimensionManager names on the Minecraft main thread FIRST
+                final AtomicReference<File> worldDirHolder = new AtomicReference<File>();
+                final AtomicReference<Map<Integer, String>> dimNamesHolder =
+                    new AtomicReference<Map<Integer, String>>(Collections.<Integer, String>emptyMap());
+                if (bridge != null) {
+                    if (ctx != null) {
+                        try {
+                            ctx.runOnMainThread(() -> {
+                                worldDirHolder.set(bridge.resolveWorldDir());
+                                Map<Integer, String> names = bridge.snapshotDimensionNames();
+                                dimNamesHolder.set(names != null ? names : Collections.<Integer, String>emptyMap());
+                                return Boolean.TRUE;
+                            }).get(3L, TimeUnit.SECONDS);
+                        } catch (Throwable t) {
+                            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+                            if (ctx.logger() != null) {
+                                ctx.logger().warn("[ext.dh] Main-thread dimension snapshot failed: {}", t.getMessage());
+                            }
+                        }
+                    } else {
+                        worldDirHolder.set(bridge.resolveWorldDir());
+                        Map<Integer, String> names = bridge.snapshotDimensionNames();
+                        dimNamesHolder.set(names != null ? names : Collections.<Integer, String>emptyMap());
+                    }
+                }
+                DhSqliteSummary summary = scanSqliteDisk(
+                    worldDirHolder.get(), bridge, dimNamesHolder.get(), JDBC_BUDGET_MS);
+                cachedSqlite.set(summary);
+                if (ctx != null) {
+                    ctx.recordStageTiming("snapshot", "dh.sqlite", summary.scanDurationMs * 1_000_000L);
+                    ctx.recordCacheCount("sqliteDims", summary.dimensionCount);
+                }
+            } while (refreshRequested.getAndSet(false));
         } catch (Throwable t) {
-            CompletableFuture<DhSqliteSummary> fut = pendingRefresh.getAndSet(null);
-            if (fut != null) {
-                fut.completeExceptionally(t);
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            if (ctx != null && ctx.logger() != null) {
+                ctx.logger().warn("[ext.dh] Async SQLite scan failed: {}", t.getMessage());
             }
         } finally {
             refreshInFlight.set(false);
@@ -756,7 +825,7 @@ public final class DhOpsService {
     }
 
     private static void collectSqliteFiles(File worldRoot, File dir, int depth, List<DiscoveredDb> out) {
-        if (dir == null || !dir.isDirectory() || depth > MAX_SCAN_DEPTH) {
+        if (dir == null || !dir.isDirectory() || depth > MAX_SCAN_DEPTH || Files.isSymbolicLink(dir.toPath())) {
             return;
         }
         File[] children = dir.listFiles();
@@ -765,15 +834,17 @@ public final class DhOpsService {
         }
         for (int i = 0; i < children.length; i++) {
             File child = children[i];
-            if (!child.isDirectory()) {
+            if (!child.isDirectory() || Files.isSymbolicLink(child.toPath())) {
                 continue;
             }
             String name = child.getName();
             if ("data".equalsIgnoreCase(name)) {
                 File sqlite = new File(child, "DistantHorizons.sqlite");
                 File wal = new File(child, "DistantHorizons.sqlite-wal");
-                if (sqlite.isFile() || wal.isFile()) {
-                    out.add(buildDiscoveredDb(worldRoot, child, sqlite));
+                boolean validSqlite = sqlite.isFile() && !Files.isSymbolicLink(sqlite.toPath());
+                boolean validWal = wal.isFile() && !Files.isSymbolicLink(wal.toPath());
+                if (validSqlite || validWal) {
+                    out.add(buildDiscoveredDb(worldRoot, child, validSqlite ? sqlite : null));
                 }
                 continue;
             }
@@ -812,10 +883,10 @@ public final class DhOpsService {
         return new DiscoveredDb(dataDir, sqliteFile, rel, false, 0, fallback);
     }
 
-    private static String resolveDisplayDimensionName(DiscoveredDb item, DhBridge bridge) {
+    private static String resolveDisplayDimensionName(DiscoveredDb item, Map<Integer, String> preCapturedDimNames) {
         if (item.hasDimId) {
-            if (bridge != null) {
-                String liveName = bridge.resolveDimensionName(item.dim);
+            if (preCapturedDimNames != null) {
+                String liveName = preCapturedDimNames.get(Integer.valueOf(item.dim));
                 if (liveName != null && !liveName.trim().isEmpty()) {
                     return liveName.trim();
                 }
@@ -827,6 +898,22 @@ public final class DhOpsService {
             return "DIM " + item.dim;
         }
         return item.fallbackLabel != null && !item.fallbackLabel.isEmpty() ? item.fallbackLabel : item.relFolder;
+    }
+
+    private static int tomlSectionPriority(String sectionLower) {
+        if (sectionLower == null || sectionLower.isEmpty()) {
+            return 1;
+        }
+        if (sectionLower.startsWith("server")) {
+            return 3;
+        }
+        if (sectionLower.startsWith("common")) {
+            return 2;
+        }
+        if (sectionLower.startsWith("client")) {
+            return 0;
+        }
+        return 1;
     }
 
     private static String relativePath(File root, File target) {

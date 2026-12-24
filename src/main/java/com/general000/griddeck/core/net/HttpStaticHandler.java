@@ -4,11 +4,12 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
 
 import com.general000.griddeck.core.asset.AssetCacheService;
 import com.general000.griddeck.core.audit.AuditLogger;
@@ -18,6 +19,8 @@ import com.general000.griddeck.core.config.CoreConfig;
 import com.general000.griddeck.core.host.ExtensionHost;
 import com.general000.griddeck.core.scheduler.CoreScheduler;
 import com.general000.griddeck.core.session.SessionManager;
+import com.general000.griddeck.core.util.CoreCryptoUtil;
+import com.general000.griddeck.core.util.JsonParams;
 import com.google.gson.Gson;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -37,12 +40,17 @@ import io.netty.handler.codec.http.HttpVersion;
 
 /**
  * HTTP/1.1 handler strictly serving:
- * - Static SPA files under /assets/griddeck/web/ (serving build-time .gz when Accept-Encoding: gzip)
- * - /api/health (redacted for unauthenticated / non-OP callers, full diagnostics for OP)
- * - /api/auth/login, /api/auth/logout, /api/auth/me (HttpOnly cookie)
- * - /api/assets/icons?key=... (32x32 PNG with ETag, 204 when pending client render)
+ * - Static SPA files under {@code /assets/griddeck/web/} (with path normalization, bounded 512-entry cache, and .gz)
+ * - {@code /api/health} (redacted for unauthenticated, non-OP, and GUEST callers; full diagnostics for OP)
+ * - {@code /api/auth/login}, {@code /api/auth/local}, {@code /api/auth/password}, {@code /api/auth/logout}, {@code /api/auth/me}
+ * - {@code /api/assets/icons?key=...} (authenticated only; only enqueues registered descriptors)
  */
 public final class HttpStaticHandler {
+
+    public static final int MAX_AUTH_BODY_BYTES = 8 * 1024;
+    public static final int MAX_AUTH_JSON_DEPTH = CoreCryptoUtil.DEFAULT_MAX_JSON_DEPTH;
+    public static final int MAX_STATIC_CACHE_ENTRIES = 512;
+    public static final String LOCAL_INTENT_HEADER = "X-GridDeck-Intent";
 
     private static final Gson GSON = new Gson();
     private static final JsonParser PARSER = new JsonParser();
@@ -75,6 +83,7 @@ public final class HttpStaticHandler {
     private final CoreScheduler scheduler;
     private final Map<String, CachedAsset> staticCache = new ConcurrentHashMap<String, CachedAsset>();
     private volatile AuditLogger auditLogger;
+    private volatile ExecutorService workerExecutor;
 
     public HttpStaticHandler(String protocolVersion, int coreApiVersion, String modVersion, CoreConfig config,
         AuthLayer authLayer, SessionManager sessionManager, ExtensionHost extensionHost,
@@ -94,6 +103,10 @@ public final class HttpStaticHandler {
         this.auditLogger = auditLogger;
     }
 
+    public void setWorkerExecutor(ExecutorService workerExecutor) {
+        this.workerExecutor = workerExecutor;
+    }
+
     /**
      * Applies baseline browser security headers to every HTTP response, and strict CSP to HTML documents.
      */
@@ -111,6 +124,12 @@ public final class HttpStaticHandler {
     }
 
     public void handleHttp(ChannelHandlerContext ctx, FullHttpRequest req, String remoteIp) {
+        String host = req.headers().get(HttpHeaders.Names.HOST);
+        handleHttp(ctx, req, remoteIp, false, host, config != null && config.secureCookie);
+    }
+
+    public void handleHttp(ChannelHandlerContext ctx, FullHttpRequest req, String remoteIp,
+        boolean hasProxyHeaders, String hostHeader, boolean isHttps) {
         String uri = req.getUri();
         String path = uri;
         String query = "";
@@ -120,40 +139,45 @@ public final class HttpStaticHandler {
             query = uri.substring(qIdx + 1);
         }
         HttpMethod method = req.getMethod();
+        boolean keepAlive = HttpHeaders.isKeepAlive(req);
 
         if ("/api/health".equals(path) && HttpMethod.GET.equals(method)) {
-            handleHealth(ctx, req);
+            handleHealth(ctx, req, keepAlive);
             return;
         }
         if ("/api/auth/login".equals(path) && HttpMethod.POST.equals(method)) {
-            handleLogin(ctx, req, remoteIp);
+            handleLogin(ctx, req, remoteIp, hasProxyHeaders, hostHeader, isHttps, keepAlive);
             return;
         }
         if ("/api/auth/local".equals(path) && HttpMethod.POST.equals(method)) {
-            handleLocalLogin(ctx, req, remoteIp);
+            handleLocalLogin(ctx, req, remoteIp, hasProxyHeaders, hostHeader, isHttps, keepAlive);
+            return;
+        }
+        if ("/api/auth/password".equals(path) && HttpMethod.POST.equals(method)) {
+            handleChangePassword(ctx, req, remoteIp, keepAlive);
             return;
         }
         if ("/api/auth/logout".equals(path) && HttpMethod.POST.equals(method)) {
-            handleLogout(ctx, req);
+            handleLogout(ctx, req, isHttps, keepAlive);
             return;
         }
         if ("/api/auth/me".equals(path) && HttpMethod.GET.equals(method)) {
-            handleMe(ctx, req, remoteIp);
+            handleMe(ctx, req, remoteIp, hasProxyHeaders, hostHeader, keepAlive);
             return;
         }
         if ("/api/assets/icons".equals(path) && HttpMethod.GET.equals(method)) {
-            handleIcon(ctx, req, query);
+            handleIcon(ctx, req, query, keepAlive);
             return;
         }
         if (HttpMethod.GET.equals(method) && !path.startsWith("/api/")) {
-            handleStatic(ctx, req, path);
+            handleStatic(ctx, req, path, keepAlive);
             return;
         }
 
         Map<String, Object> err = new LinkedHashMap<String, Object>();
         err.put("error", "not_found");
         err.put("path", path);
-        sendJson(ctx, req, HttpResponseStatus.NOT_FOUND, err, null);
+        sendJson(ctx, keepAlive, HttpResponseStatus.NOT_FOUND, err, null);
     }
 
     public static String extractCookie(FullHttpRequest req, String cookieName) {
@@ -174,25 +198,39 @@ public final class HttpStaticHandler {
         return null;
     }
 
+    public static String extractSessionToken(FullHttpRequest req) {
+        String sid = extractCookie(req, AuthLayer.SESSION_COOKIE_NAME);
+        if (sid != null && !sid.isEmpty()) {
+            return sid;
+        }
+        String authHeader = req.headers().get(HttpHeaders.Names.AUTHORIZATION);
+        if (authHeader != null && authHeader.regionMatches(true, 0, "Bearer ", 0, 7)) {
+            String bearer = authHeader.substring(7).trim();
+            if (!bearer.isEmpty()) {
+                return bearer;
+            }
+        }
+        return null;
+    }
+
     private AuthLayer.AuthSession resolveRequestSession(FullHttpRequest req) {
         String sid = extractCookie(req, AuthLayer.SESSION_COOKIE_NAME);
-        if (sid != null) {
+        if (sid != null && !sid.isEmpty()) {
             AuthLayer.AuthSession s = authLayer.validateSession(sid);
             if (s != null) return s;
         }
         String authHeader = req.headers().get(HttpHeaders.Names.AUTHORIZATION);
-        if (authHeader != null && authHeader.startsWith("Bearer ")) {
+        if (authHeader != null && authHeader.regionMatches(true, 0, "Bearer ", 0, 7)) {
             return authLayer.validateSession(authHeader.substring(7).trim());
         }
         return null;
     }
 
-    private void handleHealth(ChannelHandlerContext ctx, FullHttpRequest req) {
+    private void handleHealth(ChannelHandlerContext ctx, FullHttpRequest req, boolean keepAlive) {
         AuthLayer.AuthSession session = resolveRequestSession(req);
-        boolean isOp = false;
-        if (session != null) {
-            isOp = authLayer.resolveOp(session.username).op;
-        }
+        boolean isOp = session != null
+            && !"GUEST".equalsIgnoreCase(session.role)
+            && authLayer.resolveOp(session.username).op;
 
         Map<String, Object> body = new LinkedHashMap<String, Object>();
         body.put("status", "ok");
@@ -208,46 +246,65 @@ public final class HttpStaticHandler {
             body.put("extensions", extensionHost.buildAdminDiagnostics());
             body.put("bridgeHealth", extensionHost.getBridgeHealthList());
         }
-        sendJson(ctx, req, HttpResponseStatus.OK, body, null);
+        sendJson(ctx, keepAlive, HttpResponseStatus.OK, body, null);
     }
 
-    private void handleMe(ChannelHandlerContext ctx, FullHttpRequest req, String remoteIp) {
+    private void handleMe(ChannelHandlerContext ctx, FullHttpRequest req, String remoteIp,
+        boolean hasProxyHeaders, String hostHeader, boolean keepAlive) {
         AuthLayer.AuthSession session = resolveRequestSession(req);
         Map<String, Object> body = new LinkedHashMap<String, Object>();
         body.put("authenticated", Boolean.valueOf(session != null));
-        body.put("allowLocalNoAuth", Boolean.valueOf(authLayer.isLocalNoAuthAllowed(remoteIp)));
+        body.put("allowLocalNoAuth", Boolean.valueOf(
+            authLayer.isLocalNoAuthAllowed(remoteIp, hasProxyHeaders, hostHeader)));
         body.put("wsEndpoint", config.backendWebsocketEndpoint == null ? "" : config.backendWebsocketEndpoint);
         body.put("modVersion", modVersion);
         if (session != null) {
             boolean isGuest = "GUEST".equalsIgnoreCase(session.role);
-            OpResolver.OpResult opRes = isGuest ? new OpResolver.OpResult(false, "guest_token") : authLayer.resolveOp(session.username);
+            OpResolver.OpResult opRes = isGuest
+                ? new OpResolver.OpResult(false, "guest_token")
+                : authLayer.resolveOp(session.username);
             body.put("username", session.username);
             body.put("op", Boolean.valueOf(opRes.op));
             body.put("opSource", opRes.source);
             body.put("role", isGuest ? "GUEST" : (opRes.op ? "OP" : "OWNER"));
             body.put("guestOwner", session.guestOwner);
+            body.put("guestAlias", session.guestAlias);
         }
-        sendJson(ctx, req, HttpResponseStatus.OK, body, null);
+        sendJson(ctx, keepAlive, HttpResponseStatus.OK, body, null);
     }
 
-    private void handleLogin(ChannelHandlerContext ctx, FullHttpRequest req, String remoteIp) {
-        String raw = req.content().toString(StandardCharsets.UTF_8);
-        JsonObject body;
-        try {
-            JsonElement el = PARSER.parse(raw);
-            body = (el != null && el.isJsonObject()) ? el.getAsJsonObject() : new JsonObject();
-        } catch (Exception e) {
-            recordAuthAudit("anonymous", remoteIp, "unknown", "malformed JSON", false);
-            sendErrorJson(ctx, req, HttpResponseStatus.BAD_REQUEST, "invalid_payload", "JSON 格式错误");
+    private void handleLogin(final ChannelHandlerContext ctx, FullHttpRequest req, final String remoteIp,
+        final boolean hasProxyHeaders, final String hostHeader, final boolean isHttps, final boolean keepAlive) {
+        if (req.content().readableBytes() > MAX_AUTH_BODY_BYTES) {
+            recordAuthAudit("anonymous", remoteIp, "unknown", "body_too_large", false);
+            sendErrorJson(ctx, keepAlive, HttpResponseStatus.REQUEST_ENTITY_TOO_LARGE,
+                "payload_too_large", "请求体过大（最大 8 KiB）");
             return;
         }
-        String mode = getStr(body, "mode");
-        String username = getStr(body, "username");
-        String code = getStr(body, "code");
-        String password = getStr(body, "password");
-        String token = getStr(body, "token");
+        final String raw = req.content().toString(StandardCharsets.UTF_8);
+        final JsonObject body;
+        try {
+            CoreCryptoUtil.validateJsonDepth(raw, MAX_AUTH_JSON_DEPTH);
+            JsonElement el = PARSER.parse(raw);
+            if (el == null || !el.isJsonObject()) {
+                recordAuthAudit("anonymous", remoteIp, "unknown", "non_object_json", false);
+                sendErrorJson(ctx, keepAlive, HttpResponseStatus.BAD_REQUEST, "invalid_payload", "JSON 格式错误");
+                return;
+            }
+            body = el.getAsJsonObject();
+        } catch (Exception e) {
+            recordAuthAudit("anonymous", remoteIp, "unknown", "malformed JSON", false);
+            sendErrorJson(ctx, keepAlive, HttpResponseStatus.BAD_REQUEST, "invalid_payload", "JSON 格式错误");
+            return;
+        }
 
-        String method;
+        final String mode = JsonParams.str(body, "mode");
+        final String username = JsonParams.str(body, "username");
+        final String code = JsonParams.str(body, "code");
+        final String password = JsonParams.str(body, "password");
+        final String token = JsonParams.str(body, "token");
+
+        final String method;
         if ("local".equalsIgnoreCase(mode)) {
             method = "local";
         } else if ("password".equalsIgnoreCase(mode)) {
@@ -257,45 +314,150 @@ public final class HttpStaticHandler {
         } else {
             method = "code";
         }
-        String attemptedUser = (username != null && !username.trim().isEmpty())
+        final String attemptedUser = (username != null && !username.trim().isEmpty())
             ? username.trim()
             : ("local".equals(method) ? "local" : ("token".equals(method) ? "token" : "anonymous"));
 
-        try {
-            AuthLayer.AuthSession session;
-            if ("local".equals(method)) {
-                session = authLayer.loginLocalDirect(remoteIp);
-            } else if ("password".equals(method)) {
-                session = authLayer.loginWithPassword(username, password, remoteIp);
-            } else if ("token".equals(method)) {
-                session = authLayer.loginWithToken(token, remoteIp);
-            } else {
-                session = authLayer.loginWithCode(username, code, remoteIp);
+        Runnable authTask = new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    AuthLayer.AuthSession session;
+                    if ("local".equals(method)) {
+                        session = authLayer.loginLocalDirect(remoteIp, hasProxyHeaders, hostHeader);
+                    } else if ("password".equals(method)) {
+                        session = authLayer.loginWithPassword(username, password, remoteIp);
+                    } else if ("token".equals(method)) {
+                        session = authLayer.loginWithToken(token, remoteIp);
+                    } else {
+                        session = authLayer.loginWithCode(username, code, remoteIp);
+                    }
+                    sendLoginSuccess(ctx, keepAlive, remoteIp, isHttps, method, session);
+                } catch (IllegalStateException rateOrPolicy) {
+                    recordAuthAudit(attemptedUser, remoteIp, method, rateOrPolicy.getMessage(), false);
+                    sendErrorJson(ctx, keepAlive, HttpResponseStatus.FORBIDDEN, "forbidden", rateOrPolicy.getMessage());
+                } catch (IllegalArgumentException badCred) {
+                    recordAuthAudit(attemptedUser, remoteIp, method, badCred.getMessage(), false);
+                    sendErrorJson(ctx, keepAlive, HttpResponseStatus.UNAUTHORIZED, "unauthorized", badCred.getMessage());
+                }
             }
-            sendLoginSuccess(ctx, req, remoteIp, method, session);
-        } catch (IllegalStateException rateOrPolicy) {
-            recordAuthAudit(attemptedUser, remoteIp, method, rateOrPolicy.getMessage(), false);
-            sendErrorJson(ctx, req, HttpResponseStatus.FORBIDDEN, "forbidden", rateOrPolicy.getMessage());
-        } catch (IllegalArgumentException badCred) {
-            recordAuthAudit(attemptedUser, remoteIp, method, badCred.getMessage(), false);
-            sendErrorJson(ctx, req, HttpResponseStatus.UNAUTHORIZED, "unauthorized", badCred.getMessage());
-        }
+        };
+
+        runOnWorkerOrInline(ctx, keepAlive, authTask);
     }
 
-    private void handleLocalLogin(ChannelHandlerContext ctx, FullHttpRequest req, String remoteIp) {
+    private void handleLocalLogin(ChannelHandlerContext ctx, FullHttpRequest req, String remoteIp,
+        boolean hasProxyHeaders, String hostHeader, boolean isHttps, boolean keepAlive) {
+        String intent = req.headers().get(LOCAL_INTENT_HEADER);
+        if (intent == null || !"local".equalsIgnoreCase(intent.trim())) {
+            recordAuthAudit("local", remoteIp, "local", "missing_intent_header", false);
+            sendErrorJson(ctx, keepAlive, HttpResponseStatus.FORBIDDEN,
+                "forbidden", "缺少必要的安全头 " + LOCAL_INTENT_HEADER + ": local");
+            return;
+        }
+        String contentType = req.headers().get(HttpHeaders.Names.CONTENT_TYPE);
+        if (isDisallowedFormContentType(contentType)) {
+            recordAuthAudit("local", remoteIp, "local", "disallowed_content_type", false);
+            sendErrorJson(ctx, keepAlive, HttpResponseStatus.UNSUPPORTED_MEDIA_TYPE,
+                "unsupported_media_type", "不允许使用表单 Content-Type 调用本地免密登录");
+            return;
+        }
         try {
-            AuthLayer.AuthSession session = authLayer.loginLocalDirect(remoteIp);
-            sendLoginSuccess(ctx, req, remoteIp, "local", session);
+            AuthLayer.AuthSession session = authLayer.loginLocalDirect(remoteIp, hasProxyHeaders, hostHeader);
+            sendLoginSuccess(ctx, keepAlive, remoteIp, isHttps, "local", session);
         } catch (IllegalStateException rateOrPolicy) {
             recordAuthAudit("local", remoteIp, "local", rateOrPolicy.getMessage(), false);
-            sendErrorJson(ctx, req, HttpResponseStatus.FORBIDDEN, "forbidden", rateOrPolicy.getMessage());
+            sendErrorJson(ctx, keepAlive, HttpResponseStatus.FORBIDDEN, "forbidden", rateOrPolicy.getMessage());
         } catch (IllegalArgumentException badCred) {
             recordAuthAudit("local", remoteIp, "local", badCred.getMessage(), false);
-            sendErrorJson(ctx, req, HttpResponseStatus.UNAUTHORIZED, "unauthorized", badCred.getMessage());
+            sendErrorJson(ctx, keepAlive, HttpResponseStatus.UNAUTHORIZED, "unauthorized", badCred.getMessage());
         }
     }
 
-    private void sendLoginSuccess(ChannelHandlerContext ctx, FullHttpRequest req, String remoteIp,
+    private void handleChangePassword(final ChannelHandlerContext ctx, FullHttpRequest req,
+        final String remoteIp, final boolean keepAlive) {
+        final AuthLayer.AuthSession session = resolveRequestSession(req);
+        if (session == null) {
+            sendErrorJson(ctx, keepAlive, HttpResponseStatus.UNAUTHORIZED, "unauthorized", "请先登录");
+            return;
+        }
+        if ("GUEST".equalsIgnoreCase(session.role)) {
+            sendErrorJson(ctx, keepAlive, HttpResponseStatus.FORBIDDEN, "forbidden", "访客会话无法修改密码");
+            return;
+        }
+        if (req.content().readableBytes() > MAX_AUTH_BODY_BYTES) {
+            sendErrorJson(ctx, keepAlive, HttpResponseStatus.REQUEST_ENTITY_TOO_LARGE,
+                "payload_too_large", "请求体过大（最大 8 KiB）");
+            return;
+        }
+        final String raw = req.content().toString(StandardCharsets.UTF_8);
+        final JsonObject body;
+        try {
+            CoreCryptoUtil.validateJsonDepth(raw, MAX_AUTH_JSON_DEPTH);
+            JsonElement el = PARSER.parse(raw);
+            if (el == null || !el.isJsonObject()) {
+                sendErrorJson(ctx, keepAlive, HttpResponseStatus.BAD_REQUEST, "invalid_payload", "JSON 格式错误");
+                return;
+            }
+            body = el.getAsJsonObject();
+        } catch (Exception e) {
+            sendErrorJson(ctx, keepAlive, HttpResponseStatus.BAD_REQUEST, "invalid_payload", "JSON 格式错误");
+            return;
+        }
+
+        String pw = JsonParams.str(body, "newPassword");
+        if (pw == null) {
+            pw = JsonParams.str(body, "password");
+        }
+        final String newPassword = pw;
+
+        runOnWorkerOrInline(ctx, keepAlive, new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    authLayer.changePasswordAuthenticated(session.username, newPassword);
+                    recordAuthAudit(session.username, remoteIp, "password.change", "updated_via_web", true);
+                    Map<String, Object> res = new LinkedHashMap<String, Object>();
+                    res.put("ok", Boolean.TRUE);
+                    res.put("message", "密码已安全更新");
+                    sendJson(ctx, keepAlive, HttpResponseStatus.OK, res, null);
+                } catch (SecurityException se) {
+                    recordAuthAudit(session.username, remoteIp, "password.change", se.getMessage(), false);
+                    sendErrorJson(ctx, keepAlive, HttpResponseStatus.FORBIDDEN, "forbidden", se.getMessage());
+                } catch (IllegalArgumentException iae) {
+                    recordAuthAudit(session.username, remoteIp, "password.change", iae.getMessage(), false);
+                    sendErrorJson(ctx, keepAlive, HttpResponseStatus.BAD_REQUEST, "invalid_payload", iae.getMessage());
+                }
+            }
+        });
+    }
+
+    private void runOnWorkerOrInline(final ChannelHandlerContext ctx, final boolean keepAlive, final Runnable task) {
+        ExecutorService exec = workerExecutor;
+        if (exec == null || exec.isShutdown()) {
+            task.run();
+            return;
+        }
+        try {
+            exec.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        task.run();
+                    } catch (Throwable t) {
+                        if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+                        sendErrorJson(ctx, keepAlive, HttpResponseStatus.INTERNAL_SERVER_ERROR,
+                            "internal_error", "认证服务内部错误");
+                    }
+                }
+            });
+        } catch (RejectedExecutionException rejected) {
+            sendErrorJson(ctx, keepAlive, HttpResponseStatus.SERVICE_UNAVAILABLE,
+                "overloaded", "服务繁忙，请稍后再试");
+        }
+    }
+
+    private void sendLoginSuccess(ChannelHandlerContext ctx, boolean keepAlive, String remoteIp, boolean isHttps,
         String method, AuthLayer.AuthSession session) {
         boolean isGuest = "GUEST".equalsIgnoreCase(session.role);
         OpResolver.OpResult opRes = isGuest
@@ -311,10 +473,10 @@ public final class HttpStaticHandler {
         res.put("opSource", opRes.source);
         res.put("role", effRole);
         res.put("guestOwner", session.guestOwner);
+        res.put("guestAlias", session.guestAlias);
 
-        String setCookie = AuthLayer.SESSION_COOKIE_NAME + "=" + session.token
-            + "; Path=/; HttpOnly; SameSite=Lax; Max-Age=" + (7 * 24 * 3600);
-        sendJson(ctx, req, HttpResponseStatus.OK, res, setCookie);
+        String setCookie = buildSessionCookie(session.token, 7 * 24 * 3600, isHttps || config.secureCookie);
+        sendJson(ctx, keepAlive, HttpResponseStatus.OK, res, setCookie);
     }
 
     private void recordAuthAudit(String username, String remoteIp, String method, String reason, boolean ok) {
@@ -324,21 +486,26 @@ public final class HttpStaticHandler {
         }
     }
 
-    private void handleLogout(ChannelHandlerContext ctx, FullHttpRequest req) {
-        String sid = extractCookie(req, AuthLayer.SESSION_COOKIE_NAME);
+    private void handleLogout(ChannelHandlerContext ctx, FullHttpRequest req, boolean isHttps, boolean keepAlive) {
+        String sid = extractSessionToken(req);
         if (sid != null) {
             authLayer.logout(sid);
         }
         Map<String, Object> res = new LinkedHashMap<String, Object>();
         res.put("ok", Boolean.TRUE);
-        String clearCookie = AuthLayer.SESSION_COOKIE_NAME + "=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0";
-        sendJson(ctx, req, HttpResponseStatus.OK, res, clearCookie);
+        String clearCookie = buildSessionCookie("", 0, isHttps || config.secureCookie);
+        sendJson(ctx, keepAlive, HttpResponseStatus.OK, res, clearCookie);
     }
 
-    private void handleIcon(ChannelHandlerContext ctx, FullHttpRequest req, String query) {
+    private void handleIcon(ChannelHandlerContext ctx, FullHttpRequest req, String query, boolean keepAlive) {
+        // Require authenticated session for icon queries
+        if (resolveRequestSession(req) == null) {
+            sendErrorJson(ctx, keepAlive, HttpResponseStatus.UNAUTHORIZED, "unauthorized", "Authentication required");
+            return;
+        }
         String key = queryParam(query, "key");
         if (key == null || key.isEmpty()) {
-            sendEmpty(ctx, req, HttpResponseStatus.BAD_REQUEST);
+            sendEmpty(ctx, keepAlive, HttpResponseStatus.BAD_REQUEST);
             return;
         }
         AssetCacheService.CachedIcon icon = assetCache.getOrRequest(key);
@@ -346,7 +513,7 @@ public final class HttpStaticHandler {
             FullHttpResponse resp = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.NO_CONTENT);
             resp.headers().set(HttpHeaders.Names.CACHE_CONTROL, "no-store, no-cache, must-revalidate");
             HttpHeaders.setContentLength(resp, 0);
-            finishResponse(ctx, req, resp);
+            finishResponse(ctx, keepAlive, resp);
             return;
         }
         String inm = req.headers().get(HttpHeaders.Names.IF_NONE_MATCH);
@@ -354,7 +521,7 @@ public final class HttpStaticHandler {
             FullHttpResponse resp = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.NOT_MODIFIED);
             resp.headers().set(HttpHeaders.Names.ETAG, icon.etag);
             resp.headers().set(HttpHeaders.Names.CACHE_CONTROL, "public, max-age=86400");
-            finishResponse(ctx, req, resp);
+            finishResponse(ctx, keepAlive, resp);
             return;
         }
         FullHttpResponse resp = new DefaultFullHttpResponse(
@@ -363,26 +530,28 @@ public final class HttpStaticHandler {
         resp.headers().set(HttpHeaders.Names.ETAG, icon.etag);
         resp.headers().set(HttpHeaders.Names.CACHE_CONTROL, "public, max-age=86400");
         HttpHeaders.setContentLength(resp, icon.png.length);
-        finishResponse(ctx, req, resp);
+        finishResponse(ctx, keepAlive, resp);
     }
 
-    private void handleStatic(ChannelHandlerContext ctx, FullHttpRequest req, String rawPath) {
-        String cleanPath = "/".equals(rawPath) ? "/index.html" : rawPath;
-        if (cleanPath.contains("..") || cleanPath.contains("\\")) {
-            sendEmpty(ctx, req, HttpResponseStatus.FORBIDDEN);
+    private void handleStatic(ChannelHandlerContext ctx, FullHttpRequest req, String rawPath, boolean keepAlive) {
+        String cleanPath = normalizeStaticPath(rawPath);
+        if (cleanPath == null) {
+            sendEmpty(ctx, keepAlive, HttpResponseStatus.FORBIDDEN);
             return;
         }
+        if ("/".equals(cleanPath)) {
+            cleanPath = "/index.html";
+        }
         String acceptEnc = req.headers().get(HttpHeaders.Names.ACCEPT_ENCODING);
-        boolean wantsGzip = acceptEnc != null && acceptEnc.toLowerCase().contains("gzip");
+        boolean wantsGzip = acceptEnc != null && acceptEnc.toLowerCase(Locale.ROOT).contains("gzip");
 
         CachedAsset asset = loadStatic(cleanPath, wantsGzip);
         if (asset == null && !cleanPath.contains(".")) {
-            // SPA client-side route fallback to index.html
             cleanPath = "/index.html";
             asset = loadStatic(cleanPath, wantsGzip);
         }
         if (asset == null) {
-            sendEmpty(ctx, req, HttpResponseStatus.NOT_FOUND);
+            sendEmpty(ctx, keepAlive, HttpResponseStatus.NOT_FOUND);
             return;
         }
 
@@ -390,7 +559,7 @@ public final class HttpStaticHandler {
         if (asset.etag.equals(inm)) {
             FullHttpResponse resp = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.NOT_MODIFIED);
             resp.headers().set(HttpHeaders.Names.ETAG, asset.etag);
-            finishResponse(ctx, req, resp);
+            finishResponse(ctx, keepAlive, resp);
             return;
         }
 
@@ -410,7 +579,37 @@ public final class HttpStaticHandler {
             resp.headers().set(HttpHeaders.Names.CACHE_CONTROL, "public, max-age=31536000, immutable");
         }
         HttpHeaders.setContentLength(resp, asset.bytes.length);
-        finishResponse(ctx, req, resp);
+        finishResponse(ctx, keepAlive, resp);
+    }
+
+    /**
+     * Normalizes {@code //} and {@code /./} segments in static request paths and rejects traversal
+     * sequences ({@code ..}, backslashes, NUL bytes, or encoded traversal).
+     */
+    public static String normalizeStaticPath(String rawPath) {
+        if (rawPath == null || rawPath.isEmpty()) {
+            return "/";
+        }
+        if (rawPath.indexOf('\\') >= 0 || rawPath.indexOf('\0') >= 0) {
+            return null;
+        }
+        String lower = rawPath.toLowerCase(Locale.ROOT);
+        if (lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c")) {
+            return null;
+        }
+        String[] parts = rawPath.split("/");
+        StringBuilder sb = new StringBuilder(rawPath.length());
+        for (int i = 0; i < parts.length; i++) {
+            String seg = parts[i];
+            if (seg.isEmpty() || ".".equals(seg)) {
+                continue;
+            }
+            if ("..".equals(seg)) {
+                return null;
+            }
+            sb.append('/').append(seg);
+        }
+        return sb.length() == 0 ? "/" : sb.toString();
     }
 
     private CachedAsset loadStatic(String path, boolean preferGzip) {
@@ -422,8 +621,8 @@ public final class HttpStaticHandler {
         if (preferGzip) {
             byte[] gz = readClasspath(STATIC_ROOT + path + ".gz");
             if (gz != null) {
-                CachedAsset a = new CachedAsset(gz, "\"" + shortHash(gz) + "\"", true);
-                staticCache.put(cacheKey, a);
+                CachedAsset a = new CachedAsset(gz, "\"" + CoreCryptoUtil.sha256Short(gz) + "\"", true);
+                putStaticCacheBounded(cacheKey, a);
                 return a;
             }
         }
@@ -431,9 +630,16 @@ public final class HttpStaticHandler {
         if (raw == null) {
             return null;
         }
-        CachedAsset a = new CachedAsset(raw, "\"" + shortHash(raw) + "\"", false);
-        staticCache.put(cacheKey, a);
+        CachedAsset a = new CachedAsset(raw, "\"" + CoreCryptoUtil.sha256Short(raw) + "\"", false);
+        putStaticCacheBounded(cacheKey, a);
         return a;
+    }
+
+    private void putStaticCacheBounded(String key, CachedAsset asset) {
+        if (staticCache.size() >= MAX_STATIC_CACHE_ENTRIES) {
+            staticCache.clear();
+        }
+        staticCache.put(key, asset);
     }
 
     private static byte[] readClasspath(String resourcePath) {
@@ -451,16 +657,36 @@ public final class HttpStaticHandler {
         }
     }
 
-    private static void sendErrorJson(ChannelHandlerContext ctx, FullHttpRequest req, HttpResponseStatus status,
+    public static String buildSessionCookie(String tokenValue, int maxAgeSeconds, boolean secure) {
+        StringBuilder sb = new StringBuilder(128);
+        sb.append(AuthLayer.SESSION_COOKIE_NAME).append('=').append(tokenValue == null ? "" : tokenValue);
+        sb.append("; Path=/; HttpOnly; SameSite=Strict; Max-Age=").append(maxAgeSeconds);
+        if (secure) {
+            sb.append("; Secure");
+        }
+        return sb.toString();
+    }
+
+    private static boolean isDisallowedFormContentType(String contentType) {
+        if (contentType == null || contentType.trim().isEmpty()) {
+            return false;
+        }
+        String lower = contentType.toLowerCase(Locale.ROOT);
+        return lower.startsWith("application/x-www-form-urlencoded")
+            || lower.startsWith("multipart/form-data")
+            || lower.startsWith("text/plain");
+    }
+
+    private static void sendErrorJson(ChannelHandlerContext ctx, boolean keepAlive, HttpResponseStatus status,
         String code, String msg) {
         Map<String, Object> m = new LinkedHashMap<String, Object>();
         m.put("ok", Boolean.FALSE);
         m.put("code", code);
         m.put("message", msg);
-        sendJson(ctx, req, status, m, null);
+        sendJson(ctx, keepAlive, status, m, null);
     }
 
-    private static void sendJson(ChannelHandlerContext ctx, FullHttpRequest req, HttpResponseStatus status,
+    private static void sendJson(ChannelHandlerContext ctx, boolean keepAlive, HttpResponseStatus status,
         Object body, String setCookie) {
         byte[] bytes = GSON.toJson(body).getBytes(StandardCharsets.UTF_8);
         ByteBuf buf = Unpooled.wrappedBuffer(bytes);
@@ -471,23 +697,39 @@ public final class HttpStaticHandler {
             resp.headers().set(HttpHeaders.Names.SET_COOKIE, setCookie);
         }
         HttpHeaders.setContentLength(resp, bytes.length);
-        finishResponse(ctx, req, resp);
+        finishResponse(ctx, keepAlive, resp);
     }
 
-    private static void sendEmpty(ChannelHandlerContext ctx, FullHttpRequest req, HttpResponseStatus status) {
+    private static void sendEmpty(ChannelHandlerContext ctx, boolean keepAlive, HttpResponseStatus status) {
         FullHttpResponse resp = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, status);
         HttpHeaders.setContentLength(resp, 0);
-        finishResponse(ctx, req, resp);
+        finishResponse(ctx, keepAlive, resp);
     }
 
-    private static void finishResponse(ChannelHandlerContext ctx, FullHttpRequest req, FullHttpResponse resp) {
+    private static void finishResponse(final ChannelHandlerContext ctx, final boolean keepAlive,
+        final FullHttpResponse resp) {
         applySecurityHeaders(resp);
-        boolean keepAlive = HttpHeaders.isKeepAlive(req);
         if (keepAlive) {
             resp.headers().set(HttpHeaders.Names.CONNECTION, HttpHeaders.Values.KEEP_ALIVE);
-            ctx.writeAndFlush(resp);
+        }
+        Runnable writeTask = new Runnable() {
+            @Override
+            public void run() {
+                if (!ctx.channel().isActive()) {
+                    resp.release();
+                    return;
+                }
+                if (keepAlive) {
+                    ctx.writeAndFlush(resp);
+                } else {
+                    ctx.writeAndFlush(resp).addListener(ChannelFutureListener.CLOSE);
+                }
+            }
+        };
+        if (ctx.executor().inEventLoop()) {
+            writeTask.run();
         } else {
-            ctx.writeAndFlush(resp).addListener(ChannelFutureListener.CLOSE);
+            ctx.executor().execute(writeTask);
         }
     }
 
@@ -517,20 +759,5 @@ public final class HttpStaticHandler {
             }
         }
         return null;
-    }
-
-    private static String getStr(JsonObject obj, String key) {
-        return obj.has(key) && !obj.get(key).isJsonNull() ? obj.get(key).getAsString() : null;
-    }
-
-    private static String shortHash(byte[] data) {
-        try {
-            byte[] d = MessageDigest.getInstance("SHA-256").digest(data);
-            StringBuilder sb = new StringBuilder(16);
-            for (int i = 0; i < 8; i++) sb.append(String.format("%02x", d[i] & 0xff));
-            return sb.toString();
-        } catch (Exception e) {
-            return Integer.toHexString(java.util.Arrays.hashCode(data));
-        }
     }
 }

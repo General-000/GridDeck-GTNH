@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { PanelProps } from '../../core/panelRegistry';
 import { socket } from '../../core/GridDeckSocket';
+import { formatCompact } from '../../core/format';
+import { tr } from '../../core/i18n';
+import { PanelProps } from '../../core/panelRegistry';
+import { asArr, asBool, asNum, asRec, asStr } from '../../core/parse';
+import { usePolling } from '../../core/usePolling';
 import {
   DroneInfo,
   DroneWaypoint,
@@ -33,7 +37,7 @@ function saveDroneGroups(map: DroneGroupMap): void {
  * Supports both flying scout drones and heavy tracked ground rovers, including multi-waypoint
  * patrol editing and Web WASD / D-Pad direct manual driving.
  */
-export default function VehicleHangarPanel({ hello }: PanelProps) {
+export default function VehicleHangarPanel({ hello, lang }: PanelProps) {
   const [drones, setDrones] = useState<DroneInfo[]>([]);
   const [rtsAvailable, setRtsAvailable] = useState(false);
   const [settings, setSettings] = useState<VehicleSettings | null>(null);
@@ -65,7 +69,7 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
   const [spawnY, setSpawnY] = useState(8);
   const [spawnZ, setSpawnZ] = useState(-1668);
   const [spawnTier, setSpawnTier] = useState(2);
-  const [spawnName, setSpawnName] = useState('工程履带一号');
+  const [spawnName, setSpawnName] = useState(() => tr(lang, '工程履带一号', 'Tracked Rover #1'));
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsDraft, setSettingsDraft] = useState<VehicleSettings | null>(null);
@@ -82,12 +86,14 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
   async function fetchFleet() {
     try {
       const res = await socket.request('ext.vehicle.fleet.list', { payload: {} }, 4000);
-      const p = (res.payload || res) as Record<string, unknown>;
-      if (p.ok) {
-        const list = (p.drones as DroneInfo[]) || [];
+      const p = asRec(res.payload ?? res);
+      if (asBool(p.ok, true)) {
+        const list = asArr(p.drones ?? p.vehicles) as DroneInfo[];
         setDrones(list);
-        setRtsAvailable(Boolean(p.rtsAvailable));
-        if (p.settings) setSettings(p.settings as VehicleSettings);
+        setRtsAvailable(asBool(p.rtsAvailable));
+        if (p.settings && typeof p.settings === 'object') {
+          setSettings(p.settings as VehicleSettings);
+        }
         if (!initializedCoordsRef.current && list.length > 0) {
           initializedCoordsRef.current = true;
           setTx(String(Math.round(list[0].x)));
@@ -96,22 +102,28 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
         }
       }
     } catch (e: unknown) {
-      setBanner(`加载载具列表失败: ${e instanceof Error ? e.message : String(e)}`);
+      setBanner(
+        tr(
+          lang,
+          `加载载具列表失败: ${e instanceof Error ? e.message : String(e)}`,
+          `Failed to load fleet: ${e instanceof Error ? e.message : String(e)}`
+        )
+      );
     }
   }
 
+  usePolling(() => fetchFleet(), 10000, { socket, enabled: true, immediate: true });
+
   useEffect(() => {
-    void fetchFleet();
-    let subscribed = false;
-    void socket.request('subscribe', { topic: 'ext.vehicle:fleet:live' }, 4000)
-      .then(() => { subscribed = true; })
-      .catch(() => {});
+    const offTopic = socket.subscribeTopic('ext.vehicle:fleet:live');
 
     const offText = socket.onText((msg) => {
       if (msg.type === 'ext.vehicle.fleet.telemetry') {
-        const p = (msg.payload || msg) as Record<string, unknown>;
+        const p = asRec(msg.payload ?? msg);
         if (Array.isArray(p.drones)) {
           setDrones(p.drones as DroneInfo[]);
+        } else if (Array.isArray(p.vehicles)) {
+          setDrones(p.vehicles as DroneInfo[]);
         }
         if (typeof p.rtsAvailable === 'boolean') {
           setRtsAvailable(p.rtsAvailable);
@@ -121,9 +133,7 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
 
     return () => {
       offText();
-      if (subscribed) {
-        void socket.request('unsubscribe', { topic: 'ext.vehicle:fleet:live' }, 2000).catch(() => {});
-      }
+      offTopic();
     };
   }, []);
 
@@ -170,9 +180,15 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
       const k = e.key.toLowerCase();
       driveKeysRef.current.delete(k);
     };
+    const onBlur = () => {
+      driveKeysRef.current.clear();
+      drivePadRef.current = null;
+      if (activeRoverIdRef.current) void sendDrivePulse(activeRoverIdRef.current, 0, 0, true);
+    };
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
     const timer = window.setInterval(() => {
       const id = activeRoverIdRef.current;
       if (!id) return;
@@ -197,6 +213,7 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
       window.clearInterval(timer);
     };
   }, [activeRover?.droneId, kbDriveActive]);
@@ -209,7 +226,11 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
     const next = { ...groups, [slot]: [...selectedIds] };
     setGroups(next);
     saveDroneGroups(next);
-    setBanner(selectedIds.length > 0 ? `已将 ${selectedIds.length} 台载具编入 [${slot}] 号编队` : `已清空 [${slot}] 号编队`);
+    setBanner(
+      selectedIds.length > 0
+        ? tr(lang, `已将 ${selectedIds.length} 台载具编入 [${slot}] 号编队`, `Assigned ${selectedIds.length} unit(s) to Squad [${slot}]`)
+        : tr(lang, `已清空 [${slot}] 号编队`, `Cleared Squad [${slot}]`)
+    );
   }
 
   function recallGroup(slot: number) {
@@ -221,7 +242,7 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
   async function sendCommand(action: string, extra: Record<string, unknown> = {}, overrideIds?: string[]) {
     const ids = overrideIds || selectedIds;
     if (ids.length === 0) {
-      setBanner('请先选择至少 1 台载具');
+      setBanner(tr(lang, '请先选择至少 1 台载具', 'Select at least 1 vehicle first'));
       return;
     }
     setBusy(true);
@@ -229,26 +250,37 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
       const res = await socket.request('ext.vehicle.drone.command', {
         payload: { droneIds: ids, action, ...extra }
       }, 6000);
-      const p = (res.payload || res) as Record<string, unknown>;
-      if (!p.ok) {
-        setBanner(`指令失败 [${String(p.code || 'err')}]: ${String(p.message || '')}`);
-      } else {
-        const okC = Number(p.succeeded || 0);
-        const failC = Number(p.failed || 0);
-        const firstErr = Array.isArray(p.results)
-          ? (p.results as Array<Record<string, unknown>>).find((r) => !r.ok)
-          : null;
-        const actionLabels: Record<string, string> = {
-          move: '编队前往',
-          hover: '悬停/驻车',
-          rth: '返航充电',
-          patrol_set: '启动巡航',
-          patrol_clear: '清空巡航',
-          recall: '远程回收'
-        };
+      const p = asRec(res.payload ?? res);
+      if (!asBool(p.ok)) {
         setBanner(
-          `指令「${actionLabels[action] || action}」完成：成功 ${okC} 台`
-          + (failC > 0 ? `，失败 ${failC} 台 (${String(firstErr?.message || firstErr?.code || '')})` : '')
+          tr(
+            lang,
+            `指令失败 [${asStr(p.code, 'err')}]: ${asStr(p.message)}`,
+            `Command failed [${asStr(p.code, 'err')}]: ${asStr(p.message)}`
+          )
+        );
+      } else {
+        const okC = asNum(p.succeeded, 0);
+        const failC = asNum(p.failed, 0);
+        const firstErr = asArr(p.results)
+          .map((r) => asRec(r))
+          .find((r) => !asBool(r.ok));
+        const actionLabels: Record<string, string> = {
+          move: tr(lang, '编队前往', 'Move Squad'),
+          hover: tr(lang, '悬停/驻车', 'Hover / Park'),
+          rth: tr(lang, '返航充电', 'Return to Base'),
+          patrol_set: tr(lang, '启动巡航', 'Start Patrol'),
+          patrol_clear: tr(lang, '清空巡航', 'Clear Patrol'),
+          recall: tr(lang, '远程回收', 'Remote Recall')
+        };
+        const label = actionLabels[action] || action;
+        const failDetail = firstErr ? asStr(firstErr.message ?? firstErr.code) : '';
+        setBanner(
+          tr(
+            lang,
+            `指令「${label}」完成：成功 ${okC} 台` + (failC > 0 ? `，失败 ${failC} 台 (${failDetail})` : ''),
+            `Command "${label}" complete: ${okC} succeeded` + (failC > 0 ? `, ${failC} failed (${failDetail})` : '')
+          )
         );
         if (action === 'recall') {
           setSelectedIds((prev) => prev.filter((id) => !ids.includes(id)));
@@ -256,25 +288,41 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
         void fetchFleet();
       }
     } catch (e: unknown) {
-      setBanner(`请求异常: ${e instanceof Error ? e.message : String(e)}`);
+      setBanner(
+        tr(
+          lang,
+          `请求异常: ${e instanceof Error ? e.message : String(e)}`,
+          `Request error: ${e instanceof Error ? e.message : String(e)}`
+        )
+      );
     } finally {
       setBusy(false);
     }
   }
 
   async function handleRename(d: DroneInfo) {
-    const next = window.prompt('输入载具新名称（1..32 字符）：', d.name);
+    const next = window.prompt(tr(lang, '输入载具新名称（1..32 字符）：', 'Enter new vehicle name (1..32 chars):'), d.name);
     if (!next || !next.trim()) return;
     setBusy(true);
     try {
       const res = await socket.request('ext.vehicle.drone.rename', {
         payload: { droneId: d.droneId, name: next.trim() }
       }, 4000);
-      const p = (res.payload || res) as Record<string, unknown>;
-      setBanner(p.ok ? `已重命名为「${next.trim()}」` : `改名失败: ${String(p.message || '')}`);
+      const p = asRec(res.payload ?? res);
+      setBanner(
+        asBool(p.ok)
+          ? tr(lang, `已重命名为「${next.trim()}」`, `Renamed to "${next.trim()}"`)
+          : tr(lang, `改名失败: ${asStr(p.message)}`, `Rename failed: ${asStr(p.message)}`)
+      );
       void fetchFleet();
     } catch (e: unknown) {
-      setBanner(`改名异常: ${e instanceof Error ? e.message : String(e)}`);
+      setBanner(
+        tr(
+          lang,
+          `改名异常: ${e instanceof Error ? e.message : String(e)}`,
+          `Rename error: ${e instanceof Error ? e.message : String(e)}`
+        )
+      );
     } finally {
       setBusy(false);
     }
@@ -289,16 +337,28 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
           tier: spawnTier, vehicleClass: spawnClass, name: spawnName.trim()
         }
       }, 5000);
-      const p = (res.payload || res) as Record<string, unknown>;
-      if (!p.ok) {
-        setBanner(`投放失败 [${String(p.code || 'err')}]: ${String(p.message || '')}`);
+      const p = asRec(res.payload ?? res);
+      if (!asBool(p.ok)) {
+        setBanner(
+          tr(
+            lang,
+            `投放失败 [${asStr(p.code, 'err')}]: ${asStr(p.message)}`,
+            `Spawn failed [${asStr(p.code, 'err')}]: ${asStr(p.message)}`
+          )
+        );
       } else {
-        setBanner(String(p.message || '投放成功'));
+        setBanner(asStr(p.message, tr(lang, '投放成功', 'Vehicle spawned')));
         setSpawnOpen(false);
         void fetchFleet();
       }
     } catch (e: unknown) {
-      setBanner(`投放异常: ${e instanceof Error ? e.message : String(e)}`);
+      setBanner(
+        tr(
+          lang,
+          `投放异常: ${e instanceof Error ? e.message : String(e)}`,
+          `Spawn error: ${e instanceof Error ? e.message : String(e)}`
+        )
+      );
     } finally {
       setBusy(false);
     }
@@ -309,14 +369,20 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
     setBusy(true);
     try {
       const res = await socket.request('ext.vehicle.settings.set', { payload: settingsDraft }, 4000);
-      const p = (res.payload || res) as Record<string, unknown>;
+      const p = asRec(res.payload ?? res);
       if (p.maxDronesGlobal !== undefined) {
         setSettings(p as unknown as VehicleSettings);
         setSettingsOpen(false);
-        setBanner('已更新全局载具配额与能源策略');
+        setBanner(tr(lang, '已更新全局载具配额与能源策略', 'Updated global vehicle quotas and energy policy'));
       }
     } catch (e: unknown) {
-      setBanner(`保存设置失败: ${e instanceof Error ? e.message : String(e)}`);
+      setBanner(
+        tr(
+          lang,
+          `保存设置失败: ${e instanceof Error ? e.message : String(e)}`,
+          `Failed to save settings: ${e instanceof Error ? e.message : String(e)}`
+        )
+      );
     } finally {
       setBusy(false);
     }
@@ -346,27 +412,62 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
       {/* Top Fleet Status Bar */}
       <div class="card" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px">
         <div class="row" style="gap:8px;flex-wrap:wrap">
-          <strong style="font-size:1.07rem;color:var(--cyan)">✈/🚜 载具与无人机机库</strong>
-          <span class="badge b-info">总计 {drones.length}（空 {airCount} / 陆 {groundCount}）· 在线 {onlineCount}</span>
-          <span class={`badge ${rtsAvailable ? 'b-ok' : 'b-warn'}`}>
-            {rtsAvailable ? 'RTS 移动锚点已联动' : '独立运行模式（未启用 RTS）'}
+          <strong style="font-size:1.07rem;color:var(--cyan)">
+            ✈/🚜 {tr(lang, '载具与无人机机库', 'Vehicle & Drone Hangar')}
+          </strong>
+          <span class="badge b-info">
+            {tr(
+              lang,
+              `总计 ${drones.length}（空 ${airCount} / 陆 ${groundCount}）· 在线 ${onlineCount}`,
+              `Total ${drones.length} (Air ${airCount} / Ground ${groundCount}) · Online ${onlineCount}`
+            )}
           </span>
-          {settings?.infiniteEnergy && <span class="badge b-warn">管理员无限能源</span>}
+          <span class={`badge ${rtsAvailable ? 'b-ok' : 'b-warn'}`}>
+            {rtsAvailable
+              ? tr(lang, 'RTS 移动锚点已联动', 'RTS Mobile Anchors Linked')
+              : tr(lang, '独立运行模式（未启用 RTS）', 'Standalone Mode (RTS Disabled)')}
+          </span>
+          {settings?.infiniteEnergy && (
+            <span class="badge b-warn">{tr(lang, '管理员无限能源', 'OP Infinite Energy')}</span>
+          )}
         </div>
         <div class="row" style="gap:6px;flex-wrap:wrap">
-          <button class={`btn ${classFilter === 'all' ? 'active' : ''}`} onClick={() => setClassFilter('all')}>全部</button>
-          <button class={`btn ${classFilter === 'air' ? 'active' : ''}`} onClick={() => setClassFilter('air')}>✈ 空中 ({airCount})</button>
-          <button class={`btn ${classFilter === 'ground' ? 'active' : ''}`} onClick={() => setClassFilter('ground')}>🚜 陆地 ({groundCount})</button>
-          <button class="btn" onClick={() => void fetchFleet()}>刷新</button>
-          <button class="btn" onClick={() => setSelectedIds(filteredDrones.filter((d) => d.loaded).map((d) => d.droneId))}>
-            全选在线
+          <button type="button" class={`btn ${classFilter === 'all' ? 'active' : ''}`} onClick={() => setClassFilter('all')}>
+            {tr(lang, '全部', 'All')}
           </button>
-          <button class="btn" onClick={() => setSelectedIds([])}>清空</button>
+          <button type="button" class={`btn ${classFilter === 'air' ? 'active' : ''}`} onClick={() => setClassFilter('air')}>
+            ✈ {tr(lang, '空中', 'Air')} ({airCount})
+          </button>
+          <button type="button" class={`btn ${classFilter === 'ground' ? 'active' : ''}`} onClick={() => setClassFilter('ground')}>
+            🚜 {tr(lang, '陆地', 'Ground')} ({groundCount})
+          </button>
+          <button type="button" class="btn" onClick={() => void fetchFleet()}>
+            {tr(lang, '刷新', 'Refresh')}
+          </button>
+          <button
+            type="button"
+            class="btn"
+            onClick={() => setSelectedIds(filteredDrones.filter((d) => d.loaded).map((d) => d.droneId))}
+          >
+            {tr(lang, '全选在线', 'Select Online')}
+          </button>
+          <button type="button" class="btn" onClick={() => setSelectedIds([])}>
+            {tr(lang, '清空', 'Clear')}
+          </button>
           {hello.user.op && (
             <>
-              <button class="btn primary" onClick={() => setSpawnOpen(true)}>+ 投放载具</button>
-              <button class="btn" onClick={() => { setSettingsDraft(settings ? { ...settings } : null); setSettingsOpen(true); }}>
-                载具配额
+              <button type="button" class="btn primary" onClick={() => setSpawnOpen(true)}>
+                + {tr(lang, '投放载具', 'Spawn Vehicle')}
+              </button>
+              <button
+                type="button"
+                class="btn"
+                onClick={() => {
+                  setSettingsDraft(settings ? { ...settings } : null);
+                  setSettingsOpen(true);
+                }}
+              >
+                {tr(lang, '载具配额', 'Quotas')}
               </button>
             </>
           )}
@@ -376,7 +477,9 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
       {banner && (
         <div class="card" style="padding:8px 12px;border-color:var(--cyan);display:flex;justify-content:space-between;align-items:center">
           <span>{banner}</span>
-          <button class="btn" style="padding:2px 8px;font-size:0.88rem" onClick={() => setBanner('')}>关闭</button>
+          <button type="button" class="btn" style="padding:2px 8px;font-size:0.88rem" onClick={() => setBanner('')}>
+            {tr(lang, '关闭', 'Close')}
+          </button>
         </div>
       )}
 
@@ -385,23 +488,39 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
         <div class="card" style="padding:12px 14px;border-color:var(--amber);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:14px">
           <div style="flex:1;min-width:240px">
             <div class="row" style="gap:8px;margin-bottom:6px">
-              <strong style="color:var(--amber)">🎮 陆地载具方向直控驾驶台 · {activeRover.name}</strong>
-              <span class={`badge ${droneModeBadgeClass(activeRover.mode)}`}>{droneModeLabel(activeRover.mode, 'ground')}</span>
+              <strong style="color:var(--amber)">
+                🎮 {tr(lang, '陆地载具方向直控驾驶台', 'Ground Rover Direct-Drive Cockpit')} · {activeRover.name}
+              </strong>
+              <span class={`badge ${droneModeBadgeClass(activeRover.mode)}`}>
+                {droneModeLabel(activeRover.mode, 'ground', lang)}
+              </span>
             </div>
             <div class="muted" style="font-size:0.88rem;line-height:1.6">
-              坐标 <code style="color:var(--text)">维度 {activeRover.dim} ({activeRover.x.toFixed(1)}, {activeRover.y.toFixed(1)}, {activeRover.z.toFixed(1)})</code> ·
-              航向 <code style="color:var(--amber)">{Math.round(activeRover.yaw)}°</code> ·
-              状态：{activeRover.statusNote}（松键 0.65s 自动安全制动，自动防悬崖/熔岩/未加载区块）
+              {tr(lang, '坐标', 'Pos')}{' '}
+              <code style="color:var(--text)">
+                {tr(lang, '维度', 'Dim')} {activeRover.dim} ({activeRover.x.toFixed(1)}, {activeRover.y.toFixed(1)}, {activeRover.z.toFixed(1)})
+              </code>{' '}
+              · {tr(lang, '航向', 'Heading')}{' '}
+              <code style="color:var(--amber)">{Math.round(activeRover.yaw)}°</code> ·{' '}
+              {tr(lang, '状态', 'Status')}: {activeRover.statusNote}{' '}
+              {tr(
+                lang,
+                '（松键 0.65s 自动安全制动，自动防悬崖/熔岩/未加载区块）',
+                '(Auto-brakes 0.65s after release; cliff, lava & unloaded-chunk protection active)'
+              )}
             </div>
             <div class="row" style="gap:8px;margin-top:8px">
               <button
+                type="button"
                 class={`btn ${kbDriveActive ? 'primary' : ''}`}
                 onClick={() => setKbDriveActive((v) => !v)}
               >
-                {kbDriveActive ? '⌨ 键盘 WASD 直控已激活（按 Esc 退出）' : '⌨ 开启键盘 WASD 直控'}
+                {kbDriveActive
+                  ? tr(lang, '⌨ 键盘 WASD 直控已激活（按 Esc 退出）', '⌨ Keyboard WASD Active (Esc to Exit)')
+                  : tr(lang, '⌨ 开启键盘 WASD 直控', '⌨ Enable Keyboard WASD Drive')}
               </button>
-              <button class="btn danger" onClick={() => void sendDrivePulse(activeRover.droneId, 0, 0, true)}>
-                ⛔ 紧急驻车 (Space)
+              <button type="button" class="btn danger" onClick={() => void sendDrivePulse(activeRover.droneId, 0, 0, true)}>
+                ⛔ {tr(lang, '紧急驻车 (Space)', 'Emergency Brake (Space)')}
               </button>
             </div>
           </div>
@@ -409,6 +528,7 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
           <div class="veh-dpad" style="margin-top:0">
             <div />
             <button
+              type="button"
               class="btn"
               onPointerDown={() => holdPad(1, 0)}
               onPointerUp={releasePad}
@@ -417,14 +537,18 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
             >▲ W</button>
             <div />
             <button
+              type="button"
               class="btn"
               onPointerDown={() => holdPad(0, -1)}
               onPointerUp={releasePad}
               onPointerLeave={releasePad}
               onClick={() => void sendDrivePulse(activeRover.droneId, 0, -1, false)}
             >◀ A</button>
-            <button class="btn danger" onClick={() => void sendDrivePulse(activeRover.droneId, 0, 0, true)}>■ 停</button>
+            <button type="button" class="btn danger" onClick={() => void sendDrivePulse(activeRover.droneId, 0, 0, true)}>
+              ■ {tr(lang, '停', 'STOP')}
+            </button>
             <button
+              type="button"
               class="btn"
               onPointerDown={() => holdPad(0, 1)}
               onPointerUp={releasePad}
@@ -433,6 +557,7 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
             >▶ D</button>
             <div />
             <button
+              type="button"
               class="btn"
               onPointerDown={() => holdPad(-1, 0)}
               onPointerUp={releasePad}
@@ -448,14 +573,19 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
       <div class="card" style="padding:12px 14px;display:flex;flex-direction:column;gap:10px">
         <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
           <div class="row" style="gap:5px;flex-wrap:wrap">
-            <span class="muted" style="font-size:0.88rem">载具编队</span>
+            <span class="muted" style="font-size:0.88rem">{tr(lang, '载具编队', 'Squads')}</span>
             {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((slot) => {
               const cnt = (groups[slot] || []).length;
               return (
                 <button
                   key={slot}
+                  type="button"
                   class={`rts-grp-btn ${cnt > 0 ? 'has-units' : ''}`}
-                  title={`单击选中 [${slot}] 号编队，右键绑定当前选中载具`}
+                  title={tr(
+                    lang,
+                    `单击选中 [${slot}] 号编队，右键绑定当前选中载具`,
+                    `Left-click to select Squad [${slot}]; right-click to assign current selection`
+                  )}
                   onClick={() => recallGroup(slot)}
                   onContextMenu={(e) => { e.preventDefault(); bindGroup(slot); }}
                 >
@@ -464,38 +594,44 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
                 </button>
               );
             })}
-            <span class="muted" style="font-size:0.85rem;margin-left:4px">（右键槽位绑定当前选中）</span>
+            <span class="muted" style="font-size:0.85rem;margin-left:4px">
+              {tr(lang, '（右键槽位绑定当前选中）', '(Right-click slot to bind selection)')}
+            </span>
           </div>
-          <span class={`badge ${selectedIds.length > 0 ? 'b-ok' : ''}`}>已选 {selectedIds.length} 台</span>
+          <span class={`badge ${selectedIds.length > 0 ? 'b-ok' : ''}`}>
+            {tr(lang, `已选 ${selectedIds.length} 台`, `${selectedIds.length} Selected`)}
+          </span>
         </div>
 
         <div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end">
           <div class="field" style="margin:0;width:96px">
-            <label style="font-size:0.85rem">目标 X</label>
+            <label style="font-size:0.85rem">{tr(lang, '目标 X', 'Target X')}</label>
             <input type="number" value={tx} onInput={(e) => setTx((e.target as HTMLInputElement).value)} />
           </div>
           <div class="field" style="margin:0;width:84px">
-            <label style="font-size:0.85rem">高度 Y</label>
+            <label style="font-size:0.85rem">{tr(lang, '高度 Y', 'Alt Y')}</label>
             <input type="number" min={1} max={254} value={ty} onInput={(e) => setTy((e.target as HTMLInputElement).value)} />
           </div>
           <div class="field" style="margin:0;width:96px">
-            <label style="font-size:0.85rem">目标 Z</label>
+            <label style="font-size:0.85rem">{tr(lang, '目标 Z', 'Target Z')}</label>
             <input type="number" value={tz} onInput={(e) => setTz((e.target as HTMLInputElement).value)} />
           </div>
           <button
+            type="button"
             class="btn primary"
             disabled={busy || selectedIds.length === 0}
             onClick={() => void sendCommand('move', { x: Number(tx), y: Number(ty), z: Number(tz) })}
           >
-            ➤ 编队前往坐标
+            ➤ {tr(lang, '编队前往坐标', 'Move to Coords')}
           </button>
-          <button class="btn" disabled={busy || selectedIds.length === 0} onClick={() => void sendCommand('hover')}>
-            ⏸ 悬停/驻车
+          <button type="button" class="btn" disabled={busy || selectedIds.length === 0} onClick={() => void sendCommand('hover')}>
+            ⏸ {tr(lang, '悬停/驻车', 'Hover / Park')}
           </button>
-          <button class="btn" disabled={busy || selectedIds.length === 0} onClick={() => void sendCommand('rth')}>
-            ⌂ 一键返航充电
+          <button type="button" class="btn" disabled={busy || selectedIds.length === 0} onClick={() => void sendCommand('rth')}>
+            ⌂ {tr(lang, '一键返航充电', 'Return & Charge')}
           </button>
           <button
+            type="button"
             class="btn"
             disabled={busy || selectedIds.length === 0}
             onClick={() => {
@@ -504,38 +640,64 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
                 const baseY = Number(ty) || 64;
                 const baseZ = Number(tz) || 0;
                 setPatrolPoints([
-                  { x: baseX, y: baseY, z: baseZ, label: '路径点 A' },
-                  { x: baseX + 10, y: baseY, z: baseZ + 10, label: '路径点 B' }
+                  { x: baseX, y: baseY, z: baseZ, label: tr(lang, '路径点 A', 'Waypoint A') },
+                  { x: baseX + 10, y: baseY, z: baseZ + 10, label: tr(lang, '路径点 B', 'Waypoint B') }
                 ]);
               }
               setPatrolOpen((v) => !v);
             }}
           >
-            ⟳ 多点路径巡航
+            ⟳ {tr(lang, '多点路径巡航', 'Waypoint Patrol')}
           </button>
           <button
+            type="button"
             class="btn danger"
             disabled={busy || selectedIds.length === 0}
             onClick={() => {
-              if (window.confirm(`确认回收并注销选中的 ${selectedIds.length} 台载具？`)) {
+              if (
+                window.confirm(
+                  tr(
+                    lang,
+                    `确认回收并注销选中的 ${selectedIds.length} 台载具？`,
+                    `Recall and deregister the ${selectedIds.length} selected vehicle(s)?`
+                  )
+                )
+              ) {
                 void sendCommand('recall');
               }
             }}
           >
-            ✕ 远程回收
+            ✕ {tr(lang, '远程回收', 'Remote Recall')}
           </button>
         </div>
 
         {patrolOpen && (
           <div class="rts-note-box" style="margin-top:4px;display:flex;flex-direction:column;gap:6px">
             <div class="row" style="justify-content:space-between">
-              <strong style="font-size:0.92rem;color:var(--cyan)">循环路径点巡航（陆地载具全型号 / 空中 Mk.II 支持，最多 16 点）</strong>
+              <strong style="font-size:0.92rem;color:var(--cyan)">
+                {tr(
+                  lang,
+                  '循环路径点巡航（陆地载具全型号 / 空中 Mk.II 支持，最多 16 点）',
+                  'Looping Waypoint Patrol (All Rovers / Air Mk.II, up to 16 points)'
+                )}
+              </strong>
               <button
+                type="button"
                 class="btn"
                 style="padding:3px 8px;font-size:0.85rem"
-                onClick={() => setPatrolPoints((p) => [...p, { x: Number(tx) || 0, y: Number(ty) || 64, z: Number(tz) || 0, label: `路径点 ${p.length + 1}` }])}
+                onClick={() =>
+                  setPatrolPoints((p) => [
+                    ...p,
+                    {
+                      x: Number(tx) || 0,
+                      y: Number(ty) || 64,
+                      z: Number(tz) || 0,
+                      label: tr(lang, `路径点 ${p.length + 1}`, `Waypoint ${p.length + 1}`)
+                    }
+                  ])
+                }
               >
-                + 添加路径点
+                + {tr(lang, '添加路径点', 'Add Waypoint')}
               </button>
             </div>
             {patrolPoints.map((wp, idx) => (
@@ -553,21 +715,37 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
                   const v = Number((e.target as HTMLInputElement).value);
                   setPatrolPoints((prev) => prev.map((it, i) => i === idx ? { ...it, z: v } : it));
                 }} />
-                <input type="text" style="width:120px" value={wp.label || ''} placeholder="备注" onInput={(e) => {
-                  const v = (e.target as HTMLInputElement).value;
-                  setPatrolPoints((prev) => prev.map((it, i) => i === idx ? { ...it, label: v } : it));
-                }} />
-                <button class="btn" style="padding:3px 7px;font-size:0.85rem" onClick={() => setPatrolPoints((prev) => prev.filter((_, i) => i !== idx))}>
-                  删除
+                <input
+                  type="text"
+                  style="width:120px"
+                  value={wp.label || ''}
+                  placeholder={tr(lang, '备注', 'Label')}
+                  onInput={(e) => {
+                    const v = (e.target as HTMLInputElement).value;
+                    setPatrolPoints((prev) => prev.map((it, i) => i === idx ? { ...it, label: v } : it));
+                  }}
+                />
+                <button
+                  type="button"
+                  class="btn"
+                  style="padding:3px 7px;font-size:0.85rem"
+                  onClick={() => setPatrolPoints((prev) => prev.filter((_, i) => i !== idx))}
+                >
+                  {tr(lang, '删除', 'Remove')}
                 </button>
               </div>
             ))}
             <div class="row" style="gap:6px;margin-top:4px">
-              <button class="btn primary" disabled={busy || patrolPoints.length < 2} onClick={() => void sendCommand('patrol_set', { waypoints: patrolPoints })}>
-                启动循环巡航
+              <button
+                type="button"
+                class="btn primary"
+                disabled={busy || patrolPoints.length < 2}
+                onClick={() => void sendCommand('patrol_set', { waypoints: patrolPoints })}
+              >
+                {tr(lang, '启动循环巡航', 'Start Patrol Loop')}
               </button>
-              <button class="btn" disabled={busy} onClick={() => void sendCommand('patrol_clear')}>
-                清空巡航路径
+              <button type="button" class="btn" disabled={busy} onClick={() => void sendCommand('patrol_clear')}>
+                {tr(lang, '清空巡航路径', 'Clear Patrol')}
               </button>
             </div>
           </div>
@@ -577,8 +755,16 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
       {/* Mixed Air & Ground Fleet Grid */}
       {filteredDrones.length === 0 ? (
         <div class="card muted" style="padding:36px;text-align:center;line-height:1.8">
-          <div style="font-size:1.07rem;color:var(--cyan);font-weight:700;margin-bottom:6px">暂无匹配的已部署载具</div>
-          <div>在游戏中手持 <code>侦察无人机</code> 或 <code>重型履带巡逻/勘探车</code> 右键部署，或由管理员点击右上角 <strong>+ 投放载具</strong>。</div>
+          <div style="font-size:1.07rem;color:var(--cyan);font-weight:700;margin-bottom:6px">
+            {tr(lang, '暂无匹配的已部署载具', 'No Deployed Vehicles Found')}
+          </div>
+          <div>
+            {tr(
+              lang,
+              '在游戏中手持「侦察无人机」或「重型履带巡逻/勘探车」右键部署，或由管理员点击右上角「+ 投放载具」。',
+              'Right-click in-game with a Scout Drone or Heavy Tracked Rover item to deploy, or click "+ Spawn Vehicle" (OP).'
+            )}
+          </div>
         </div>
       ) : (
         <div class="veh-grid">
@@ -595,33 +781,39 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
                   <div>
                     <div style="font-weight:700;font-size:1.04rem;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                       <span>{gnd ? '🚜' : '✈'} {d.name}</span>
-                      <span class={`badge ${gnd ? 'b-warn' : 'b-info'}`}>{gnd ? `陆地 Mk.${d.tier}` : `空中 Mk.${d.tier}`}</span>
+                      <span class={`badge ${gnd ? 'b-warn' : 'b-info'}`}>
+                        {gnd ? tr(lang, `陆地 Mk.${d.tier}`, `Ground Mk.${d.tier}`) : tr(lang, `空中 Mk.${d.tier}`, `Air Mk.${d.tier}`)}
+                      </span>
                     </div>
                     <div class="muted" style="font-size:0.85rem;font-family:var(--mono);margin-top:2px">
-                      {d.droneId} · 所有者 {d.owner || '-'}
+                      {d.droneId} · {tr(lang, '所有者', 'Owner')} {d.owner || '-'}
                     </div>
                   </div>
                   <span class={`badge ${d.loaded ? droneModeBadgeClass(d.mode) : ''}`}>
-                    {d.loaded ? droneModeLabel(d.mode, d.vehicleClass) : '未加载区块'}
+                    {d.loaded ? droneModeLabel(d.mode, d.vehicleClass, lang) : tr(lang, '未加载区块', 'Unloaded Chunk')}
                   </span>
                 </div>
 
                 <div class="rts-kv-list" style="margin-top:4px">
                   <div>
-                    <span class="muted">当前位置</span>
-                    <span style="font-family:var(--mono)">维度 {d.dim} ({d.x.toFixed(1)}, {d.y.toFixed(1)}, {d.z.toFixed(1)})</span>
+                    <span class="muted">{tr(lang, '当前位置', 'Position')}</span>
+                    <span style="font-family:var(--mono)">
+                      {tr(lang, '维度', 'Dim')} {d.dim} ({d.x.toFixed(1)}, {d.y.toFixed(1)}, {d.z.toFixed(1)})
+                    </span>
                   </div>
                   <div>
-                    <span class="muted">基座 / 视野 / 航向</span>
-                    <span style="font-family:var(--mono)">({Math.round(d.homeX)},{Math.round(d.homeZ)}) · r={d.radius} · {Math.round(d.yaw)}°</span>
+                    <span class="muted">{tr(lang, '基座 / 视野 / 航向', 'Home / Vision / Yaw')}</span>
+                    <span style="font-family:var(--mono)">
+                      ({Math.round(d.homeX)},{Math.round(d.homeZ)}) · r={d.radius} · {Math.round(d.yaw)}°
+                    </span>
                   </div>
                   <div>
-                    <span class="muted">状态备注</span>
+                    <span class="muted">{tr(lang, '状态备注', 'Note')}</span>
                     <span>{d.statusNote || '-'}</span>
                   </div>
                   {d.anchorId && (
                     <div>
-                      <span class="muted">RTS 移动锚点</span>
+                      <span class="muted">{tr(lang, 'RTS 移动锚点', 'RTS Mobile Anchor')}</span>
                       <span class="badge b-ok" style="font-size:0.85rem">{d.anchorId}</span>
                     </div>
                   )}
@@ -629,34 +821,74 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
 
                 <div style="margin-top:8px">
                   <div class="row" style="justify-content:space-between;font-size:0.85rem;margin-bottom:3px">
-                    <span class="muted">电池续航 {d.charging ? '⚡充电中' : ''}</span>
-                    <span style="font-family:var(--mono)">{d.energyPct}% ({d.energy.toLocaleString()}/{d.maxEnergy.toLocaleString()})</span>
+                    <span class="muted">
+                      {tr(lang, '电池续航', 'Battery')} {d.charging ? tr(lang, '⚡充电中', '⚡Charging') : ''}
+                    </span>
+                    <span style="font-family:var(--mono)">
+                      {d.energyPct}% ({formatCompact(d.energy)}/{formatCompact(d.maxEnergy)})
+                    </span>
                   </div>
                   <div class="rts-progress-track">
-                    <div class="rts-progress-fill" style={`width:${d.energyPct}%;background:${d.energyPct < 20 ? '#f87171' : (gnd ? 'linear-gradient(90deg,#f59e0b,#34d399)' : 'linear-gradient(90deg,#06b6d4,#34d399)')}`} />
+                    <div
+                      class="rts-progress-fill"
+                      style={`width:${d.energyPct}%;background:${d.energyPct < 20 ? '#f87171' : (gnd ? 'linear-gradient(90deg,#f59e0b,#34d399)' : 'linear-gradient(90deg,#06b6d4,#34d399)')}`}
+                    />
                   </div>
                 </div>
 
                 <div class="row" style="gap:5px;margin-top:10px" onClick={(e) => e.stopPropagation()}>
                   {gnd && (
                     <button
+                      type="button"
                       class="btn primary"
                       style="padding:3px 7px;font-size:0.85rem"
                       disabled={busy || !d.loaded}
                       onClick={() => { setSelectedIds([d.droneId]); setKbDriveActive(true); }}
                     >
-                      🎮 直控
+                      🎮 {tr(lang, '直控', 'Drive')}
                     </button>
                   )}
-                  <button class="btn" style="padding:3px 7px;font-size:0.85rem" disabled={busy || !d.loaded} onClick={() => {
-                    setTx(String(Math.round(d.x)));
-                    setTy(String(Math.round(d.y)));
-                    setTz(String(Math.round(d.z)));
-                    setSelectedIds([d.droneId]);
-                  }}>填坐标</button>
-                  <button class="btn" style="padding:3px 7px;font-size:0.85rem" disabled={busy || !d.loaded} onClick={() => void sendCommand('hover', {}, [d.droneId])}>{gnd ? '驻车' : '悬停'}</button>
-                  <button class="btn" style="padding:3px 7px;font-size:0.85rem" disabled={busy || !d.loaded} onClick={() => void sendCommand('rth', {}, [d.droneId])}>返航</button>
-                  <button class="btn" style="padding:3px 7px;font-size:0.85rem" disabled={busy || !d.loaded} onClick={() => void handleRename(d)}>改名</button>
+                  <button
+                    type="button"
+                    class="btn"
+                    style="padding:3px 7px;font-size:0.85rem"
+                    disabled={busy || !d.loaded}
+                    onClick={() => {
+                      setTx(String(Math.round(d.x)));
+                      setTy(String(Math.round(d.y)));
+                      setTz(String(Math.round(d.z)));
+                      setSelectedIds([d.droneId]);
+                    }}
+                  >
+                    {tr(lang, '填坐标', 'Copy Pos')}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn"
+                    style="padding:3px 7px;font-size:0.85rem"
+                    disabled={busy || !d.loaded}
+                    onClick={() => void sendCommand('hover', {}, [d.droneId])}
+                  >
+                    {gnd ? tr(lang, '驻车', 'Park') : tr(lang, '悬停', 'Hover')}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn"
+                    style="padding:3px 7px;font-size:0.85rem"
+                    disabled={busy || !d.loaded}
+                    onClick={() => void sendCommand('rth', {}, [d.droneId])}
+                  >
+                    {tr(lang, '返航', 'RTH')}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn"
+                    style="padding:3px 7px;font-size:0.85rem"
+                    disabled={busy || !d.loaded}
+                    onClick={() => void handleRename(d)}
+                  >
+                    {tr(lang, '改名', 'Rename')}
+                  </button>
                 </div>
               </div>
             );
@@ -666,43 +898,55 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
 
       {/* OP Spawn Modal */}
       {spawnOpen && (
-        <div class="ae-modal-backdrop" onClick={() => setSpawnOpen(false)}>
+        <div
+          class="ae-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={tr(lang, '投放空中 / 陆地载具', 'Spawn Air / Ground Vehicle')}
+          onClick={() => setSpawnOpen(false)}
+        >
           <div class="ae-modal" style="max-width:460px" onClick={(e) => e.stopPropagation()}>
-            <h3 style="margin-top:0;color:var(--cyan)">投放空中 / 陆地载具（管理员）</h3>
+            <h3 style="margin-top:0;color:var(--cyan)">
+              {tr(lang, '投放空中 / 陆地载具（管理员）', 'Spawn Air / Ground Vehicle (OP)')}
+            </h3>
             <div class="field">
-              <label>载具类型</label>
+              <label>{tr(lang, '载具类型', 'Vehicle Class')}</label>
               <select value={spawnClass} onChange={(e) => {
                 const v = (e.target as HTMLSelectElement).value as 'air' | 'ground';
                 setSpawnClass(v);
-                setSpawnName(v === 'ground' ? '工程履带一号' : '侦察无人机');
+                setSpawnName(v === 'ground' ? tr(lang, '工程履带一号', 'Tracked Rover #1') : tr(lang, '侦察无人机', 'Scout Drone'));
               }}>
-                <option value="ground">🚜 陆地履带载具（爬阶 / 路径点 / 网页 WASD 直控）</option>
-                <option value="air">✈ 飞行悬停无人机（3D 越障 / 空中侦察）</option>
+                <option value="ground">
+                  🚜 {tr(lang, '陆地履带载具（爬阶 / 路径点 / 网页 WASD 直控）', 'Tracked Ground Rover (Step-climb / Patrol / Web WASD)')}
+                </option>
+                <option value="air">
+                  ✈ {tr(lang, '飞行悬停无人机（3D 越障 / 空中侦察）', 'Flying Scout Drone (3D Flight / Aerial Recon)')}
+                </option>
               </select>
             </div>
             <div class="field">
-              <label>载具名称</label>
+              <label>{tr(lang, '载具名称', 'Vehicle Name')}</label>
               <input type="text" value={spawnName} onInput={(e) => setSpawnName((e.target as HTMLInputElement).value)} />
             </div>
             <div class="row" style="gap:8px">
               <div class="field" style="flex:1">
-                <label>型号</label>
+                <label>{tr(lang, '型号', 'Tier')}</label>
                 <select value={spawnTier} onChange={(e) => setSpawnTier(Number((e.target as HTMLSelectElement).value))}>
                   {spawnClass === 'ground' ? (
                     <>
-                      <option value={1}>Mk.I 重型巡逻车（r=14 · 600K）</option>
-                      <option value={2}>Mk.II 重型工程车（r=18 · 1.5M）</option>
+                      <option value={1}>{tr(lang, 'Mk.I 重型巡逻车（r=14 · 600K）', 'Mk.I Heavy Patrol Rover (r=14 · 600K)')}</option>
+                      <option value={2}>{tr(lang, 'Mk.II 重型工程车（r=18 · 1.5M）', 'Mk.II Heavy Engineering Rover (r=18 · 1.5M)')}</option>
                     </>
                   ) : (
                     <>
-                      <option value={1}>Mk.I 基础侦察机（r=12 · 100K）</option>
-                      <option value={2}>Mk.II 工业巡检机（r=16 · 400K）</option>
+                      <option value={1}>{tr(lang, 'Mk.I 基础侦察机（r=12 · 100K）', 'Mk.I Scout Drone (r=12 · 100K)')}</option>
+                      <option value={2}>{tr(lang, 'Mk.II 工业巡检机（r=16 · 400K）', 'Mk.II Industrial Drone (r=16 · 400K)')}</option>
                     </>
                   )}
                 </select>
               </div>
               <div class="field" style="width:90px">
-                <label>维度</label>
+                <label>{tr(lang, '维度', 'Dim')}</label>
                 <input type="number" value={spawnDim} onInput={(e) => setSpawnDim(Number((e.target as HTMLInputElement).value))} />
               </div>
             </div>
@@ -712,8 +956,10 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
               <div class="field" style="flex:1"><label>Z</label><input type="number" value={spawnZ} onInput={(e) => setSpawnZ(Number((e.target as HTMLInputElement).value))} /></div>
             </div>
             <div class="row" style="justify-content:flex-end;margin-top:10px">
-              <button class="btn" onClick={() => setSpawnOpen(false)}>取消</button>
-              <button class="btn primary" disabled={busy} onClick={() => void handleSpawnSubmit()}>确认投放</button>
+              <button type="button" class="btn" onClick={() => setSpawnOpen(false)}>{tr(lang, '取消', 'Cancel')}</button>
+              <button type="button" class="btn primary" disabled={busy} onClick={() => void handleSpawnSubmit()}>
+                {tr(lang, '确认投放', 'Spawn')}
+              </button>
             </div>
           </div>
         </div>
@@ -721,37 +967,47 @@ export default function VehicleHangarPanel({ hello }: PanelProps) {
 
       {/* OP Quota Modal */}
       {settingsOpen && settingsDraft && (
-        <div class="ae-modal-backdrop" onClick={() => setSettingsOpen(false)}>
+        <div
+          class="ae-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={tr(lang, '载具全局配额配置', 'Global Vehicle Quotas')}
+          onClick={() => setSettingsOpen(false)}
+        >
           <div class="ae-modal" style="max-width:440px" onClick={(e) => e.stopPropagation()}>
-            <h3 style="margin-top:0;color:var(--cyan)">载具全局配额配置（管理员）</h3>
+            <h3 style="margin-top:0;color:var(--cyan)">
+              {tr(lang, '载具全局配额配置（管理员）', 'Global Vehicle Quotas (OP)')}
+            </h3>
             <div class="field">
-              <label>单玩家载具上限 (1..16)</label>
+              <label>{tr(lang, '单玩家载具上限 (1..16)', 'Max Vehicles per Player (1..16)')}</label>
               <input type="number" min={1} max={16} value={settingsDraft.maxDronesPerPlayer}
                 onInput={(e) => setSettingsDraft({ ...settingsDraft, maxDronesPerPlayer: Number((e.target as HTMLInputElement).value) })} />
             </div>
             <div class="field">
-              <label>全服载具上限 (1..64)</label>
+              <label>{tr(lang, '全服载具上限 (1..64)', 'Max Global Vehicles (1..64)')}</label>
               <input type="number" min={1} max={64} value={settingsDraft.maxDronesGlobal}
                 onInput={(e) => setSettingsDraft({ ...settingsDraft, maxDronesGlobal: Number((e.target as HTMLInputElement).value) })} />
             </div>
             <div class="field">
-              <label>移动视野最大半径 (6..32)</label>
+              <label>{tr(lang, '移动视野最大半径 (6..32)', 'Max Mobile Vision Radius (6..32)')}</label>
               <input type="number" min={6} max={32} value={settingsDraft.maxMobileRadius}
                 onInput={(e) => setSettingsDraft({ ...settingsDraft, maxMobileRadius: Number((e.target as HTMLInputElement).value) })} />
             </div>
             <div class="field">
-              <label>单次最大航程 (32..1024)</label>
+              <label>{tr(lang, '单次最大航程 (32..1024)', 'Max Command Distance (32..1024)')}</label>
               <input type="number" min={32} max={1024} value={settingsDraft.maxCommandDistance}
                 onInput={(e) => setSettingsDraft({ ...settingsDraft, maxCommandDistance: Number((e.target as HTMLInputElement).value) })} />
             </div>
             <label class="rts-check" style="margin:10px 0 14px">
               <input type="checkbox" checked={settingsDraft.infiniteEnergy}
                 onChange={(e) => setSettingsDraft({ ...settingsDraft, infiniteEnergy: (e.target as HTMLInputElement).checked })} />
-              <span>开启无限能源模式（测试/创意服免耗电）</span>
+              <span>{tr(lang, '开启无限能源模式（测试/创意服免耗电）', 'Enable Infinite Energy (Creative / Test mode)')}</span>
             </label>
             <div class="row" style="justify-content:flex-end">
-              <button class="btn" onClick={() => setSettingsOpen(false)}>取消</button>
-              <button class="btn primary" disabled={busy} onClick={() => void saveOpSettings()}>保存配置</button>
+              <button type="button" class="btn" onClick={() => setSettingsOpen(false)}>{tr(lang, '取消', 'Cancel')}</button>
+              <button type="button" class="btn primary" disabled={busy} onClick={() => void saveOpSettings()}>
+                {tr(lang, '保存配置', 'Save Settings')}
+              </button>
             </div>
           </div>
         </div>

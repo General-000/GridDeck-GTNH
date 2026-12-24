@@ -1,17 +1,16 @@
 package com.general000.griddeck.core.asset;
 
-import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.Enumeration;
+import java.util.Iterator;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -22,25 +21,65 @@ import java.util.zip.ZipFile;
 
 import org.apache.logging.log4j.Logger;
 
+import com.general000.griddeck.core.util.AtomicJsonStore;
+import com.general000.griddeck.core.util.CoreCryptoUtil;
+
 /**
  * Server-side persisted {@code zh_CN} localization dictionary for Dedicated Servers.
  *
- * <p>Layered priority (lowest to highest):
- * <ol>
- *   <li>Server {@code mods/*.jar} embedded {@code assets/&#42;/lang/zh_CN.lang} (instant baseline before any player joins)</li>
- *   <li>Server {@code config/txloader/**&#47;zh_CN.lang} (if present)</li>
- *   <li>Server {@code config/griddeck/lang/*.lang} (admin drop-in overrides)</li>
- *   <li>Persisted client-synced bundle {@code config/griddeck-lang-zh_cn.gz} (full GTNH txloader + BQ 4,085 quests + GT5U)</li>
- * </ol>
- *
- * <p>Strictly pure JDK + Log4j (zero mod/client imports) so {@code verifyCoreBoundary} remains clean.
+ * <p>Decompression safety: every {@link GZIPInputStream} and JAR entry is wrapped in a strict
+ * {@link BoundedInputStream} (max 16 MiB decompressed, max 250,000 entries, max 4 KiB per line),
+ * abandoned uploads expire after 60s, and disk persistence uses {@link AtomicJsonStore}.
  */
 public final class LangTranslationService {
 
     public static final int MAX_UPLOAD_CHUNKS = 384;
     public static final int MAX_UPLOAD_COMPRESSED_BYTES = 8 * 1024 * 1024;
+    public static final int MAX_DECOMPRESSED_BYTES = 16 * 1024 * 1024;
+    public static final int MAX_ENTRIES = 250_000;
+    public static final int MAX_LINE_LENGTH = 4096;
     private static final int MAX_JAR_LANG_BYTES = 8 * 1024 * 1024;
+    private static final long UPLOAD_STALE_MS = 60_000L;
+    private static final long SYNC_AUTH_TTL_MS = 120_000L;
+    private static final int MAX_CONCURRENT_UPLOADS = 32;
     private static final String HEADER_PREFIX = "#griddeck-sha256=";
+
+    /**
+     * Streaming byte-cap wrapper defending against GZIP / ZIP decompression bombs.
+     */
+    static final class BoundedInputStream extends FilterInputStream {
+        private final long maxBytes;
+        private long totalRead;
+
+        BoundedInputStream(InputStream in, long maxBytes) {
+            super(in);
+            this.maxBytes = Math.max(1L, maxBytes);
+        }
+
+        @Override
+        public int read() throws IOException {
+            int b = super.read();
+            if (b >= 0) {
+                totalRead++;
+                if (totalRead > maxBytes) {
+                    throw new IOException("Decompressed stream exceeds safety cap (" + maxBytes + " bytes)");
+                }
+            }
+            return b;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            int n = super.read(b, off, len);
+            if (n > 0) {
+                totalRead += n;
+                if (totalRead > maxBytes) {
+                    throw new IOException("Decompressed stream exceeds safety cap (" + maxBytes + " bytes)");
+                }
+            }
+            return n;
+        }
+    }
 
     private static final class PendingUpload {
         final int transferId;
@@ -63,6 +102,7 @@ public final class LangTranslationService {
     private final Logger log;
     private final Map<String, String> translations = new ConcurrentHashMap<String, String>();
     private final Map<String, PendingUpload> uploads = new ConcurrentHashMap<String, PendingUpload>();
+    private final Map<String, Long> authorizedUploaders = new ConcurrentHashMap<String, Long>();
 
     private File configDir;
     private File bundleFile;
@@ -77,10 +117,47 @@ public final class LangTranslationService {
         this.onUpdatedListener = listener;
     }
 
+    /**
+     * Authorizes a specific player to upload a {@code zh_CN} dictionary following a server-initiated
+     * {@code PacketLangSyncCheck} handshake (valid for 120s).
+     */
+    public void authorizeLangUpload(String playerName) {
+        if (playerName == null || playerName.trim().isEmpty()) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (authorizedUploaders.size() > 256) {
+            Iterator<Map.Entry<String, Long>> it = authorizedUploaders.entrySet().iterator();
+            while (it.hasNext()) {
+                if (now > it.next().getValue().longValue()) {
+                    it.remove();
+                }
+            }
+        }
+        authorizedUploaders.put(playerName.trim().toLowerCase(Locale.ROOT), Long.valueOf(now + SYNC_AUTH_TTL_MS));
+    }
+
+    public boolean isLangUploadAuthorized(String playerName) {
+        if (playerName == null || playerName.trim().isEmpty()) {
+            return false;
+        }
+        String key = playerName.trim().toLowerCase(Locale.ROOT);
+        Long expires = authorizedUploaders.get(key);
+        if (expires == null) {
+            return false;
+        }
+        if (System.currentTimeMillis() > expires.longValue()) {
+            authorizedUploaders.remove(key, expires);
+            return false;
+        }
+        return true;
+    }
+
     public synchronized void init(File configDir) {
         this.configDir = configDir;
         this.bundleFile = new File(configDir, "griddeck-lang-zh_cn.gz");
         translations.clear();
+        uploads.clear();
         syncedFingerprint = "";
 
         long t0 = System.currentTimeMillis();
@@ -112,9 +189,15 @@ public final class LangTranslationService {
         return syncedFingerprint;
     }
 
+    public int activePendingUploads() {
+        evictStaleUploads(System.currentTimeMillis());
+        return uploads.size();
+    }
+
     public synchronized void putAllForTest(Map<String, String> entries, String fingerprint) {
         if (entries != null) {
             for (Map.Entry<String, String> e : entries.entrySet()) {
+                if (translations.size() >= MAX_ENTRIES) break;
                 if (e.getKey() != null && !e.getKey().isEmpty() && e.getValue() != null && !e.getValue().isEmpty()) {
                     translations.put(e.getKey(), e.getValue());
                 }
@@ -127,10 +210,13 @@ public final class LangTranslationService {
 
     /**
      * Reassembles a chunked GZIP UTF-8 {@code .lang} upload from a connected Minecraft client.
-     * Returns {@code true} if the full bundle completed and updated the server dictionary.
+     * Evicts abandoned uploads older than 60s and returns {@code true} if the full bundle updated the dictionary.
      */
     public synchronized boolean receiveChunk(String senderKey, int transferId, String fingerprint,
         int chunkIndex, int totalChunks, byte[] data) {
+        long now = System.currentTimeMillis();
+        evictStaleUploads(now);
+
         if (senderKey == null || senderKey.isEmpty() || data == null) {
             return false;
         }
@@ -147,6 +233,9 @@ public final class LangTranslationService {
 
         PendingUpload pending = uploads.get(senderKey);
         if (pending == null || pending.transferId != transferId || pending.totalChunks != totalChunks) {
+            if (pending == null && uploads.size() >= MAX_CONCURRENT_UPLOADS) {
+                return false;
+            }
             pending = new PendingUpload(transferId, fp, totalChunks);
             uploads.put(senderKey, pending);
         }
@@ -160,13 +249,14 @@ public final class LangTranslationService {
             pending.receivedCount++;
             pending.totalBytes += data.length;
         }
-        pending.lastUpdatedMs = System.currentTimeMillis();
+        pending.lastUpdatedMs = now;
 
         if (pending.receivedCount < pending.totalChunks) {
             return false;
         }
 
         uploads.remove(senderKey);
+        authorizedUploaders.remove(senderKey.trim().toLowerCase(Locale.ROOT));
         ByteArrayOutputStream combined = new ByteArrayOutputStream(pending.totalBytes);
         for (int i = 0; i < pending.totalChunks; i++) {
             if (pending.chunks[i] == null) {
@@ -182,15 +272,23 @@ public final class LangTranslationService {
         if (gzBytes == null || gzBytes.length < 4 || gzBytes.length > MAX_UPLOAD_COMPRESSED_BYTES) {
             return false;
         }
-        int loaded = 0;
-        try (GZIPInputStream gis = new GZIPInputStream(new ByteArrayInputStream(gzBytes))) {
-            loaded = parseLangStream(gis, translations, false);
+        Map<String, String> staged = new java.util.LinkedHashMap<String, String>();
+        int loaded;
+        try (GZIPInputStream gis = new GZIPInputStream(new ByteArrayInputStream(gzBytes));
+             InputStream bounded = new BoundedInputStream(gis, MAX_DECOMPRESSED_BYTES)) {
+            loaded = parseLangStream(bounded, staged, false, true);
         } catch (Exception e) {
-            log.warn("[GridDeck] Failed to decompress client zh_CN lang bundle: {}", e.getMessage());
+            log.warn("[GridDeck] Rejected invalid/oversized client zh_CN lang bundle: {}", e.getMessage());
             return false;
         }
-        if (loaded <= 0) {
+        if (loaded <= 0 || staged.isEmpty()) {
             return false;
+        }
+        for (Map.Entry<String, String> e : staged.entrySet()) {
+            if (!translations.containsKey(e.getKey()) && translations.size() >= MAX_ENTRIES) {
+                break;
+            }
+            translations.put(e.getKey(), e.getValue());
         }
         String effectiveFp = (fingerprint != null && !fingerprint.isEmpty())
             ? fingerprint : sha256Hex(gzBytes);
@@ -203,40 +301,44 @@ public final class LangTranslationService {
         if (listener != null) {
             try {
                 listener.run();
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
         }
         return true;
+    }
+
+    private void evictStaleUploads(long now) {
+        Iterator<Map.Entry<String, PendingUpload>> it = uploads.entrySet().iterator();
+        while (it.hasNext()) {
+            PendingUpload u = it.next().getValue();
+            if (u == null || (now - u.lastUpdatedMs) > UPLOAD_STALE_MS) {
+                it.remove();
+            }
+        }
     }
 
     private void persistBundle(byte[] rawGzBytes, String fingerprint) {
         if (bundleFile == null) {
             return;
         }
-        File parent = bundleFile.getParentFile();
-        if (parent != null && !parent.exists()) {
-            parent.mkdirs();
-        }
-        File tmp = new File(bundleFile.getParentFile(), bundleFile.getName() + ".tmp");
-        try (GZIPInputStream gis = new GZIPInputStream(new ByteArrayInputStream(rawGzBytes));
-             GZIPOutputStream gos = new GZIPOutputStream(new FileOutputStream(tmp))) {
-            byte[] header = (HEADER_PREFIX + fingerprint + "\n").getBytes(StandardCharsets.UTF_8);
-            gos.write(header);
-            byte[] buf = new byte[8192];
-            int n;
-            while ((n = gis.read(buf)) >= 0) {
-                gos.write(buf, 0, n);
+        try {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream(Math.min(rawGzBytes.length + 128, MAX_UPLOAD_COMPRESSED_BYTES));
+            try (GZIPInputStream gis = new GZIPInputStream(new ByteArrayInputStream(rawGzBytes));
+                 InputStream bounded = new BoundedInputStream(gis, MAX_DECOMPRESSED_BYTES);
+                 GZIPOutputStream gos = new GZIPOutputStream(bos)) {
+                byte[] header = (HEADER_PREFIX + fingerprint + "\n").getBytes(StandardCharsets.UTF_8);
+                gos.write(header);
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = bounded.read(buf)) >= 0) {
+                    gos.write(buf, 0, n);
+                }
+                gos.finish();
             }
-            gos.finish();
+            AtomicJsonStore.writeBytesAtomic(bundleFile, bos.toByteArray(), false);
         } catch (Exception e) {
             log.warn("[GridDeck] Failed to persist griddeck-lang-zh_cn.gz: {}", e.getMessage());
-            tmp.delete();
-            return;
-        }
-        if (bundleFile.exists()) {
-            bundleFile.delete();
-        }
-        if (!tmp.renameTo(bundleFile)) {
-            tmp.delete();
         }
     }
 
@@ -244,8 +346,9 @@ public final class LangTranslationService {
         if (bundleFile == null || !bundleFile.isFile() || bundleFile.length() < 8) {
             return 0;
         }
-        try (GZIPInputStream gis = new GZIPInputStream(new FileInputStream(bundleFile))) {
-            return parseLangStream(gis, translations, true);
+        try (GZIPInputStream gis = new GZIPInputStream(new FileInputStream(bundleFile));
+             InputStream bounded = new BoundedInputStream(gis, MAX_DECOMPRESSED_BYTES)) {
+            return parseLangStream(bounded, translations, true);
         } catch (Exception e) {
             log.warn("[GridDeck] Failed to load persisted griddeck-lang-zh_cn.gz: {}", e.getMessage());
             return 0;
@@ -290,7 +393,7 @@ public final class LangTranslationService {
                 String name = entry.getName().toLowerCase(Locale.ROOT);
                 if (name.startsWith("assets/") && (name.endsWith("/lang/zh_cn.lang") || name.endsWith("/lang/zh_cn.properties"))) {
                     if (entry.getSize() > MAX_JAR_LANG_BYTES) continue;
-                    try (InputStream is = zf.getInputStream(entry)) {
+                    try (InputStream is = new BoundedInputStream(zf.getInputStream(entry), MAX_DECOMPRESSED_BYTES)) {
                         count += parseLangStream(is, translations, false);
                     } catch (Exception ignored) {}
                 }
@@ -323,7 +426,7 @@ public final class LangTranslationService {
                     ? lower.endsWith(".lang")
                     : ("zh_cn.lang".equals(lower));
                 if (match && child.length() <= MAX_JAR_LANG_BYTES) {
-                    try (FileInputStream fis = new FileInputStream(child)) {
+                    try (InputStream fis = new BoundedInputStream(new FileInputStream(child), MAX_DECOMPRESSED_BYTES)) {
                         total += parseLangStream(fis, translations, false);
                     } catch (Exception ignored) {}
                 }
@@ -334,47 +437,100 @@ public final class LangTranslationService {
 
     private int parseLangStream(InputStream is, Map<String, String> target, boolean captureHeaderFingerprint)
         throws IOException {
+        return parseLangStream(is, target, captureHeaderFingerprint, false);
+    }
+
+    /**
+     * Parses a UTF-8 {@code .lang} stream with strict per-line length cap ({@value #MAX_LINE_LENGTH} chars)
+     * and maximum entry count ({@value #MAX_ENTRIES}) to defend against unbounded line or key-table OOMs.
+     */
+    private int parseLangStream(InputStream is, Map<String, String> target, boolean captureHeaderFingerprint,
+        boolean strictRejectOnEntryOverflow) throws IOException {
         int count = 0;
-        BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
-        String line;
+        InputStreamReader reader = new InputStreamReader(is, StandardCharsets.UTF_8);
+        StringBuilder lineBuf = new StringBuilder(256);
         boolean firstLine = true;
-        while ((line = br.readLine()) != null) {
-            if (firstLine) {
-                firstLine = false;
-                if (line.length() > 0 && line.charAt(0) == '\uFEFF') {
-                    line = line.substring(1);
+        boolean skipRestOfLongLine = false;
+        int ch;
+        while ((ch = reader.read()) != -1) {
+            if (ch == '\r') {
+                continue;
+            }
+            if (ch == '\n') {
+                if (!skipRestOfLongLine) {
+                    if (processParsedLine(lineBuf.toString(), target, captureHeaderFingerprint, firstLine)) {
+                        count++;
+                        if (count > MAX_ENTRIES || target.size() > MAX_ENTRIES) {
+                            if (strictRejectOnEntryOverflow) {
+                                throw new IOException("Lang stream exceeds maximum entry cap (" + MAX_ENTRIES + ")");
+                            }
+                            return count;
+                        }
+                        if (!strictRejectOnEntryOverflow && (count >= MAX_ENTRIES || target.size() >= MAX_ENTRIES)) {
+                            return count;
+                        }
+                    }
                 }
-                if (captureHeaderFingerprint && line.startsWith(HEADER_PREFIX)) {
-                    syncedFingerprint = line.substring(HEADER_PREFIX.length()).trim();
-                    continue;
+                firstLine = false;
+                lineBuf.setLength(0);
+                skipRestOfLongLine = false;
+                continue;
+            }
+            if (!skipRestOfLongLine) {
+                if (lineBuf.length() >= MAX_LINE_LENGTH) {
+                    skipRestOfLongLine = true;
+                    lineBuf.setLength(0);
+                } else {
+                    lineBuf.append((char) ch);
                 }
             }
-            if (line.isEmpty()) continue;
-            char c0 = line.charAt(0);
-            if (c0 == '#' || c0 == '/') continue;
-            int eq = line.indexOf('=');
-            if (eq <= 0 || eq >= line.length() - 1) continue;
-            String k = line.substring(0, eq).trim();
-            String v = line.substring(eq + 1);
-            if (!k.isEmpty() && !v.isEmpty()) {
-                target.put(k, v);
+        }
+        if (!skipRestOfLongLine && lineBuf.length() > 0) {
+            if (processParsedLine(lineBuf.toString(), target, captureHeaderFingerprint, firstLine)) {
                 count++;
+                if (strictRejectOnEntryOverflow && (count > MAX_ENTRIES || target.size() > MAX_ENTRIES)) {
+                    throw new IOException("Lang stream exceeds maximum entry cap (" + MAX_ENTRIES + ")");
+                }
             }
         }
         return count;
     }
 
-    public static String sha256Hex(byte[] data) {
-        try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            byte[] d = md.digest(data);
-            StringBuilder sb = new StringBuilder(64);
-            for (int i = 0; i < d.length; i++) {
-                sb.append(String.format("%02x", d[i] & 0xff));
+    private boolean processParsedLine(String line, Map<String, String> target,
+        boolean captureHeaderFingerprint, boolean firstLine) {
+        if (firstLine) {
+            if (line.length() > 0 && line.charAt(0) == '\uFEFF') {
+                line = line.substring(1);
             }
-            return sb.toString();
-        } catch (Exception e) {
-            return Integer.toHexString(java.util.Arrays.hashCode(data));
+            if (captureHeaderFingerprint && line.startsWith(HEADER_PREFIX)) {
+                syncedFingerprint = line.substring(HEADER_PREFIX.length()).trim();
+                return false;
+            }
         }
+        if (line.isEmpty()) {
+            return false;
+        }
+        char c0 = line.charAt(0);
+        if (c0 == '#' || c0 == '/') {
+            return false;
+        }
+        int eq = line.indexOf('=');
+        if (eq <= 0 || eq >= line.length() - 1) {
+            return false;
+        }
+        String k = line.substring(0, eq).trim();
+        String v = line.substring(eq + 1);
+        if (k.isEmpty() || v.isEmpty()) {
+            return false;
+        }
+        if (!target.containsKey(k) && target.size() >= MAX_ENTRIES) {
+            return false;
+        }
+        target.put(k, v);
+        return true;
+    }
+
+    public static String sha256Hex(byte[] data) {
+        return CoreCryptoUtil.sha256Hex(data);
     }
 }

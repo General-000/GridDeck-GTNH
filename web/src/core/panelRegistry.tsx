@@ -53,6 +53,7 @@ export function getPanel(key: string): PanelDefinition | undefined {
 
 interface BoundaryProps {
   panelKey: string;
+  lang?: UiLang;
   children: ComponentChildren;
 }
 
@@ -75,15 +76,28 @@ export class PanelErrorBoundary extends Component<BoundaryProps, BoundaryState> 
 
   render() {
     if (this.state.error) {
+      const isEn = this.props.lang === 'en';
       return (
         <div class="card error-boundary">
-          <h3>面板运行异常（已被主体错误边界隔离）</h3>
+          <h3>
+            {isEn
+              ? 'Panel Runtime Error (Isolated by Error Boundary)'
+              : '面板运行异常（已被主体错误边界隔离）'}
+          </h3>
           <p class="muted">
-            面板 <code>{this.props.panelKey}</code> 抛出未捕获错误，GridDeck 外壳与其他面板不受影响。
+            {isEn ? (
+              <>
+                Panel <code>{this.props.panelKey}</code> threw an uncaught error. The GridDeck shell and other panels remain unaffected.
+              </>
+            ) : (
+              <>
+                面板 <code>{this.props.panelKey}</code> 抛出未捕获错误，GridDeck 外壳与其他面板不受影响。
+              </>
+            )}
           </p>
           <pre>{this.state.error.message}</pre>
-          <button class="btn" onClick={() => this.setState({ error: null })}>
-            重新挂载面板
+          <button type="button" class="btn" onClick={() => this.setState({ error: null })}>
+            {isEn ? 'Remount Panel' : '重新挂载面板'}
           </button>
         </div>
       );

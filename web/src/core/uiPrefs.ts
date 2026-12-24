@@ -417,10 +417,144 @@ function isValidTheme(id: unknown): id is ThemePresetId {
   return id === 'custom' || THEME_PRESETS.some((p) => p.id === id);
 }
 
+function isSafeHexColor(v: unknown): v is string {
+  return typeof v === 'string' && /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(v.trim());
+}
+
+const VALID_WIDGET_TYPES = new Set<DashboardWidgetConfig['type']>([
+  'vitals',
+  'networks',
+  'ae_storage',
+  'ae_cpus',
+  'gt_power',
+  'alerts_live',
+  'rts_fleet',
+  'tick_budget',
+  'quick_note'
+]);
+
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function clampFontSize(v: unknown, def: number): number {
   const n = typeof v === 'number' ? v : Number(v);
   if (!Number.isFinite(n)) return def;
   return Math.max(12.5, Math.min(20, Math.round(n * 2) / 2));
+}
+
+function sanitizeCustomColors(raw: unknown): CustomThemeColors {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...DEFAULT_CUSTOM_COLORS };
+  }
+  const c = raw as Record<string, unknown>;
+  const pick = (key: keyof Omit<CustomThemeColors, 'isLight'>): string =>
+    isSafeHexColor(c[key]) ? c[key].trim() : DEFAULT_CUSTOM_COLORS[key];
+  return {
+    isLight: typeof c.isLight === 'boolean' ? c.isLight : DEFAULT_CUSTOM_COLORS.isLight,
+    bg: pick('bg'),
+    panel: pick('panel'),
+    panelAlt: pick('panelAlt'),
+    slotBg: pick('slotBg'),
+    border: pick('border'),
+    text: pick('text'),
+    muted: pick('muted'),
+    accent: pick('accent'),
+    cyan: pick('cyan')
+  };
+}
+
+function sanitizeCollapsedSections(raw: unknown): Record<string, boolean> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, boolean> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (FORBIDDEN_KEYS.has(k) || !k || k.length > 64) continue;
+    if (typeof v === 'boolean') {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function sanitizeDashboardWidgets(raw: unknown, fallback: DashboardWidgetConfig[]): DashboardWidgetConfig[] {
+  if (!Array.isArray(raw)) return fallback;
+  const seen = new Set<string>();
+  const valid: DashboardWidgetConfig[] = [];
+  for (let i = 0; i < raw.length && valid.length < 32; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const r = item as Record<string, unknown>;
+    const type = r.type as DashboardWidgetConfig['type'];
+    if (typeof type !== 'string' || !VALID_WIDGET_TYPES.has(type)) continue;
+    const rawId = typeof r.id === 'string' && r.id.trim() ? r.id.trim().slice(0, 64) : `w-${type}-${i}`;
+    if (seen.has(rawId)) continue;
+    seen.add(rawId);
+    const spanNum = Number(r.span);
+    const span: 1 | 2 | 3 = spanNum === 3 ? 3 : spanNum === 2 ? 2 : 1;
+    const widget: DashboardWidgetConfig = { id: rawId, type, span };
+    if (typeof r.locked === 'boolean') widget.locked = r.locked;
+    if (typeof r.noteText === 'string') widget.noteText = r.noteText.slice(0, 4000);
+    valid.push(widget);
+  }
+  return valid.length > 0 ? valid : fallback;
+}
+
+/**
+ * Validates and normalizes untrusted UI preference payloads (from localStorage or JSON import).
+ */
+export function sanitizeUiPrefs(raw: unknown): UiPrefs {
+  const def = defaultUiPrefs();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return def;
+  }
+  const parsed = raw as Record<string, unknown>;
+  const density: DensityId =
+    parsed.density === 'compact' || parsed.density === 'relaxed' || parsed.density === 'normal'
+      ? parsed.density
+      : parsed.compactDensity === true
+        ? 'compact'
+        : 'normal';
+
+  const borderRadiusRaw = typeof parsed.borderRadius === 'number' ? parsed.borderRadius : Number(parsed.borderRadius);
+  const borderRadius = Number.isFinite(borderRadiusRaw)
+    ? Math.max(0, Math.min(12, Math.round(borderRadiusRaw)))
+    : def.borderRadius;
+
+  const fontPreset =
+    typeof parsed.fontPreset === 'string' && FONT_PRESETS.some((f) => f.id === parsed.fontPreset)
+      ? (parsed.fontPreset as FontPresetId)
+      : def.fontPreset;
+
+  const monoPreset =
+    typeof parsed.monoPreset === 'string' && MONO_PRESETS.some((m) => m.id === parsed.monoPreset)
+      ? (parsed.monoPreset as MonoPresetId)
+      : def.monoPreset;
+
+  const customFontName =
+    typeof parsed.customFontName === 'string'
+      ? parsed.customFontName.replace(/["';{}<>\\]/g, '').trim().slice(0, 80)
+      : '';
+
+  return {
+    lang: parsed.lang === 'en' ? 'en' : 'zh',
+    theme: isValidTheme(parsed.theme) ? parsed.theme : def.theme,
+    customColors: sanitizeCustomColors(parsed.customColors),
+    surfaceStyle:
+      parsed.surfaceStyle === 'soft' || parsed.surfaceStyle === 'industrial' || parsed.surfaceStyle === 'flat'
+        ? parsed.surfaceStyle
+        : def.surfaceStyle,
+    borderRadius,
+    showGrid: typeof parsed.showGrid === 'boolean' ? parsed.showGrid : def.showGrid,
+    fontPreset,
+    customFontName,
+    monoPreset,
+    fontSize: clampFontSize(parsed.fontSize, def.fontSize),
+    density,
+    browsingMode: Boolean(parsed.browsingMode),
+    simpleNavMode: Boolean(parsed.simpleNavMode),
+    sidebarCollapsed: Boolean(parsed.sidebarCollapsed),
+    compactDensity: density === 'compact',
+    collapsedSections: sanitizeCollapsedSections(parsed.collapsedSections),
+    dashboardWidgets: sanitizeDashboardWidgets(parsed.dashboardWidgets, def.dashboardWidgets)
+  };
 }
 
 export function loadUiPrefs(): UiPrefs {
@@ -432,54 +566,15 @@ export function loadUiPrefs(): UiPrefs {
     if (!raw) return def;
     const isV5 = Boolean(rawV5);
     const isV4OrNewer = Boolean(rawV5 || rawV4);
-    const parsed = JSON.parse(raw) as Partial<UiPrefs>;
-    const density: DensityId =
-      parsed.density === 'compact' || parsed.density === 'relaxed' || parsed.density === 'normal'
-        ? parsed.density
-        : parsed.compactDensity
-          ? 'compact'
-          : 'normal';
-
-    const loadedFontSize =
-      !isV5 && parsed.fontSize === 13.5 ? def.fontSize : clampFontSize(parsed.fontSize, def.fontSize);
-
+    const parsed: unknown = JSON.parse(raw);
+    const sanitized = sanitizeUiPrefs(parsed);
+    const rawRec = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
     return {
-      lang: parsed.lang === 'en' ? 'en' : 'zh',
-      theme: isV4OrNewer && isValidTheme(parsed.theme) ? parsed.theme : def.theme,
-      customColors:
-        parsed.customColors && typeof parsed.customColors === 'object'
-          ? { ...DEFAULT_CUSTOM_COLORS, ...parsed.customColors }
-          : { ...DEFAULT_CUSTOM_COLORS },
-      surfaceStyle:
-        parsed.surfaceStyle === 'soft' || parsed.surfaceStyle === 'industrial' || parsed.surfaceStyle === 'flat'
-          ? parsed.surfaceStyle
-          : def.surfaceStyle,
-      borderRadius:
-        typeof parsed.borderRadius === 'number' && parsed.borderRadius >= 0 && parsed.borderRadius <= 12
-          ? parsed.borderRadius
-          : def.borderRadius,
-      showGrid: typeof parsed.showGrid === 'boolean' ? parsed.showGrid : def.showGrid,
-      fontPreset:
-        parsed.fontPreset && FONT_PRESETS.some((f) => f.id === parsed.fontPreset)
-          ? parsed.fontPreset
-          : def.fontPreset,
-      customFontName: typeof parsed.customFontName === 'string' ? parsed.customFontName : '',
-      monoPreset:
-        parsed.monoPreset && MONO_PRESETS.some((m) => m.id === parsed.monoPreset)
-          ? parsed.monoPreset
-          : def.monoPreset,
-      fontSize: loadedFontSize,
-      density,
-      browsingMode: Boolean(parsed.browsingMode),
-      simpleNavMode: Boolean(parsed.simpleNavMode),
-      sidebarCollapsed: Boolean(parsed.sidebarCollapsed),
-      compactDensity: density === 'compact',
-      collapsedSections:
-        parsed.collapsedSections && typeof parsed.collapsedSections === 'object' ? parsed.collapsedSections : {},
-      dashboardWidgets:
-        Array.isArray(parsed.dashboardWidgets) && parsed.dashboardWidgets.length > 0
-          ? parsed.dashboardWidgets
-          : def.dashboardWidgets
+      ...sanitized,
+      theme: isV4OrNewer ? sanitized.theme : def.theme,
+      fontSize: !isV5 && rawRec.fontSize === 13.5 ? def.fontSize : sanitized.fontSize
     };
   } catch {
     return def;
@@ -521,6 +616,7 @@ const CUSTOM_CSS_VAR_KEYS = [
   '--panel',
   '--panel-alt',
   '--panel-elev',
+  '--surface-deep',
   '--slot-bg',
   '--slot-hover',
   '--border',
@@ -545,6 +641,12 @@ export function applyThemeToDocument(prefs: UiPrefs): void {
   const presetMeta = THEME_PRESETS.find((p) => p.id === prefs.theme);
   const isLight = prefs.theme === 'custom' ? Boolean(prefs.customColors.isLight) : presetMeta?.category === 'light';
 
+  root.lang = prefs.lang === 'en' ? 'en' : 'zh-CN';
+  document.title =
+    prefs.lang === 'en'
+      ? 'GridDeck — GTNH 2.9.0 Command Platform'
+      : 'GridDeck 网格中枢 — GTNH 2.9.0 指挥平台';
+
   root.setAttribute('data-theme', prefs.theme);
   root.setAttribute('data-scheme', isLight ? 'light' : 'dark');
   root.setAttribute('data-surface', prefs.surfaceStyle || 'soft');
@@ -559,6 +661,7 @@ export function applyThemeToDocument(prefs: UiPrefs): void {
     s.setProperty('--panel', c.panel);
     s.setProperty('--panel-alt', c.panelAlt);
     s.setProperty('--panel-elev', adjustHex(c.panel, c.isLight ? -7 : 10));
+    s.setProperty('--surface-deep', adjustHex(c.slotBg, c.isLight ? -8 : -8));
     s.setProperty('--slot-bg', c.slotBg);
     s.setProperty('--slot-hover', adjustHex(c.slotBg, c.isLight ? -10 : 18));
     s.setProperty('--border', c.border);

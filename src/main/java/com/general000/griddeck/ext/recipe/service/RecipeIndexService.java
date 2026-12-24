@@ -12,8 +12,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -27,6 +29,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import com.general000.griddeck.core.spi.AssetRegistry;
 import com.general000.griddeck.core.spi.GridDeckContext;
+import com.general000.griddeck.core.util.AtomicJsonStore;
 import com.general000.griddeck.ext.recipe.bridge.RecipeCollectorBridge;
 import com.general000.griddeck.ext.recipe.model.RecipeCategoryL10n;
 import com.general000.griddeck.ext.recipe.model.RecipeIndexMeta;
@@ -54,11 +57,20 @@ public final class RecipeIndexService {
 
     private static final String CHUNKS_DIR_NAME = "chunks";
     private static final String META_FILE_NAME = "meta.json";
+    private static final String INV_INDEX_FILE_NAME = "inv_index.json";
     private static final String CHUNK_PREFIX = "chunk_";
     private static final String CHUNK_SUFFIX = ".json";
 
     private static final Gson COMPACT_GSON = new Gson();
     private static final Gson META_GSON = new GsonBuilder().setPrettyPrinting().create();
+
+    /** Compact in-memory inverted index mapping normalized item/fluid keys, categories, and tokens to chunk indices. */
+    private static final class InvertedIndex {
+        long revision;
+        Map<String, int[]> itemKeyChunks = new HashMap<String, int[]>();
+        Map<String, int[]> categoryChunks = new HashMap<String, int[]>();
+        Map<String, int[]> tokenChunks = new HashMap<String, int[]>();
+    }
 
     /** Wire &amp; on-disk JSON envelope for a single chunk file ({@code chunk_<idx>.json}). */
     public static final class RecipeChunkData {
@@ -100,6 +112,7 @@ public final class RecipeIndexService {
     private long cachedRevision = -1L;
 
     private volatile RecipeIndexMeta meta;
+    private volatile InvertedIndex invertedIndex = new InvertedIndex();
 
     public RecipeIndexService(GridDeckContext ctx, RecipeCollectorBridge bridge) {
         this(ctx, bridge, DEFAULT_CHUNK_SIZE, RecipeCollectorBridge.DEFAULT_MAX_RECIPES);
@@ -113,6 +126,9 @@ public final class RecipeIndexService {
         File baseDir = ctx != null && ctx.dataDir() != null ? ctx.dataDir() : new File("griddeck-recipe");
         this.chunksDir = new File(baseDir, CHUNKS_DIR_NAME);
         this.meta = loadMetaFromDisk();
+        if (this.meta != null && "ready".equals(this.meta.status) && this.meta.chunkCount > 0) {
+            this.invertedIndex = loadOrBuildInvertedIndex(this.meta);
+        }
     }
 
     /** Returns current index metadata snapshot without blocking on rebuilds (with live zh_CN overlay). */
@@ -161,6 +177,7 @@ public final class RecipeIndexService {
                     try {
                         executeRebuildInternal(cap);
                     } catch (Throwable t) {
+                        if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
                         recordRebuildError(t);
                     } finally {
                         building.set(false);
@@ -179,6 +196,7 @@ public final class RecipeIndexService {
             recordRebuildError(e);
             throw e;
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             recordRebuildError(t);
             throw new RuntimeException("Recipe index rebuild failed: " + t.getMessage(), t);
         } finally {
@@ -237,7 +255,12 @@ public final class RecipeIndexService {
 
         try {
             ctx.publishText("index", "meta", out);
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            if (ctx.logger() != null) {
+                ctx.logger().debug("[ext.recipe] publishText meta failed: {}", t.getMessage());
+            }
+        }
 
         return out;
     }
@@ -253,15 +276,13 @@ public final class RecipeIndexService {
         long prevRev = this.meta != null ? this.meta.revision : 0L;
         long newRevision = prevRev + 1L;
 
-        // Normalize compatibility fields (category/categoryName/specialValue/stackType) before writing
-        for (int i = 0; i < total; i++) {
-            normalizeRecordAliases(recipes.get(i));
-        }
-
-        // Build sorted category summary
+        // Build sorted category summary and compact inverted index BEFORE stripping redundant disk aliases
         List<RecipeIndexMeta.CategorySummary> categories = aggregateCategories(recipes, getAssets());
+        InvertedIndex nextInv = buildInvertedIndexFromRecipes(recipes, newRevision);
 
-        // Stage new chunk files as *.tmp BEFORE acquiring writeLock so readers aren't blocked during serialization
+        // Stage new chunk files as *.tmp BEFORE acquiring writeLock so readers aren't blocked during serialization.
+        // Strip redundant duplicate wire aliases (category/categoryName/specialValue/stackType/duplicate enName) on disk
+        // to cut file bloat; overlayRecipe() transparently restores them for full RecipesPanel.tsx compatibility.
         List<File> stagedFiles = new ArrayList<File>(newChunkCount);
         try {
             for (int ci = 0; ci < newChunkCount; ci++) {
@@ -269,7 +290,10 @@ public final class RecipeIndexService {
                 int to = Math.min(total, from + chunkSize);
                 List<RecipeRecord> slice = new ArrayList<RecipeRecord>(to - from);
                 for (int j = from; j < to; j++) {
-                    slice.add(recipes.get(j));
+                    RecipeRecord diskCopy = prepareRecordForDisk(recipes.get(j));
+                    if (diskCopy != null) {
+                        slice.add(diskCopy);
+                    }
                 }
                 RecipeChunkData chunkData = new RecipeChunkData(ci, newChunkCount, newRevision, slice);
                 File tmpChunk = new File(chunksDir, chunkFileName(ci) + ".tmp");
@@ -296,7 +320,7 @@ public final class RecipeIndexService {
         nextMeta.lastError = "";
         nextMeta.categories = categories;
 
-        // Atomic commit under writeLock: swap chunks, prune stale chunks, persist meta.json, clear LRU
+        // Atomic commit under writeLock: swap chunks, prune stale chunks, persist inv_index.json & meta.json, clear LRU
         rwLock.writeLock().lock();
         try {
             long totalDiskBytes = 0L;
@@ -310,18 +334,25 @@ public final class RecipeIndexService {
             // Delete any stale chunks with index >= newChunkCount
             pruneStaleChunkFiles(newChunkCount);
 
-            // Persist meta.json (two quick passes so stored diskBytes includes meta.json's own size)
+            // Persist compact inverted index atomically
+            File invFile = new File(chunksDir, INV_INDEX_FILE_NAME);
+            if (newChunkCount > 0) {
+                AtomicJsonStore.writeJsonAtomic(invFile, nextInv, COMPACT_GSON, false);
+                totalDiskBytes += invFile.length();
+            } else if (invFile.exists()) {
+                invFile.delete();
+            }
+
+            // Persist meta.json atomically (two quick passes so stored diskBytes includes meta.json's own size)
             File metaFile = new File(chunksDir, META_FILE_NAME);
-            File tmpMeta = new File(chunksDir, META_FILE_NAME + ".tmp");
             nextMeta.diskBytes = totalDiskBytes;
-            writeJsonFile(tmpMeta, nextMeta, META_GSON);
-            long metaSize = tmpMeta.length();
-            nextMeta.diskBytes = totalDiskBytes + metaSize;
-            writeJsonFile(tmpMeta, nextMeta, META_GSON);
-            moveReplace(tmpMeta, metaFile);
+            String metaJsonPass1 = META_GSON.toJson(nextMeta);
+            nextMeta.diskBytes = totalDiskBytes + metaJsonPass1.getBytes(StandardCharsets.UTF_8).length;
+            AtomicJsonStore.writeJsonAtomic(metaFile, nextMeta, META_GSON, true);
             nextMeta.diskBytes = totalDiskBytes + metaFile.length();
 
             this.meta = nextMeta;
+            this.invertedIndex = nextInv;
             synchronized (cacheLock) {
                 chunkLru.clear();
                 cachedRevision = nextMeta.revision;
@@ -380,6 +411,8 @@ public final class RecipeIndexService {
                         if (!f.isFile()) continue;
                         String name = f.getName();
                         if (META_FILE_NAME.equals(name)
+                            || (META_FILE_NAME + ".bak").equals(name)
+                            || INV_INDEX_FILE_NAME.equals(name)
                             || (name.startsWith(CHUNK_PREFIX) && name.endsWith(CHUNK_SUFFIX))
                             || name.endsWith(".tmp")) {
                             if (f.delete()) {
@@ -395,6 +428,7 @@ public final class RecipeIndexService {
             }
             empty = newEmptyMeta(0L);
             this.meta = empty;
+            this.invertedIndex = new InvertedIndex();
         } finally {
             rwLock.writeLock().unlock();
         }
@@ -448,16 +482,21 @@ public final class RecipeIndexService {
             boolean truncated = false;
 
             if (m != null && "ready".equals(m.status) && m.chunkCount > 0) {
-                // Fast short-circuit if none of the requested categories exist in index
-                boolean anyCategoryExists = cleanCats.isEmpty() || hasAnyCategory(m, cleanCats);
-                if (anyCategoryExists) {
-                    boolean cacheOnMiss = m.chunkCount <= LRU_CAPACITY;
+                // Fast short-circuit via compact inverted index (avoids full-scanning 300 chunk files on disk)
+                int[] candidateChunks = resolveCandidateChunksForSearch(m, cleanCats, tokens, assets);
+                if (candidateChunks.length > 0) {
+                    boolean cacheOnMiss = candidateChunks.length <= LRU_CAPACITY;
                     outer:
-                    for (int ci = 0; ci < m.chunkCount; ci++) {
+                    for (int idx = 0; idx < candidateChunks.length; idx++) {
+                        int ci = candidateChunks[idx];
                         List<RecipeRecord> chunkRecipes;
                         try {
                             chunkRecipes = loadChunkRecipesLocked(ci, m.revision, cacheOnMiss);
-                        } catch (IOException ignored) {
+                        } catch (IOException ioe) {
+                            if (ctx != null && ctx.logger() != null) {
+                                ctx.logger().debug("[ext.recipe] Skipping unreadable chunk {}: {}",
+                                    Integer.valueOf(ci), ioe.getMessage());
+                            }
                             continue;
                         }
                         scannedChunks++;
@@ -539,12 +578,19 @@ public final class RecipeIndexService {
             boolean truncated = false;
 
             if (m != null && "ready".equals(m.status) && m.chunkCount > 0) {
-                boolean cacheOnMiss = m.chunkCount <= LRU_CAPACITY;
-                for (int ci = 0; ci < m.chunkCount; ci++) {
+                // Prune via compact inverted index so lookupByItem ONLY loads matching chunks
+                int[] candidateChunks = resolveCandidateChunksForLookup(m, keyMatcher, tokens, assets);
+                boolean cacheOnMiss = candidateChunks.length <= LRU_CAPACITY;
+                for (int idx = 0; idx < candidateChunks.length; idx++) {
+                    int ci = candidateChunks[idx];
                     List<RecipeRecord> chunkRecipes;
                     try {
                         chunkRecipes = loadChunkRecipesLocked(ci, m.revision, cacheOnMiss);
-                    } catch (IOException ignored) {
+                    } catch (IOException ioe) {
+                        if (ctx != null && ctx.logger() != null) {
+                            ctx.logger().debug("[ext.recipe] Skipping unreadable chunk {}: {}",
+                                Integer.valueOf(ci), ioe.getMessage());
+                        }
                         continue;
                     }
                     scannedChunks++;
@@ -681,12 +727,11 @@ public final class RecipeIndexService {
 
     private RecipeIndexMeta loadMetaFromDisk() {
         File metaFile = new File(chunksDir, META_FILE_NAME);
-        if (!metaFile.isFile()) {
+        if (!metaFile.isFile() && !AtomicJsonStore.backupFile(metaFile).isFile()) {
             return newEmptyMeta(0L);
         }
-        try (BufferedReader reader = new BufferedReader(
-            new InputStreamReader(new FileInputStream(metaFile), StandardCharsets.UTF_8))) {
-            RecipeIndexMeta loaded = META_GSON.fromJson(reader, RecipeIndexMeta.class);
+        try {
+            RecipeIndexMeta loaded = AtomicJsonStore.readJsonWithFallback(metaFile, RecipeIndexMeta.class, META_GSON);
             if (loaded == null) {
                 return newEmptyMeta(0L);
             }
@@ -699,12 +744,16 @@ public final class RecipeIndexService {
                 loaded.categories = new ArrayList<RecipeIndexMeta.CategorySummary>();
             }
             if ("ready".equals(loaded.status) && loaded.chunkCount > 0) {
-                // Verify first and last chunk files exist on disk
-                if (!chunkFile(0).isFile() || !chunkFile(loaded.chunkCount - 1).isFile()) {
-                    if (ctx != null && ctx.logger() != null) {
-                        ctx.logger().warn("[ext.recipe] Persisted recipe chunks incomplete on disk; resetting status to empty");
+                // Verify ALL 0..chunkCount-1 chunk files exist on disk (no silent middle gaps!)
+                for (int i = 0; i < loaded.chunkCount; i++) {
+                    if (!chunkFile(i).isFile()) {
+                        if (ctx != null && ctx.logger() != null) {
+                            ctx.logger().warn(
+                                "[ext.recipe] Persisted recipe chunk {} missing on disk (chunkCount={}); resetting status to empty",
+                                Integer.valueOf(i), Integer.valueOf(loaded.chunkCount));
+                        }
+                        return newEmptyMeta(loaded.revision);
                     }
-                    return newEmptyMeta(loaded.revision);
                 }
                 if (loaded.diskBytes <= 0L) {
                     loaded.diskBytes = computeDiskBytes(loaded.chunkCount);
@@ -724,6 +773,347 @@ public final class RecipeIndexService {
                 ctx.logger().warn("[ext.recipe] Failed to read chunks/meta.json; starting with empty recipe index", e);
             }
             return newEmptyMeta(0L);
+        }
+    }
+
+    private InvertedIndex loadOrBuildInvertedIndex(RecipeIndexMeta loadedMeta) {
+        File invFile = new File(chunksDir, INV_INDEX_FILE_NAME);
+        if (invFile.isFile()) {
+            try {
+                InvertedIndex parsed = AtomicJsonStore.readJsonWithFallback(invFile, InvertedIndex.class, COMPACT_GSON);
+                if (parsed != null && parsed.revision == loadedMeta.revision
+                    && parsed.itemKeyChunks != null && parsed.categoryChunks != null && parsed.tokenChunks != null) {
+                    return parsed;
+                }
+            } catch (Exception e) {
+                if (ctx != null && ctx.logger() != null) {
+                    ctx.logger().debug("[ext.recipe] Rebuilding inverted index after read error: {}", e.getMessage());
+                }
+            }
+        }
+        // Rebuild compact inverted index from existing disk chunks once on startup
+        Map<String, List<Integer>> itemAcc = new HashMap<String, List<Integer>>();
+        Map<String, List<Integer>> catAcc = new HashMap<String, List<Integer>>();
+        Map<String, List<Integer>> tokAcc = new HashMap<String, List<Integer>>();
+        for (int ci = 0; ci < loadedMeta.chunkCount; ci++) {
+            try {
+                List<RecipeRecord> list = loadChunkRecipesLocked(ci, loadedMeta.revision, false);
+                for (int ri = 0; ri < list.size(); ri++) {
+                    indexRecipeIntoBuilders(list.get(ri), ci, itemAcc, catAcc, tokAcc);
+                }
+            } catch (IOException ioe) {
+                if (ctx != null && ctx.logger() != null) {
+                    ctx.logger().warn("[ext.recipe] Failed reading chunk {} while building inverted index: {}",
+                        Integer.valueOf(ci), ioe.getMessage());
+                }
+            }
+        }
+        InvertedIndex built = finalizeInvertedIndex(loadedMeta.revision, itemAcc, catAcc, tokAcc);
+        try {
+            AtomicJsonStore.writeJsonAtomic(invFile, built, COMPACT_GSON, false);
+        } catch (Exception ignored) {}
+        return built;
+    }
+
+    private InvertedIndex buildInvertedIndexFromRecipes(List<RecipeRecord> recipes, long revision) {
+        Map<String, List<Integer>> itemAcc = new HashMap<String, List<Integer>>();
+        Map<String, List<Integer>> catAcc = new HashMap<String, List<Integer>>();
+        Map<String, List<Integer>> tokAcc = new HashMap<String, List<Integer>>();
+        for (int i = 0; i < recipes.size(); i++) {
+            int ci = i / chunkSize;
+            indexRecipeIntoBuilders(recipes.get(i), ci, itemAcc, catAcc, tokAcc);
+        }
+        return finalizeInvertedIndex(revision, itemAcc, catAcc, tokAcc);
+    }
+
+    private static void indexRecipeIntoBuilders(RecipeRecord rec, int ci,
+        Map<String, List<Integer>> itemAcc, Map<String, List<Integer>> catAcc, Map<String, List<Integer>> tokAcc) {
+        if (rec == null) return;
+        if (rec.cat != null && !rec.cat.trim().isEmpty()) {
+            String catLower = rec.cat.trim().toLowerCase(Locale.ROOT);
+            appendChunkIndex(catAcc, catLower, ci);
+            indexWords(tokAcc, catLower, ci);
+        }
+        indexWords(tokAcc, rec.catLabel, ci);
+        indexWords(tokAcc, rec.catEnLabel, ci);
+        indexWords(tokAcc, rec.id, ci);
+        indexStacksIntoBuilders(rec.inputs, ci, itemAcc, tokAcc);
+        indexStacksIntoBuilders(rec.outputs, ci, itemAcc, tokAcc);
+    }
+
+    private static void indexStacksIntoBuilders(List<RecipeStackRef> stacks, int ci,
+        Map<String, List<Integer>> itemAcc, Map<String, List<Integer>> tokAcc) {
+        if (stacks == null) return;
+        for (int i = 0; i < stacks.size(); i++) {
+            RecipeStackRef s = stacks.get(i);
+            if (s == null) continue;
+            if (s.fluid) {
+                String reg = s.regName != null ? s.regName.trim().toLowerCase(Locale.ROOT) : "";
+                if (!reg.isEmpty()) {
+                    appendChunkIndex(itemAcc, "fluid:" + reg, ci);
+                }
+                if (s.key != null && !s.key.trim().isEmpty()) {
+                    appendChunkIndex(itemAcc, s.key.trim().toLowerCase(Locale.ROOT), ci);
+                }
+            } else {
+                String reg = s.regName != null ? s.regName.trim().toLowerCase(Locale.ROOT) : "";
+                if (!reg.isEmpty()) {
+                    appendChunkIndex(itemAcc, "item:" + reg, ci);
+                    if (s.meta == 32767 || s.meta < 0) {
+                        appendChunkIndex(itemAcc, "item:" + reg + "@*", ci);
+                    } else {
+                        appendChunkIndex(itemAcc, "item:" + reg + "@" + s.meta, ci);
+                    }
+                }
+                if (s.key != null && !s.key.trim().isEmpty()) {
+                    appendChunkIndex(itemAcc, s.key.trim().toLowerCase(Locale.ROOT), ci);
+                }
+            }
+            indexWords(tokAcc, s.name, ci);
+            indexWords(tokAcc, s.enName, ci);
+            indexWords(tokAcc, s.regName, ci);
+            indexWords(tokAcc, s.unlocName, ci);
+        }
+    }
+
+    private static void indexWords(Map<String, List<Integer>> tokAcc, String text, int ci) {
+        if (text == null || text.isEmpty()) return;
+        String lower = text.toLowerCase(Locale.ROOT);
+        int start = -1;
+        for (int i = 0; i < lower.length(); i++) {
+            char c = lower.charAt(i);
+            boolean sep = (c <= ' ' || c == ':' || c == '.' || c == '_' || c == '-' || c == '/' || c == '@' || c == ',');
+            if (sep) {
+                if (start >= 0 && (i - start) >= 2) {
+                    appendChunkIndex(tokAcc, lower.substring(start, i), ci);
+                }
+                start = -1;
+            } else if (start < 0) {
+                start = i;
+            }
+        }
+        if (start >= 0 && (lower.length() - start) >= 2) {
+            appendChunkIndex(tokAcc, lower.substring(start), ci);
+        }
+    }
+
+    private static void appendChunkIndex(Map<String, List<Integer>> map, String key, int ci) {
+        if (key == null || key.isEmpty()) return;
+        List<Integer> list = map.get(key);
+        if (list == null) {
+            list = new ArrayList<Integer>(4);
+            list.add(Integer.valueOf(ci));
+            map.put(key, list);
+        } else if (list.get(list.size() - 1).intValue() != ci) {
+            list.add(Integer.valueOf(ci));
+        }
+    }
+
+    private static InvertedIndex finalizeInvertedIndex(long revision,
+        Map<String, List<Integer>> itemAcc, Map<String, List<Integer>> catAcc, Map<String, List<Integer>> tokAcc) {
+        InvertedIndex idx = new InvertedIndex();
+        idx.revision = revision;
+        idx.itemKeyChunks = toIntArrayMap(itemAcc);
+        idx.categoryChunks = toIntArrayMap(catAcc);
+        idx.tokenChunks = toIntArrayMap(tokAcc);
+        return idx;
+    }
+
+    private static Map<String, int[]> toIntArrayMap(Map<String, List<Integer>> src) {
+        Map<String, int[]> out = new HashMap<String, int[]>(src.size() * 2);
+        for (Map.Entry<String, List<Integer>> e : src.entrySet()) {
+            List<Integer> list = e.getValue();
+            int[] arr = new int[list.size()];
+            for (int i = 0; i < list.size(); i++) {
+                arr[i] = list.get(i).intValue();
+            }
+            Arrays.sort(arr);
+            out.put(e.getKey(), arr);
+        }
+        return out;
+    }
+
+    private int[] resolveCandidateChunksForLookup(RecipeIndexMeta m, ItemKeyMatcher keyMatcher,
+        String[] tokens, AssetRegistry assets) {
+        InvertedIndex idx = this.invertedIndex;
+        if (idx == null || idx.revision != m.revision) {
+            return allChunkIndices(m.chunkCount);
+        }
+        int[] candidates = null;
+        if (keyMatcher != null) {
+            if (keyMatcher.isFluid) {
+                candidates = idx.itemKeyChunks.get("fluid:" + keyMatcher.regNameLower);
+            } else if (keyMatcher.wildcardMeta) {
+                candidates = idx.itemKeyChunks.get("item:" + keyMatcher.regNameLower);
+            } else {
+                int[] exact = idx.itemKeyChunks.get("item:" + keyMatcher.regNameLower + "@" + keyMatcher.meta);
+                int[] wild = idx.itemKeyChunks.get("item:" + keyMatcher.regNameLower + "@*");
+                candidates = unionSorted(exact, wild);
+            }
+            if (candidates == null || candidates.length == 0) {
+                return new int[0];
+            }
+        }
+        if (tokens.length > 0 && isSafeForTokenPruning(tokens, assets)) {
+            int[] tokChunks = resolveChunksForTokens(idx, tokens);
+            if (tokChunks != null) {
+                candidates = candidates == null ? tokChunks : intersectSorted(candidates, tokChunks);
+            }
+        }
+        return candidates != null ? candidates : allChunkIndices(m.chunkCount);
+    }
+
+    private int[] resolveCandidateChunksForSearch(RecipeIndexMeta m, List<String> cleanCats,
+        String[] tokens, AssetRegistry assets) {
+        if (!cleanCats.isEmpty() && !hasAnyCategory(m, cleanCats)) {
+            return new int[0];
+        }
+        InvertedIndex idx = this.invertedIndex;
+        if (idx == null || idx.revision != m.revision) {
+            return allChunkIndices(m.chunkCount);
+        }
+        int[] candidates = null;
+        if (!cleanCats.isEmpty()) {
+            for (int i = 0; i < cleanCats.size(); i++) {
+                int[] catArr = idx.categoryChunks.get(cleanCats.get(i).toLowerCase(Locale.ROOT));
+                candidates = unionSorted(candidates, catArr);
+            }
+            if (candidates == null || candidates.length == 0) {
+                return new int[0];
+            }
+        }
+        if (tokens.length > 0 && isSafeForTokenPruning(tokens, assets)) {
+            int[] tokChunks = resolveChunksForTokens(idx, tokens);
+            if (tokChunks != null) {
+                candidates = candidates == null ? tokChunks : intersectSorted(candidates, tokChunks);
+                if (candidates.length == 0) {
+                    return candidates;
+                }
+            }
+        }
+        return candidates != null ? candidates : allChunkIndices(m.chunkCount);
+    }
+
+    private static int[] resolveChunksForTokens(InvertedIndex idx, String[] tokens) {
+        int[] acc = null;
+        for (int i = 0; i < tokens.length; i++) {
+            String tok = tokens[i];
+            if (tok == null || tok.length() < 2) {
+                return null;
+            }
+            // If token contains separators (like "minecraft:iron_ingot@0"), check itemKeyChunks too
+            int[] matchForTok = null;
+            if (tok.indexOf(':') >= 0 || tok.indexOf('@') >= 0) {
+                for (Map.Entry<String, int[]> e : idx.itemKeyChunks.entrySet()) {
+                    if (e.getKey().contains(tok)) {
+                        matchForTok = unionSorted(matchForTok, e.getValue());
+                    }
+                }
+            }
+            for (Map.Entry<String, int[]> e : idx.tokenChunks.entrySet()) {
+                if (e.getKey().contains(tok)) {
+                    matchForTok = unionSorted(matchForTok, e.getValue());
+                }
+            }
+            if (matchForTok == null || matchForTok.length == 0) {
+                return new int[0];
+            }
+            acc = acc == null ? matchForTok : intersectSorted(acc, matchForTok);
+            if (acc.length == 0) {
+                return acc;
+            }
+        }
+        return acc;
+    }
+
+    private static boolean isSafeForTokenPruning(String[] tokens, AssetRegistry assets) {
+        for (int i = 0; i < tokens.length; i++) {
+            String t = tokens[i];
+            if (t == null || t.length() < 2) {
+                return false;
+            }
+            // Non-ASCII tokens (e.g. zh_CN translations overlaid dynamically via AssetRegistry after index build)
+            // skip static token pruning when an AssetRegistry is attached so dynamic bilingual search never misses!
+            if (assets != null) {
+                for (int j = 0; j < t.length(); j++) {
+                    if (t.charAt(j) >= 128) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    private static int[] allChunkIndices(int chunkCount) {
+        int[] out = new int[Math.max(0, chunkCount)];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = i;
+        }
+        return out;
+    }
+
+    private static int[] unionSorted(int[] a, int[] b) {
+        if (a == null || a.length == 0) return b != null ? b : new int[0];
+        if (b == null || b.length == 0) return a;
+        int[] tmp = new int[a.length + b.length];
+        int i = 0, j = 0, k = 0;
+        while (i < a.length && j < b.length) {
+            if (a[i] < b[j]) tmp[k++] = a[i++];
+            else if (b[j] < a[i]) tmp[k++] = b[j++];
+            else { tmp[k++] = a[i++]; j++; }
+        }
+        while (i < a.length) tmp[k++] = a[i++];
+        while (j < b.length) tmp[k++] = b[j++];
+        return k == tmp.length ? tmp : Arrays.copyOf(tmp, k);
+    }
+
+    private static int[] intersectSorted(int[] a, int[] b) {
+        if (a == null || b == null || a.length == 0 || b.length == 0) return new int[0];
+        int[] tmp = new int[Math.min(a.length, b.length)];
+        int i = 0, j = 0, k = 0;
+        while (i < a.length && j < b.length) {
+            if (a[i] < b[j]) i++;
+            else if (b[j] < a[i]) j++;
+            else { tmp[k++] = a[i++]; j++; }
+        }
+        return k == tmp.length ? tmp : Arrays.copyOf(tmp, k);
+    }
+
+    private static RecipeRecord prepareRecordForDisk(RecipeRecord src) {
+        if (src == null) return null;
+        RecipeRecord r = src.copy();
+        if (r.catEnLabel == null || r.catEnLabel.trim().isEmpty()) {
+            r.catEnLabel = (r.catLabel != null && !r.catLabel.trim().isEmpty()) ? r.catLabel.trim() : r.cat;
+        }
+        if (r.amps <= 0) {
+            r.amps = 1;
+        }
+        // Avoid writing redundant duplicate aliases on disk (re-populated cleanly in overlayRecipe)
+        r.category = null;
+        r.categoryName = null;
+        r.specialValue = null;
+        stripDiskStackAliases(r.inputs, true);
+        stripDiskStackAliases(r.outputs, false);
+        return r;
+    }
+
+    private static void stripDiskStackAliases(List<RecipeStackRef> stacks, boolean isInput) {
+        if (stacks == null) return;
+        for (int i = 0; i < stacks.size(); i++) {
+            RecipeStackRef s = stacks.get(i);
+            if (s == null) continue;
+            s.stackType = null;
+            if (s.chance <= 0) {
+                s.chance = 10000;
+            }
+            if (s.enName != null && s.enName.equals(s.name)) {
+                s.enName = null;
+            }
+            if (isInput && !s.catalyst && !s.fluid
+                && (s.amount == 0 || (s.regName != null && s.regName.contains("integrated_circuit")))) {
+                s.catalyst = true;
+            }
         }
     }
 
@@ -946,9 +1336,10 @@ public final class RecipeIndexService {
             if (!seen.add(iconKey)) continue;
             if (ref.regName == null || ref.regName.isEmpty()) continue;
             String kind = ref.fluid ? "fluid" : "item";
-            assets.registerIconDescriptor(iconKey, kind, ref.regName, ref.meta);
+            int iconMeta = (ref.meta == 32767 || ref.meta < 0) ? 0 : ref.meta;
+            assets.registerIconDescriptor(iconKey, kind, ref.regName, iconMeta);
             if (assets.getLocalizedName(iconKey) == null) {
-                assets.requestLocalizedName(iconKey, kind, ref.regName, ref.meta);
+                assets.requestLocalizedName(iconKey, kind, ref.regName, iconMeta);
             }
         }
     }
@@ -1097,48 +1488,6 @@ public final class RecipeIndexService {
                 return a.id.compareToIgnoreCase(b.id);
             }
         });
-    }
-
-    private static void normalizeRecordAliases(RecipeRecord r) {
-        if (r == null) return;
-        if (r.category == null || r.category.isEmpty()) {
-            r.category = r.cat;
-        }
-        if (r.catEnLabel == null || r.catEnLabel.trim().isEmpty()) {
-            r.catEnLabel = (r.catLabel != null && !r.catLabel.trim().isEmpty()) ? r.catLabel.trim() : r.cat;
-        }
-        if (r.categoryName == null || r.categoryName.isEmpty()) {
-            r.categoryName = (r.catLabel != null && !r.catLabel.isEmpty()) ? r.catLabel : r.cat;
-        }
-        if (r.amps <= 0) {
-            r.amps = 1;
-        }
-        if (r.special != 0 && r.specialValue == null) {
-            r.specialValue = Integer.valueOf(r.special);
-        }
-        normalizeStackList(r.inputs, true);
-        normalizeStackList(r.outputs, false);
-    }
-
-    private static void normalizeStackList(List<RecipeStackRef> stacks, boolean isInput) {
-        if (stacks == null) return;
-        for (int i = 0; i < stacks.size(); i++) {
-            RecipeStackRef s = stacks.get(i);
-            if (s == null) continue;
-            if (s.stackType == null || s.stackType.isEmpty()) {
-                s.stackType = s.fluid ? "fluid" : "item";
-            }
-            if (s.chance <= 0) {
-                s.chance = 10000;
-            }
-            if (s.enName == null || s.enName.trim().isEmpty()) {
-                s.enName = s.name;
-            }
-            if (isInput && !s.catalyst && !s.fluid
-                && (s.amount == 0 || (s.regName != null && s.regName.contains("integrated_circuit")))) {
-                s.catalyst = true;
-            }
-        }
     }
 
     private static boolean hasAnyCategory(RecipeIndexMeta m, List<String> cleanCats) {

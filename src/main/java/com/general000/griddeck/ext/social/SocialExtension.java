@@ -1,6 +1,5 @@
 package com.general000.griddeck.ext.social;
 
-import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashSet;
@@ -8,15 +7,15 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
+import com.general000.griddeck.core.spi.AccessMode;
 import com.general000.griddeck.core.spi.ContractResult;
 import com.general000.griddeck.core.spi.ExecutionMode;
 import com.general000.griddeck.core.spi.GridDeckContext;
 import com.general000.griddeck.core.spi.GridDeckExtension;
-import com.general000.griddeck.core.spi.SessionQuery;
+import com.general000.griddeck.core.util.JsonParams;
 import com.general000.griddeck.ext.social.bridge.SocialBridgeFactory;
 import com.general000.griddeck.ext.social.bridge.SocialChatBridge;
 import com.general000.griddeck.ext.social.service.SocialService;
-import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
 /**
@@ -57,7 +56,7 @@ public final class SocialExtension implements GridDeckExtension {
 
     @Override
     public String version() {
-        return "2.0.0-alpha.4";
+        return "2.6.0";
     }
 
     @Override
@@ -116,56 +115,57 @@ public final class SocialExtension implements GridDeckExtension {
         });
 
         // ---- WebSocket RPC Handlers (ext.social.*) ----
-        ctx.registerHandler("chat.history", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            int limit = intVal(obj, "limit", SocialService.MAX_HISTORY);
+        ctx.registerHandler("chat.history", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            int limit = JsonParams.intVal(obj, "limit", SocialService.MAX_HISTORY);
             return socialService.getHistory(limit, user, op);
         });
 
-        ctx.registerHandler("chat.send", (sid, user, op, payload) -> {
+        ctx.registerHandler("chat.send", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> {
             if (isGuestSession(ctx, sid, user, op)) {
                 throw new SecurityException("访客只读会话不允许发送聊天消息");
             }
-            JsonObject obj = asObj(payload);
-            String text = str(obj, "text");
+            JsonObject obj = JsonParams.asObj(payload);
+            String text = JsonParams.str(obj, "text");
             if (text == null) {
-                text = str(obj, "message");
+                text = JsonParams.str(obj, "message");
             }
-            String attachmentId = str(obj, "attachmentId");
+            String attachmentId = JsonParams.str(obj, "attachmentId");
             return socialService.sendWebMessage(user, op, text, attachmentId);
         });
 
-        ctx.registerHandler("players.list", (sid, user, op, payload) -> socialService.listPlayers(user, op));
+        ctx.registerHandler("players.list", AccessMode.READ_ONLY,
+            (sid, user, op, payload) -> socialService.listPlayers(user, op));
 
-        ctx.registerHandler("screenshot.upload", (sid, user, op, payload) -> {
+        ctx.registerHandler("screenshot.upload", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> {
             if (isGuestSession(ctx, sid, user, op)) {
                 throw new SecurityException("访客只读会话不允许上传截图");
             }
-            JsonObject obj = asObj(payload);
-            String filename = str(obj, "filename");
+            JsonObject obj = JsonParams.asObj(payload);
+            String filename = JsonParams.str(obj, "filename");
             if (filename == null) {
-                filename = str(obj, "name");
+                filename = JsonParams.str(obj, "name");
             }
-            String mimeType = str(obj, "mimeType");
+            String mimeType = JsonParams.str(obj, "mimeType");
             if (mimeType == null) {
-                mimeType = str(obj, "mime");
+                mimeType = JsonParams.str(obj, "mime");
             }
-            String dataBase64 = str(obj, "dataBase64");
+            String dataBase64 = JsonParams.str(obj, "dataBase64");
             if (dataBase64 == null) {
-                dataBase64 = str(obj, "dataUrl");
+                dataBase64 = JsonParams.str(obj, "dataUrl");
             }
-            String caption = str(obj, "caption");
+            String caption = JsonParams.str(obj, "caption");
             if (caption == null) {
-                caption = str(obj, "text");
+                caption = JsonParams.str(obj, "text");
             }
             return socialService.uploadScreenshot(user, op, filename, mimeType, dataBase64, caption);
         });
 
-        ctx.registerHandler("screenshot.get", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String attachmentId = str(obj, "attachmentId");
+        ctx.registerHandler("screenshot.get", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            String attachmentId = JsonParams.str(obj, "attachmentId");
             if (attachmentId == null) {
-                attachmentId = str(obj, "id");
+                attachmentId = JsonParams.str(obj, "id");
             }
             return socialService.getScreenshot(attachmentId);
         });
@@ -197,38 +197,9 @@ public final class SocialExtension implements GridDeckExtension {
         if (op) {
             return false;
         }
-        if (ctx != null && ctx.sessions() != null && sid != null) {
-            SessionQuery sq = ctx.sessions();
-            try {
-                Method m = sq.getClass().getMethod("isGuest", String.class);
-                Object r = m.invoke(sq, sid);
-                if (r instanceof Boolean && ((Boolean) r).booleanValue()) {
-                    return true;
-                }
-            } catch (Throwable ignored) {}
+        if (ctx != null && ctx.sessions() != null && sid != null && ctx.sessions().isGuest(sid)) {
+            return true;
         }
         return user != null && user.trim().toLowerCase(Locale.ROOT).startsWith("guest@");
-    }
-
-    private static JsonObject asObj(JsonElement el) {
-        return (el != null && el.isJsonObject()) ? el.getAsJsonObject() : new JsonObject();
-    }
-
-    private static String str(JsonObject obj, String key) {
-        if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) {
-            return null;
-        }
-        return obj.get(key).getAsString();
-    }
-
-    private static int intVal(JsonObject obj, String key, int def) {
-        if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) {
-            return def;
-        }
-        try {
-            return obj.get(key).getAsInt();
-        } catch (Exception ignored) {
-            return def;
-        }
     }
 }

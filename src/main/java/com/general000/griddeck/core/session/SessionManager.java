@@ -13,6 +13,7 @@ import java.util.function.Consumer;
 
 import com.general000.griddeck.core.config.CoreConfig;
 import com.general000.griddeck.core.net.ChannelAllocator;
+import com.general000.griddeck.core.scheduler.CoreScheduler;
 import com.general000.griddeck.core.spi.SessionQuery;
 import com.general000.griddeck.core.spi.TopicActivityListener;
 
@@ -20,7 +21,7 @@ import io.netty.channel.Channel;
 
 /**
  * Manages active WebSocket sessions, topic subscriptions, per-session binary channels,
- * and zero-subscriber hibernation callbacks.
+ * instant auth-token revocation teardown, and zero-subscriber hibernation callbacks.
  */
 public final class SessionManager {
 
@@ -44,6 +45,7 @@ public final class SessionManager {
     private final CopyOnWriteArrayList<ActivityRegistration> activityListeners = new CopyOnWriteArrayList<ActivityRegistration>();
     private final Object topicLock = new Object();
     private volatile Consumer<String> onSessionRemovedListener;
+    private volatile CoreScheduler.ExtensionFaultSink faultSink;
 
     public SessionManager(CoreConfig config) {
         this.config = config;
@@ -51,6 +53,10 @@ public final class SessionManager {
 
     public void setOnSessionRemovedListener(Consumer<String> listener) {
         this.onSessionRemovedListener = listener;
+    }
+
+    public void setFaultSink(CoreScheduler.ExtensionFaultSink faultSink) {
+        this.faultSink = faultSink;
     }
 
     public ClientSession createSession(Channel ch, String remoteIp) {
@@ -167,8 +173,29 @@ public final class SessionManager {
         if (listener != null) {
             try {
                 listener.accept(session.sessionId);
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
         }
+    }
+
+    /**
+     * Immediately closes and removes all active WebSocket sessions authenticated with any of {@code authTokens}.
+     */
+    public int closeByAuthTokens(Set<String> authTokens) {
+        if (authTokens == null || authTokens.isEmpty()) {
+            return 0;
+        }
+        int closed = 0;
+        for (ClientSession s : new ArrayList<ClientSession>(sessionsById.values())) {
+            String tok = s.getAuthToken();
+            if (tok != null && authTokens.contains(tok)) {
+                removeSession(s);
+                s.close();
+                closed++;
+            }
+        }
+        return closed;
     }
 
     public void cleanupForExtension(String extId) {
@@ -256,6 +283,24 @@ public final class SessionManager {
             }
 
             @Override
+            public boolean isGuest(String sessionId) {
+                ClientSession s = getById(sessionId);
+                return s != null && s.isGuest();
+            }
+
+            @Override
+            public String getRole(String sessionId) {
+                ClientSession s = getById(sessionId);
+                return s != null ? s.getRole() : "OWNER";
+            }
+
+            @Override
+            public String getGuestOwner(String sessionId) {
+                ClientSession s = getById(sessionId);
+                return s != null ? s.getGuestOwner() : "";
+            }
+
+            @Override
             public Collection<String> getSubscribers(String subTopic) {
                 Set<String> ids = topicSubscribers.get(prefix + subTopic);
                 return ids == null ? Collections.<String>emptyList() : Collections.unmodifiableSet(ids);
@@ -270,7 +315,15 @@ public final class SessionManager {
             if (fullTopic.startsWith(reg.fullPrefix)) {
                 try {
                     reg.listener.onTopicActivityChanged(subTopic, count, active);
-                } catch (Throwable ignored) {}
+                } catch (Throwable t) {
+                    if (t instanceof VirtualMachineError) {
+                        throw (VirtualMachineError) t;
+                    }
+                    CoreScheduler.ExtensionFaultSink sink = faultSink;
+                    if (sink != null) {
+                        sink.onExtensionException(reg.extId, "topicActivity:" + subTopic, t);
+                    }
+                }
             }
         }
     }

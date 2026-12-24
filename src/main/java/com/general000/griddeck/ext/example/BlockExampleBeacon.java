@@ -2,7 +2,6 @@ package com.general000.griddeck.ext.example;
 
 import net.minecraft.block.Block;
 import net.minecraft.block.material.Material;
-import net.minecraft.creativetab.CreativeTabs;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.util.ChatComponentText;
 import net.minecraft.world.World;
@@ -11,6 +10,8 @@ import com.general000.griddeck.core.spi.RegistrationContext;
 
 /**
  * Lightweight P0 verification block demonstrating V6 block retention when its owning extension is disabled.
+ * Hidden from creative inventory ({@code setCreativeTab(null)}) so production installs stay clean while
+ * preserving full save compatibility when upgrading from v2.0-v2.5 worlds.
  */
 public final class BlockExampleBeacon extends Block {
 
@@ -23,7 +24,7 @@ public final class BlockExampleBeacon extends Block {
         setStepSound(soundTypeMetal);
         setBlockName("griddeck.example_beacon");
         setBlockTextureName("griddeck:ae_bridge_top");
-        setCreativeTab(CreativeTabs.tabRedstone);
+        setCreativeTab(null);
     }
 
     @Override

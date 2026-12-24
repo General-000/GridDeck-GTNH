@@ -10,6 +10,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiConsumer;
 
 import com.general000.griddeck.core.config.CoreConfig;
+import com.general000.griddeck.core.scheduler.CoreScheduler;
 import com.general000.griddeck.core.spi.ParamDescriptor;
 import com.general000.griddeck.core.spi.ScaleLevel;
 import com.general000.griddeck.core.spi.TierLevel;
@@ -69,6 +70,7 @@ public final class TierGovernor {
     private final Map<String, ScaleSnapshot> latestScales = new ConcurrentHashMap<String, ScaleSnapshot>();
 
     private volatile java.util.function.Consumer<ScaleSnapshot> scaleBroadcastSink;
+    private volatile CoreScheduler.ExtensionFaultSink faultSink;
 
     public TierGovernor(CoreConfig config) {
         this.config = config;
@@ -76,6 +78,10 @@ public final class TierGovernor {
 
     public void setScaleBroadcastSink(java.util.function.Consumer<ScaleSnapshot> sink) {
         this.scaleBroadcastSink = sink;
+    }
+
+    public void setFaultSink(CoreScheduler.ExtensionFaultSink faultSink) {
+        this.faultSink = faultSink;
     }
 
     public void registerParams(String extId, List<ParamDescriptor> descriptors) {
@@ -173,7 +179,15 @@ public final class TierGovernor {
                 for (BiConsumer<String, Map<String, Object>> l : listeners) {
                     try {
                         l.accept(sessionId, e.getValue());
-                    } catch (Throwable ignored) {}
+                    } catch (Throwable t) {
+                        if (t instanceof VirtualMachineError) {
+                            throw (VirtualMachineError) t;
+                        }
+                        CoreScheduler.ExtensionFaultSink sink = faultSink;
+                        if (sink != null) {
+                            sink.onExtensionException(e.getKey(), "tierListener", t);
+                        }
+                    }
                 }
             }
         }
@@ -290,13 +304,29 @@ public final class TierGovernor {
         }
         switch (d.type) {
             case INT: {
-                double num = raw instanceof Number ? ((Number) raw).doubleValue() : Double.parseDouble(String.valueOf(raw));
+                double num;
+                try {
+                    num = raw instanceof Number ? ((Number) raw).doubleValue() : Double.parseDouble(String.valueOf(raw).trim());
+                } catch (NumberFormatException e) {
+                    return d.valueForPreset(maxTier);
+                }
+                if (!Double.isFinite(num)) {
+                    return d.valueForPreset(maxTier);
+                }
                 if (d.min != null) num = Math.max(d.min.doubleValue(), num);
                 if (d.max != null) num = Math.min(d.max.doubleValue(), num);
                 return Integer.valueOf((int) Math.round(num));
             }
             case FLOAT: {
-                double num = raw instanceof Number ? ((Number) raw).doubleValue() : Double.parseDouble(String.valueOf(raw));
+                double num;
+                try {
+                    num = raw instanceof Number ? ((Number) raw).doubleValue() : Double.parseDouble(String.valueOf(raw).trim());
+                } catch (NumberFormatException e) {
+                    return d.valueForPreset(maxTier);
+                }
+                if (!Double.isFinite(num)) {
+                    return d.valueForPreset(maxTier);
+                }
                 if (d.min != null) num = Math.max(d.min.doubleValue(), num);
                 if (d.max != null) num = Math.min(d.max.doubleValue(), num);
                 return Double.valueOf(num);

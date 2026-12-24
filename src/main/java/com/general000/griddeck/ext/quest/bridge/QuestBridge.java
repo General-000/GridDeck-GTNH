@@ -52,6 +52,22 @@ public interface QuestBridge {
 
     boolean markQuestClaimedAndSyncPartyOnMainThread(String questId, String playerName);
 
+    /**
+     * Rolls back a prior claim mark if AE reward injection failed after claiming.
+     * Returns {@code true} if the quest was restored to unclaimed state.
+     */
+    default boolean unclaimQuestAndSyncPartyOnMainThread(String questId, String playerName) {
+        return false;
+    }
+
+    /**
+     * Verifies whether {@code playerA} and {@code playerB} belong to the same BetterQuesting party.
+     */
+    default boolean areSamePartyOnMainThread(String playerA, String playerB) {
+        return playerA != null && playerB != null && !playerA.trim().isEmpty()
+            && playerA.trim().equalsIgnoreCase(playerB.trim());
+    }
+
     int getTotalQuestCountOnMainThread();
 
     default List<QuestSearchHit> searchQuestsOnMainThread(String query, String stateFilter, boolean mainOnly,

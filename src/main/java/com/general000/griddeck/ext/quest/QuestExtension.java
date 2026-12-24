@@ -1,6 +1,5 @@
 package com.general000.griddeck.ext.quest;
 
-import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -10,11 +9,12 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
+import com.general000.griddeck.core.spi.AccessMode;
 import com.general000.griddeck.core.spi.ContractResult;
 import com.general000.griddeck.core.spi.ExecutionMode;
 import com.general000.griddeck.core.spi.GridDeckContext;
 import com.general000.griddeck.core.spi.GridDeckExtension;
-import com.general000.griddeck.core.spi.SessionQuery;
+import com.general000.griddeck.core.util.JsonParams;
 import com.general000.griddeck.ext.quest.bridge.BqApiProbe;
 import com.general000.griddeck.ext.quest.bridge.QuestBridge;
 import com.general000.griddeck.ext.quest.service.QuestCoordinatorService;
@@ -31,9 +31,18 @@ import com.google.gson.JsonObject;
  */
 public final class QuestExtension implements GridDeckExtension {
 
+    private final QuestBridge customBridge;
     private GridDeckContext ctx;
     private QuestBridge bridge;
     private QuestCoordinatorService coordinator;
+
+    public QuestExtension() {
+        this(null);
+    }
+
+    QuestExtension(QuestBridge customBridge) {
+        this.customBridge = customBridge;
+    }
 
     @Override
     public String id() {
@@ -47,7 +56,7 @@ public final class QuestExtension implements GridDeckExtension {
 
     @Override
     public String version() {
-        return "2.1.0";
+        return "2.6.0";
     }
 
     @Override
@@ -81,7 +90,7 @@ public final class QuestExtension implements GridDeckExtension {
     @Override
     public void onEnable(GridDeckContext ctx) {
         this.ctx = ctx;
-        this.bridge = BqApiProbe.createBridge(ctx.assets(), ctx.logger());
+        this.bridge = customBridge != null ? customBridge : BqApiProbe.createBridge(ctx.assets(), ctx.logger());
         ctx.reportBridgeHealth(
             "betterquesting",
             bridge.getHealthStatus(),
@@ -107,48 +116,53 @@ public final class QuestExtension implements GridDeckExtension {
         });
 
         // ---- RPC Handlers (ext.quest.*) ----
-        ctx.registerHandler("lines.list", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String targetPlayer = resolveReadPlayer(str(obj, "player"), user);
+        ctx.registerHandler("lines.list", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            String targetPlayer = resolveReadPlayer(ctx, sid, JsonParams.str(obj, "player"), user, op);
             return coordinator.listLines(targetPlayer);
         });
 
-        ctx.registerHandler("line.graph", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String lineId = str(obj, "lineId");
-            if (lineId == null || lineId.trim().isEmpty()) {
-                throw new IllegalArgumentException("缺少 lineId");
-            }
-            String targetPlayer = resolveReadPlayer(str(obj, "player"), user);
+        ctx.registerHandler("line.graph", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            String lineId = JsonParams.strNonEmpty(obj, "lineId");
+            String targetPlayer = resolveReadPlayer(ctx, sid, JsonParams.str(obj, "player"), user, op);
             return coordinator.getLineGraph(lineId, targetPlayer);
         });
 
-        ctx.registerHandler("detail", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String questId = str(obj, "questId");
-            if (questId == null || questId.trim().isEmpty()) {
-                throw new IllegalArgumentException("缺少 questId");
+        ctx.registerHandler("detail", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            String questId = JsonParams.strNonEmpty(obj, "questId");
+            String bridgeId = JsonParams.str(obj, "bridgeId");
+            if (!isBlank(bridgeId) && !ctx.canAccessNetwork(sid, bridgeId.trim(), false)) {
+                throw new SecurityException("无权访问目标 AE 网络: " + bridgeId.trim());
             }
-            String bridgeId = str(obj, "bridgeId");
-            String targetPlayer = resolveReadPlayer(str(obj, "player"), user);
-            return coordinator.getQuestDetail(questId, bridgeId, targetPlayer);
+            boolean isGuest = isGuestSession(ctx, sid, user, op);
+            String guestOwner = resolveGuestOwner(ctx, sid, user);
+            String role = resolveRole(ctx, sid, op, isGuest);
+            String targetPlayer = resolveReadPlayer(ctx, sid, JsonParams.str(obj, "player"), user, op);
+            return coordinator.getQuestDetail(questId, bridgeId, targetPlayer, user, op, role, guestOwner);
         });
 
-        ctx.registerHandler("submit", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String questId = str(obj, "questId");
-            if (questId == null || questId.trim().isEmpty()) {
-                throw new IllegalArgumentException("缺少 questId");
-            }
-            int taskIndex = intVal(obj, "taskIndex", -1);
-            String bridgeId = str(obj, "bridgeId");
-            boolean chainPrereqs = boolVal(obj, "chainPrereqs", false);
+        ctx.registerHandler("submit", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            String questId = JsonParams.strNonEmpty(obj, "questId");
+            int taskIndex = JsonParams.intVal(obj, "taskIndex", -1);
+            String bridgeId = JsonParams.str(obj, "bridgeId");
+            boolean chainPrereqs = JsonParams.boolVal(obj, "chainPrereqs", false);
             boolean isGuest = isGuestSession(ctx, sid, user, op);
-            String actorPlayer = resolveWritePlayer(str(obj, "player"), user, op);
+            if (isGuest) {
+                throw new SecurityException("访客只读会话不允许提交任务");
+            }
+            if (!isBlank(bridgeId) && !ctx.canAccessNetwork(sid, bridgeId.trim(), true)) {
+                throw new SecurityException("无权操作目标 AE 网络: " + bridgeId.trim());
+            }
+            String actorPlayer = resolveWritePlayer(JsonParams.str(obj, "player"), user, op);
+            String guestOwner = resolveGuestOwner(ctx, sid, user);
+            String role = resolveRole(ctx, sid, op, false);
             String auditActor = auditActor(user, actorPlayer);
             try {
                 Map<String, Object> res = coordinator.submitQuestTask(
-                    questId, taskIndex, bridgeId, chainPrereqs, actorPlayer, isGuest);
+                    questId, taskIndex, bridgeId, chainPrereqs, actorPlayer, false, op, role, guestOwner);
                 ctx.recordAudit(
                     "quest",
                     auditActor,
@@ -175,20 +189,25 @@ public final class QuestExtension implements GridDeckExtension {
             }
         });
 
-        ctx.registerHandler("claim", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String questId = str(obj, "questId");
-            if (questId == null || questId.trim().isEmpty()) {
-                throw new IllegalArgumentException("缺少 questId");
-            }
-            String bridgeId = str(obj, "bridgeId");
+        ctx.registerHandler("claim", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            String questId = JsonParams.strNonEmpty(obj, "questId");
+            String bridgeId = JsonParams.str(obj, "bridgeId");
             Map<Integer, Integer> choices = parseChoiceSelections(obj);
             boolean isGuest = isGuestSession(ctx, sid, user, op);
-            String actorPlayer = resolveWritePlayer(str(obj, "player"), user, op);
+            if (isGuest) {
+                throw new SecurityException("访客只读会话不允许领取任务奖励");
+            }
+            if (!isBlank(bridgeId) && !ctx.canAccessNetwork(sid, bridgeId.trim(), true)) {
+                throw new SecurityException("无权操作目标 AE 网络: " + bridgeId.trim());
+            }
+            String actorPlayer = resolveWritePlayer(JsonParams.str(obj, "player"), user, op);
+            String guestOwner = resolveGuestOwner(ctx, sid, user);
+            String role = resolveRole(ctx, sid, op, false);
             String auditActor = auditActor(user, actorPlayer);
             try {
                 Map<String, Object> res = coordinator.claimQuestRewardToAe(
-                    questId, bridgeId, choices, actorPlayer, isGuest);
+                    questId, bridgeId, choices, actorPlayer, false, op, role, guestOwner);
                 ctx.recordAudit(
                     "quest",
                     auditActor,
@@ -214,26 +233,35 @@ public final class QuestExtension implements GridDeckExtension {
             }
         });
 
-        ctx.registerHandler("search", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String query = str(obj, "query");
-            String state = str(obj, "state");
-            boolean mainOnly = boolVal(obj, "mainOnly", false);
-            int limit = intVal(obj, "limit", QuestCoordinatorService.DEFAULT_SEARCH_LIMIT);
-            String targetPlayer = resolveReadPlayer(str(obj, "player"), user);
+        ctx.registerHandler("search", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            String query = JsonParams.str(obj, "query");
+            String state = JsonParams.str(obj, "state");
+            boolean mainOnly = JsonParams.boolVal(obj, "mainOnly", false);
+            int limit = JsonParams.intVal(obj, "limit", QuestCoordinatorService.DEFAULT_SEARCH_LIMIT);
+            String targetPlayer = resolveReadPlayer(ctx, sid, JsonParams.str(obj, "player"), user, op);
             return coordinator.searchQuests(query, state, mainOnly, limit, targetPlayer);
         });
 
-        ctx.registerHandler("claim.all", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String bridgeId = str(obj, "bridgeId");
-            String lineId = str(obj, "lineId");
+        ctx.registerHandler("claim.all", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            String bridgeId = JsonParams.str(obj, "bridgeId");
+            String lineId = JsonParams.str(obj, "lineId");
             boolean isGuest = isGuestSession(ctx, sid, user, op);
-            String actorPlayer = resolveWritePlayer(str(obj, "player"), user, op);
+            if (isGuest) {
+                throw new SecurityException("访客只读会话不允许批量领取任务奖励");
+            }
+            if (!isBlank(bridgeId) && !ctx.canAccessNetwork(sid, bridgeId.trim(), true)) {
+                throw new SecurityException("无权操作目标 AE 网络: " + bridgeId.trim());
+            }
+            String actorPlayer = resolveWritePlayer(JsonParams.str(obj, "player"), user, op);
+            String guestOwner = resolveGuestOwner(ctx, sid, user);
+            String role = resolveRole(ctx, sid, op, false);
             String auditActor = auditActor(user, actorPlayer);
-            String target = (lineId != null && !lineId.trim().isEmpty()) ? lineId.trim() : "all";
+            String target = !isBlank(lineId) ? lineId.trim() : "all";
             try {
-                Map<String, Object> res = coordinator.claimAllUnclaimedToAe(bridgeId, lineId, actorPlayer, isGuest);
+                Map<String, Object> res = coordinator.claimAllUnclaimedToAe(
+                    bridgeId, lineId, actorPlayer, false, op, role, guestOwner);
                 ctx.recordAudit(
                     "quest",
                     auditActor,
@@ -266,27 +294,45 @@ public final class QuestExtension implements GridDeckExtension {
         this.ctx = null;
     }
 
-    private static String resolveReadPlayer(String requested, String sessionUser) {
-        if (requested != null && !requested.trim().isEmpty()) {
-            return requested.trim();
+    private String resolveReadPlayer(GridDeckContext ctx, String sid, String requested, String sessionUser,
+        boolean op) {
+        String req = requested != null ? requested.trim() : "";
+        String cleanUser = sessionUser != null ? sessionUser.trim() : "";
+        if (op) {
+            return !req.isEmpty() ? req : cleanUser;
         }
-        if (sessionUser == null) return "";
-        String clean = sessionUser.trim();
-        if (clean.toLowerCase(Locale.ROOT).startsWith("guest@") && clean.length() > 6) {
-            return clean.substring(6).trim();
+        boolean isGuest = isGuestSession(ctx, sid, cleanUser, false);
+        if (isGuest) {
+            String owner = resolveGuestOwner(ctx, sid, cleanUser);
+            if (!req.isEmpty() && !owner.isEmpty()
+                && !req.equalsIgnoreCase(owner)
+                && (coordinator == null || !coordinator.isSamePartyMember(owner, req))) {
+                throw new SecurityException("访客会话无权查看其他玩家的任务进度");
+            }
+            return !req.isEmpty() ? req : owner;
         }
-        return clean;
+        if (!req.isEmpty() && !cleanUser.isEmpty()
+            && !req.equalsIgnoreCase(cleanUser)
+            && (coordinator == null || !coordinator.isSamePartyMember(cleanUser, req))) {
+            throw new SecurityException("无权查看其他玩家的任务进度");
+        }
+        return !req.isEmpty() ? req : cleanUser;
     }
 
     private static String resolveWritePlayer(String requested, String sessionUser, boolean op) {
-        if (op && requested != null && !requested.trim().isEmpty()) {
-            return requested.trim();
+        String req = requested != null ? requested.trim() : "";
+        String cleanUser = sessionUser != null ? sessionUser.trim() : "";
+        if (op && !req.isEmpty()) {
+            return req;
         }
-        return sessionUser != null ? sessionUser.trim() : "";
+        if (!req.isEmpty() && !cleanUser.isEmpty() && !req.equalsIgnoreCase(cleanUser)) {
+            throw new SecurityException("非管理员不能代其他玩家提交或领取任务");
+        }
+        return cleanUser;
     }
 
     private static String auditActor(String sessionUser, String fallbackPlayer) {
-        if (sessionUser != null && !sessionUser.trim().isEmpty()) {
+        if (!isBlank(sessionUser)) {
             return sessionUser.trim();
         }
         return fallbackPlayer != null ? fallbackPlayer.trim() : "";
@@ -300,17 +346,41 @@ public final class QuestExtension implements GridDeckExtension {
 
     private static boolean isGuestSession(GridDeckContext ctx, String sid, String user, boolean op) {
         if (op) return false;
-        if (ctx != null && ctx.sessions() != null && sid != null) {
-            SessionQuery sq = ctx.sessions();
-            try {
-                Method m = sq.getClass().getMethod("isGuest", String.class);
-                Object r = m.invoke(sq, sid);
-                if (r instanceof Boolean && ((Boolean) r).booleanValue()) {
-                    return true;
-                }
-            } catch (Throwable ignored) {}
+        if (ctx != null && ctx.sessions() != null && sid != null && ctx.sessions().isGuest(sid)) {
+            return true;
         }
         return QuestCoordinatorService.isGuestPlayer(user);
+    }
+
+    private static String resolveGuestOwner(GridDeckContext ctx, String sid, String user) {
+        if (ctx != null && ctx.sessions() != null && sid != null) {
+            String owner = ctx.sessions().getGuestOwner(sid);
+            if (!isBlank(owner)) {
+                return owner.trim();
+            }
+        }
+        if (user != null) {
+            String clean = user.trim();
+            if (clean.toLowerCase(Locale.ROOT).startsWith("guest@") && clean.length() > 6) {
+                return clean.substring(6).trim();
+            }
+        }
+        return "";
+    }
+
+    private static String resolveRole(GridDeckContext ctx, String sid, boolean op, boolean isGuest) {
+        if (ctx != null && ctx.sessions() != null && sid != null) {
+            String role = ctx.sessions().getRole(sid);
+            if (!isBlank(role)) {
+                return role.trim();
+            }
+        }
+        if (op) return "OP";
+        return isGuest ? "GUEST" : "OWNER";
+    }
+
+    private static boolean isBlank(String s) {
+        return s == null || s.trim().isEmpty();
     }
 
     private static Map<Integer, Integer> parseChoiceSelections(JsonObject obj) {
@@ -342,31 +412,5 @@ public final class QuestExtension implements GridDeckExtension {
             } catch (Exception ignored) {}
         }
         return out;
-    }
-
-    private static JsonObject asObj(JsonElement el) {
-        return (el != null && el.isJsonObject()) ? el.getAsJsonObject() : new JsonObject();
-    }
-
-    private static String str(JsonObject obj, String key) {
-        return obj != null && obj.has(key) && !obj.get(key).isJsonNull() ? obj.get(key).getAsString() : null;
-    }
-
-    private static int intVal(JsonObject obj, String key, int def) {
-        if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) return def;
-        try {
-            return obj.get(key).getAsInt();
-        } catch (Exception ignored) {
-            return def;
-        }
-    }
-
-    private static boolean boolVal(JsonObject obj, String key, boolean def) {
-        if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) return def;
-        try {
-            return obj.get(key).getAsBoolean();
-        } catch (Exception ignored) {
-            return def;
-        }
     }
 }

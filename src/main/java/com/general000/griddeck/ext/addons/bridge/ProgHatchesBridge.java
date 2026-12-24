@@ -12,23 +12,23 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.world.ChunkCoordIntPair;
-import net.minecraft.world.WorldServer;
 import net.minecraftforge.common.util.ForgeDirection;
 
 import org.apache.logging.log4j.Logger;
 
+import com.general000.griddeck.core.util.LoadedChunkTeScanner;
+
 /**
  * Pure-reflection telemetry bridge for ProgrammableHatches ({@code reobf.proghatches.*}).
  * <p>
- * Scans {@code World.loadedTileEntityList} (bounded cap 20,000, zero implicit chunk loading) for:
- * <ul>
- *   <li>{@code TileAnchorAlert} &amp; AE grid {@code ChunkTrackingGridCahce} unloaded-chunk warnings;</li>
- *   <li>{@code BufferedDualInputHatch}, {@code CyclicPatternDualInputHatch}, {@code TileChanceController},
- *       {@code PartAmountMaintainer}, and {@code TileCyclicPatternSubmitter}.</li>
- * </ul>
+ * Uses {@link LoadedChunkTeScanner} ({@code ChunkProviderServer.loadedChunks -> chunk.chunkTileEntityMap.values()})
+ * with fair per-dimension budgeting (discovering non-ticking AE2 {@code TileCableBus} hosting
+ * {@code PartAmountMaintainer} without starving Personal Dimensions or loading unloaded chunks).
  */
 public final class ProgHatchesBridge implements ProgHatchesGateway {
 
@@ -163,94 +163,96 @@ public final class ProgHatchesBridge implements ProgHatchesGateway {
         IdentityHashMap<Object, List<Map<String, Object>>> gridUnloadedCache =
             new IdentityHashMap<Object, List<Map<String, Object>>>();
 
-        AddonReflectUtil.GtTileReflect gt = AddonReflectUtil.gt();
-        AddonReflectUtil.AeHostReflect ae = AddonReflectUtil.ae();
-        WorldServer[] worlds = AddonReflectUtil.getLoadedWorlds();
+        final AddonReflectUtil.GtTileReflect gt = AddonReflectUtil.gt();
+        final AddonReflectUtil.AeHostReflect ae = AddonReflectUtil.ae();
+        MinecraftServer server = AddonReflectUtil.getServerSafe();
 
-        int scanned = 0;
-        boolean truncated = false;
+        LoadedChunkTeScanner.ScanResult scan = LoadedChunkTeScanner.scan(
+            server,
+            AddonReflectUtil.MAX_SCAN_TES,
+            new Predicate<TileEntity>() {
+                @Override
+                public boolean test(TileEntity te) {
+                    if (te == null || te.isInvalid()) {
+                        return false;
+                    }
+                    if (isAnchorAlert(te) || isChanceController(te) || isCyclicSubmitter(te)) {
+                        return true;
+                    }
+                    if (gt.isAvailable() && gt.clsIGregTechTE.isInstance(te)) {
+                        return true;
+                    }
+                    return ae.clsPartHost != null && ae.mGetPart != null && ae.clsPartHost.isInstance(te);
+                }
+            });
 
-        outer:
-        for (int wi = 0; wi < worlds.length; wi++) {
-            WorldServer ws = worlds[wi];
-            if (ws == null || ws.loadedTileEntityList == null) {
+        int scanned = scan.scannedCount;
+        boolean truncated = scan.truncated;
+
+        for (int i = 0; i < scan.tiles.size(); i++) {
+            TileEntity te = scan.tiles.get(i);
+            if (te == null || te.isInvalid()) {
                 continue;
             }
-            int dim = ws.provider != null ? ws.provider.dimensionId : 0;
-            List<Object> snapshot = new ArrayList<Object>(ws.loadedTileEntityList);
-            for (int i = 0; i < snapshot.size(); i++) {
-                if (scanned >= AddonReflectUtil.MAX_SCAN_TES) {
+            int dim = AddonReflectUtil.getTileDim(te);
+
+            // 1. Direct PH TileEntities (TileAnchorAlert / TileChanceController / TileCyclicPatternSubmitter)
+            if (isAnchorAlert(te)) {
+                if (anchorAlerts.size() < MAX_ANCHORS) {
+                    anchorAlerts.add(readAnchorAlert(dim, te, ae, gridUnloadedCache));
+                } else {
                     truncated = true;
-                    break outer;
                 }
-                scanned++;
-                Object obj = snapshot.get(i);
-                if (!(obj instanceof TileEntity)) {
-                    continue;
+                continue;
+            }
+            if (isChanceController(te)) {
+                if (diagnostics.size() < MAX_DIAGNOSTICS) {
+                    diagnostics.add(readChanceController(dim, te));
+                } else {
+                    truncated = true;
                 }
-                TileEntity te = (TileEntity) obj;
-                if (te.isInvalid()) {
-                    continue;
+                continue;
+            }
+            if (isCyclicSubmitter(te)) {
+                if (diagnostics.size() < MAX_DIAGNOSTICS) {
+                    diagnostics.add(readCyclicSubmitter(dim, te));
+                } else {
+                    truncated = true;
                 }
+                continue;
+            }
 
-                // 1. Direct PH TileEntities (TileAnchorAlert / TileChanceController / TileCyclicPatternSubmitter)
-                if (isAnchorAlert(te)) {
-                    if (anchorAlerts.size() < MAX_ANCHORS) {
-                        anchorAlerts.add(readAnchorAlert(dim, te, ae, gridUnloadedCache));
-                    } else {
-                        truncated = true;
-                    }
-                    continue;
-                }
-                if (isChanceController(te)) {
-                    if (diagnostics.size() < MAX_DIAGNOSTICS) {
-                        diagnostics.add(readChanceController(dim, te));
-                    } else {
-                        truncated = true;
-                    }
-                    continue;
-                }
-                if (isCyclicSubmitter(te)) {
-                    if (diagnostics.size() < MAX_DIAGNOSTICS) {
-                        diagnostics.add(readCyclicSubmitter(dim, te));
-                    } else {
-                        truncated = true;
-                    }
-                    continue;
-                }
-
-                // 2. GT5U IGregTechTileEntity wrapping PH MetaTileEntities
-                if (gt.isAvailable() && gt.clsIGregTechTE.isInstance(te)) {
-                    Object mte = AddonReflectUtil.invoke(gt.mGetMetaTileEntity, te);
-                    if (mte != null) {
-                        if (isCyclicPatternDualInput(mte)) {
-                            if (diagnostics.size() < MAX_DIAGNOSTICS) {
-                                diagnostics.add(readCyclicDualInput(dim, te, mte, gt));
-                            } else {
-                                truncated = true;
-                            }
-                        } else if (isBufferedDualInput(mte)) {
-                            if (diagnostics.size() < MAX_DIAGNOSTICS) {
-                                diagnostics.add(readBufferedDualInput(dim, te, mte, gt));
-                            } else {
-                                truncated = true;
-                            }
+            // 2. GT5U IGregTechTileEntity wrapping PH MetaTileEntities
+            if (gt.isAvailable() && gt.clsIGregTechTE.isInstance(te)) {
+                Object mte = AddonReflectUtil.invoke(gt.mGetMetaTileEntity, te);
+                if (mte != null) {
+                    if (isCyclicPatternDualInput(mte)) {
+                        if (diagnostics.size() < MAX_DIAGNOSTICS) {
+                            diagnostics.add(readCyclicDualInput(dim, te, mte, gt));
+                        } else {
+                            truncated = true;
+                        }
+                    } else if (isBufferedDualInput(mte)) {
+                        if (diagnostics.size() < MAX_DIAGNOSTICS) {
+                            diagnostics.add(readBufferedDualInput(dim, te, mte, gt));
+                        } else {
+                            truncated = true;
                         }
                     }
-                    continue;
                 }
+                continue;
+            }
 
-                // 3. AE2 IPartHost cable bus hosting PartAmountMaintainer
-                if (ae.clsPartHost != null && ae.mGetPart != null && ae.clsPartHost.isInstance(te)) {
-                    for (int di = 0; di < ForgeDirection.VALID_DIRECTIONS.length; di++) {
-                        ForgeDirection dir = ForgeDirection.VALID_DIRECTIONS[di];
-                        Object part = AddonReflectUtil.invoke(ae.mGetPart, te, dir);
-                        if (part != null && isPartAmountMaintainer(part)) {
-                            if (diagnostics.size() < MAX_DIAGNOSTICS) {
-                                diagnostics.add(readPartAmountMaintainer(dim, te, dir.ordinal(), part));
-                            } else {
-                                truncated = true;
-                            }
+            // 3. AE2 IPartHost cable bus (non-ticking TileCableBus) hosting PartAmountMaintainer
+            if (ae.clsPartHost != null && ae.mGetPart != null && ae.clsPartHost.isInstance(te)) {
+                for (int di = 0; di < ForgeDirection.VALID_DIRECTIONS.length; di++) {
+                    ForgeDirection dir = ForgeDirection.VALID_DIRECTIONS[di];
+                    Object part = AddonReflectUtil.invoke(ae.mGetPart, te, dir);
+                    if (part != null && isPartAmountMaintainer(part)) {
+                        if (diagnostics.size() < MAX_DIAGNOSTICS) {
+                            diagnostics.add(readPartAmountMaintainer(dim, te, dir.ordinal(), part));
+                        } else {
+                            truncated = true;
                         }
                     }
                 }
@@ -350,6 +352,9 @@ public final class ProgHatchesBridge implements ProgHatchesGateway {
         String owner = AddonReflectUtil.asStr(
             readMember(te, new String[] { "getOwner", "getOwnerName" }, new String[] { "owner", "ownerName" }),
             "");
+        if (owner.isEmpty()) {
+            owner = AddonReflectUtil.readTileOwner(te, null);
+        }
         entry.put("owner", owner);
 
         Object activeObj = readMember(te, new String[] { "isActive", "isPowered" }, new String[] { "isActive", "active" });
@@ -364,16 +369,7 @@ public final class ProgHatchesBridge implements ProgHatchesGateway {
                 cached = readChunkTrackingUnloaded(grid, ae);
                 gridUnloadedCache.put(grid, cached);
             }
-            for (int i = 0; i < cached.size() && unloaded.size() < MAX_UNLOADED_PER_ANCHOR; i++) {
-                Map<String, Object> c = cached.get(i);
-                if ("DIM".equals(mode)) {
-                    int cDim = AddonReflectUtil.asInt(c.get("dim"), dim);
-                    if (cDim != dim) {
-                        continue;
-                    }
-                }
-                unloaded.add(c);
-            }
+            unloaded.addAll(filterUnloadedChunksForMode(cached, mode, dim, owner, MAX_UNLOADED_PER_ANCHOR));
         }
 
         // Also check tile-local warning/unloaded indicators
@@ -382,7 +378,15 @@ public final class ProgHatchesBridge implements ProgHatchesGateway {
                 te,
                 new String[] { "getUnloadedChunks", "getAlerts", "getWarnings" },
                 new String[] { "unloadedChunks", "unloaded", "alerts", "warnings", "missingChunks" });
-            collectUnloadedChunks(localUnloaded, dim, unloaded);
+            List<Map<String, Object>> localList = new ArrayList<Map<String, Object>>();
+            collectUnloadedChunks(localUnloaded, dim, localList);
+            if ("DIM".equals(mode) || "OWNER".equals(mode)) {
+                unloaded.addAll(filterUnloadedChunksForMode(localList, mode, dim, owner, MAX_UNLOADED_PER_ANCHOR));
+            } else {
+                for (int i = 0; i < localList.size() && unloaded.size() < MAX_UNLOADED_PER_ANCHOR; i++) {
+                    unloaded.add(localList.get(i));
+                }
+            }
         }
 
         boolean tileAlertFlag = AddonReflectUtil.asBool(
@@ -403,7 +407,8 @@ public final class ProgHatchesBridge implements ProgHatchesGateway {
     private Map<String, Object> readBufferedDualInput(int dim, TileEntity te, Object mte,
         AddonReflectUtil.GtTileReflect gt) {
         Map<String, Object> entry = baseDiagnostic(dim, te, -1, "buffered_dual_input", "BufferedDualInputHatch",
-            AddonReflectUtil.readMteDisplayName(mte, "Buffered Dual Input Hatch"));
+            AddonReflectUtil.readMteDisplayName(mte, "Buffered Dual Input Hatch"),
+            AddonReflectUtil.readTileOwner(te, mte));
         Map<String, Object> details = new LinkedHashMap<String, Object>();
 
         boolean sleep = AddonReflectUtil.asBool(
@@ -440,7 +445,8 @@ public final class ProgHatchesBridge implements ProgHatchesGateway {
         AddonReflectUtil.GtTileReflect gt) {
         Map<String, Object> entry = baseDiagnostic(dim, te, -1, "cyclic_pattern_dual_input",
             "CyclicPatternDualInputHatch",
-            AddonReflectUtil.readMteDisplayName(mte, "Cyclic Pattern Dual Input Hatch"));
+            AddonReflectUtil.readMteDisplayName(mte, "Cyclic Pattern Dual Input Hatch"),
+            AddonReflectUtil.readTileOwner(te, mte));
         Map<String, Object> details = new LinkedHashMap<String, Object>();
 
         boolean sleep = AddonReflectUtil.asBool(
@@ -493,7 +499,8 @@ public final class ProgHatchesBridge implements ProgHatchesGateway {
 
     private Map<String, Object> readChanceController(int dim, TileEntity te) {
         Map<String, Object> entry = baseDiagnostic(dim, te, -1, "chance_controller", "TileChanceController",
-            readCustomOrDefaultName(te, "Chance Controller"));
+            readCustomOrDefaultName(te, "Chance Controller"),
+            AddonReflectUtil.readTileOwner(te, null));
         Map<String, Object> details = new LinkedHashMap<String, Object>();
 
         String mode = AddonReflectUtil.asStr(
@@ -524,7 +531,8 @@ public final class ProgHatchesBridge implements ProgHatchesGateway {
 
     private Map<String, Object> readPartAmountMaintainer(int dim, TileEntity te, int side, Object part) {
         Map<String, Object> entry = baseDiagnostic(dim, te, side, "amount_maintainer", "PartAmountMaintainer",
-            readCustomOrDefaultName(part, "Amount Maintainer"));
+            readCustomOrDefaultName(part, "Amount Maintainer"),
+            AddonReflectUtil.readTileOwner(te, part));
         Map<String, Object> details = new LinkedHashMap<String, Object>();
 
         Object reqObj = readMember(
@@ -553,7 +561,8 @@ public final class ProgHatchesBridge implements ProgHatchesGateway {
 
     private Map<String, Object> readCyclicSubmitter(int dim, TileEntity te) {
         Map<String, Object> entry = baseDiagnostic(dim, te, -1, "cyclic_pattern_submitter",
-            "TileCyclicPatternSubmitter", readCustomOrDefaultName(te, "Cyclic Pattern Submitter"));
+            "TileCyclicPatternSubmitter", readCustomOrDefaultName(te, "Cyclic Pattern Submitter"),
+            AddonReflectUtil.readTileOwner(te, null));
         Map<String, Object> details = new LinkedHashMap<String, Object>();
 
         String state = AddonReflectUtil.asStr(
@@ -658,13 +667,18 @@ public final class ProgHatchesBridge implements ProgHatchesGateway {
         return out;
     }
 
-    private void collectUnloadedChunks(Object raw, int defaultDim, List<Map<String, Object>> out) {
-        if (raw == null || out.size() >= MAX_UNLOADED_PER_ANCHOR) {
+    /**
+     * Collects unloaded chunk entries from ProgrammableHatches {@code ChunkTrackingGridCahce} or
+     * tile-local structures. For {@code Map<ChunkCoordIntPair, Boolean>} maps, {@code Boolean.FALSE}
+     * denotes an unloaded chunk while {@code Boolean.TRUE} denotes a loaded chunk (skipped).
+     */
+    public static void collectUnloadedChunks(Object raw, int defaultDim, List<Map<String, Object>> out) {
+        if (raw == null || out == null || out.size() >= MAX_UNLOADED_PER_ANCHOR) {
             return;
         }
         if (raw instanceof ChunkCoordIntPair) {
             ChunkCoordIntPair pair = (ChunkCoordIntPair) raw;
-            addUnloadedChunk(out, defaultDim, pair.chunkXPos, pair.chunkZPos, null);
+            addUnloadedChunk(out, defaultDim, pair.chunkXPos, pair.chunkZPos, null, "");
             return;
         }
         if (raw instanceof Map) {
@@ -678,16 +692,31 @@ public final class ProgHatchesBridge implements ProgHatchesGateway {
                 if (k instanceof Integer && (v instanceof Collection || v instanceof Map || v instanceof ChunkCoordIntPair)) {
                     collectUnloadedChunks(v, ((Integer) k).intValue(), out);
                 } else if (k instanceof ChunkCoordIntPair) {
-                    // Boolean value false/true check: if value is Boolean.FALSE meaning unloaded, or true meaning alerting
-                    if (!(v instanceof Boolean) || ((Boolean) v).booleanValue()) {
+                    // Boolean value: Boolean.FALSE means chunk is UNLOADED; Boolean.TRUE means loaded (skip!)
+                    if (!(v instanceof Boolean) || Boolean.FALSE.equals(v)) {
                         ChunkCoordIntPair p = (ChunkCoordIntPair) k;
-                        addUnloadedChunk(out, defaultDim, p.chunkXPos, p.chunkZPos, null);
+                        addUnloadedChunk(out, defaultDim, p.chunkXPos, p.chunkZPos, null, extractChunkOwner(v));
                     }
                 } else if (v instanceof ChunkCoordIntPair) {
                     ChunkCoordIntPair p = (ChunkCoordIntPair) v;
-                    addUnloadedChunk(out, defaultDim, p.chunkXPos, p.chunkZPos, null);
+                    String owner = (k instanceof String) ? ((String) k).trim() : extractChunkOwner(k);
+                    addUnloadedChunk(out, defaultDim, p.chunkXPos, p.chunkZPos, null, owner);
+                } else if (k instanceof String && (v instanceof Collection || v instanceof Map)) {
+                    List<Map<String, Object>> sub = new ArrayList<Map<String, Object>>();
+                    collectUnloadedChunks(v, defaultDim, sub);
+                    String ownerKey = ((String) k).trim();
+                    for (int si = 0; si < sub.size() && out.size() < MAX_UNLOADED_PER_ANCHOR; si++) {
+                        Map<String, Object> item = sub.get(si);
+                        if (!ownerKey.isEmpty() && AddonReflectUtil.asStr(item.get("owner"), "").isEmpty()) {
+                            item.put("owner", ownerKey);
+                        }
+                        out.add(item);
+                    }
                 } else {
-                    tryAddGenericChunkObj(k, defaultDim, out);
+                    if (v instanceof Boolean && Boolean.TRUE.equals(v)) {
+                        continue;
+                    }
+                    tryAddGenericChunkObj(k, defaultDim, out, extractChunkOwner(v));
                 }
             }
             return;
@@ -708,17 +737,67 @@ public final class ProgHatchesBridge implements ProgHatchesGateway {
             }
             return;
         }
-        tryAddGenericChunkObj(raw, defaultDim, out);
+        tryAddGenericChunkObj(raw, defaultDim, out, "");
     }
 
-    private void tryAddGenericChunkObj(Object item, int defaultDim, List<Map<String, Object>> out) {
+    /**
+     * Filters collected unloaded chunk warnings according to anchor alert mode ({@code ALL},
+     * {@code DIM}, or {@code OWNER}).
+     */
+    public static List<Map<String, Object>> filterUnloadedChunksForMode(
+        List<Map<String, Object>> cached, String mode, int anchorDim, String anchorOwner, int maxResults) {
+        if (cached == null || cached.isEmpty() || maxResults <= 0) {
+            return Collections.emptyList();
+        }
+        String normMode = normalizeAnchorMode(mode);
+        String normOwner = anchorOwner == null ? "" : anchorOwner.trim();
+        List<Map<String, Object>> out = new ArrayList<Map<String, Object>>();
+        for (int i = 0; i < cached.size() && out.size() < maxResults; i++) {
+            Map<String, Object> c = cached.get(i);
+            if (c == null) {
+                continue;
+            }
+            if ("DIM".equals(normMode)) {
+                int cDim = AddonReflectUtil.asInt(c.get("dim"), anchorDim);
+                if (cDim != anchorDim) {
+                    continue;
+                }
+            } else if ("OWNER".equals(normMode)) {
+                if (normOwner.isEmpty()) {
+                    continue;
+                }
+                String cOwner = AddonReflectUtil.asStr(c.get("owner"), "");
+                if (cOwner.isEmpty() || !cOwner.equalsIgnoreCase(normOwner)) {
+                    continue;
+                }
+            }
+            out.add(c);
+        }
+        return out;
+    }
+
+    private static String extractChunkOwner(Object obj) {
+        if (obj == null || obj instanceof Boolean || obj instanceof Number) {
+            return "";
+        }
+        if (obj instanceof String) {
+            return ((String) obj).trim();
+        }
+        return AddonReflectUtil.asStr(
+            readMember(obj, new String[] { "getOwnerName", "getOwner", "getPlayerName", "getPlayer" },
+                new String[] { "ownerName", "owner", "playerName", "player" }),
+            "");
+    }
+
+    private static void tryAddGenericChunkObj(Object item, int defaultDim, List<Map<String, Object>> out,
+        String fallbackOwner) {
         if (item == null || out.size() >= MAX_UNLOADED_PER_ANCHOR) {
             return;
         }
         if (item instanceof String) {
             String s = ((String) item).trim();
             if (!s.isEmpty()) {
-                addUnloadedChunk(out, defaultDim, 0, 0, s);
+                addUnloadedChunk(out, defaultDim, 0, 0, s, fallbackOwner);
             }
             return;
         }
@@ -726,20 +805,25 @@ public final class ProgHatchesBridge implements ProgHatchesGateway {
             long packed = ((Long) item).longValue();
             int cx = (int) packed;
             int cz = (int) (packed >> 32);
-            addUnloadedChunk(out, defaultDim, cx, cz, null);
+            addUnloadedChunk(out, defaultDim, cx, cz, null, fallbackOwner);
             return;
         }
         // Try DimensionalCoord / custom chunk key object with chunkX/chunkZ or x/z/dim
         Object dimObj = readMember(item, new String[] { "getDimension", "dim" }, new String[] { "dim", "dimension", "d" });
         Object xObj = readMember(item, new String[] { "getChunkX" }, new String[] { "chunkXPos", "chunkX", "x" });
         Object zObj = readMember(item, new String[] { "getChunkZ" }, new String[] { "chunkZPos", "chunkZ", "z" });
+        String owner = extractChunkOwner(item);
+        if (owner.isEmpty()) {
+            owner = fallbackOwner != null ? fallbackOwner : "";
+        }
         if (xObj instanceof Number && zObj instanceof Number) {
             int d = dimObj instanceof Number ? ((Number) dimObj).intValue() : defaultDim;
-            addUnloadedChunk(out, d, ((Number) xObj).intValue(), ((Number) zObj).intValue(), null);
+            addUnloadedChunk(out, d, ((Number) xObj).intValue(), ((Number) zObj).intValue(), null, owner);
         }
     }
 
-    private static void addUnloadedChunk(List<Map<String, Object>> out, int dim, int chunkX, int chunkZ, String label) {
+    private static void addUnloadedChunk(List<Map<String, Object>> out, int dim, int chunkX, int chunkZ,
+        String label, String owner) {
         Map<String, Object> m = new LinkedHashMap<String, Object>();
         m.put("dim", Integer.valueOf(dim));
         m.put("chunkX", Integer.valueOf(chunkX));
@@ -749,6 +833,9 @@ public final class ProgHatchesBridge implements ProgHatchesGateway {
         m.put("label", (label != null && !label.isEmpty())
             ? label
             : ("D" + dim + " [" + chunkX + ", " + chunkZ + "]"));
+        if (owner != null && !owner.trim().isEmpty()) {
+            m.put("owner", owner.trim());
+        }
         out.add(m);
     }
 
@@ -800,7 +887,7 @@ public final class ProgHatchesBridge implements ProgHatchesGateway {
         return false;
     }
 
-    private Object readMember(Object target, String[] methodNames, String[] fieldNames) {
+    private static Object readMember(Object target, String[] methodNames, String[] fieldNames) {
         if (target == null) {
             return null;
         }
@@ -846,13 +933,14 @@ public final class ProgHatchesBridge implements ProgHatchesGateway {
     }
 
     private static Map<String, Object> baseDiagnostic(int dim, TileEntity te, int side, String kind,
-        String typeName, String name) {
+        String typeName, String name, String owner) {
         Map<String, Object> entry = new LinkedHashMap<String, Object>();
         entry.put("id", "ph_diag:" + dim + ":" + te.xCoord + ":" + te.yCoord + ":" + te.zCoord
             + (side >= 0 ? (":s" + side) : "") + ":" + kind);
         entry.put("kind", kind);
         entry.put("typeName", typeName);
         entry.put("name", name);
+        entry.put("owner", owner != null ? owner : "");
         entry.put("dim", Integer.valueOf(dim));
         entry.put("x", Integer.valueOf(te.xCoord));
         entry.put("y", Integer.valueOf(te.yCoord));

@@ -16,6 +16,7 @@ public final class AeCraftTreeBuilder {
 
     public static final int MAX_DEPTH_HARD_CAP = 8;
     public static final int MAX_NODES_HARD_CAP = 512;
+    public static final long MAX_AMOUNT_HARD_CAP = 10_000_000L;
 
     public static final class StackMeta {
         public final String key;
@@ -77,7 +78,7 @@ public final class AeCraftTreeBuilder {
 
     public static BuildOutput build(String rootKey, long amount, int requestedMaxDepth, DataSource source) {
         int maxDepth = Math.max(1, Math.min(MAX_DEPTH_HARD_CAP, requestedMaxDepth <= 0 ? MAX_DEPTH_HARD_CAP : requestedMaxDepth));
-        long req = Math.max(1L, amount);
+        long req = Math.max(1L, Math.min(MAX_AMOUNT_HARD_CAP, amount));
         Map<String, Long> remainingStorage = new HashMap<String, Long>();
         boolean[] truncated = new boolean[] { false };
         int[] nodeCounter = new int[] { 0 };
@@ -132,7 +133,9 @@ public final class AeCraftTreeBuilder {
             return node;
         }
 
-        long batches = (deficit + recipe.outputCount - 1L) / recipe.outputCount;
+        // Overflow-safe ceiling division: avoids (deficit + outputCount - 1) signed 64-bit wraparound
+        long outPer = Math.max(1L, recipe.outputCount);
+        long batches = (deficit / outPer) + ((deficit % outPer) == 0L ? 0L : 1L);
         activePath.add(node.key);
         try {
             for (Ingredient ing : recipe.inputs) {

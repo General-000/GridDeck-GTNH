@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { GameIcon } from '../../components/GameIcon';
 import { socket } from '../../core/GridDeckSocket';
+import { formatTime } from '../../core/format';
 import { PanelProps } from '../../core/panelRegistry';
+import { asArr, asNum, asRec, asStr } from '../../core/parse';
+import { usePolling } from '../../core/usePolling';
 import { Icon } from '../../shell/icons';
 import { formatCompactCount, formatExactCount, formatFlow } from './format';
 import { matchesSearch } from './pinyin';
@@ -39,24 +42,6 @@ const LINE_COLORS = [
   '#2dd4bf'
 ];
 
-function asRec(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
-}
-
-function asArr(v: unknown): unknown[] {
-  return Array.isArray(v) ? v : [];
-}
-
-function asStr(v: unknown, def = ''): string {
-  return v === null || v === undefined ? def : String(v);
-}
-
-function asNum(v: unknown, def = 0): number {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : def;
-}
-
 function formatFluidVol(mb: number): string {
   if (!Number.isFinite(mb) || mb <= 0) return '0 mB';
   if (mb >= 1e12) return `${(mb / 1e12).toFixed(2)} GB`;
@@ -75,8 +60,7 @@ function formatBuckets(mb: number): string {
 }
 
 function formatClock(ts: number): string {
-  if (!ts) return '--:--';
-  return new Date(ts).toTimeString().slice(0, 8);
+  return ts ? formatTime(ts) : '--:--';
 }
 
 function FluidIcon({ iconKey, name }: { iconKey: string; name: string }) {
@@ -202,10 +186,14 @@ export default function AeFluidPanel({
 
   useEffect(() => {
     if (!bridgeId) return;
-    refreshData(bridgeId, false);
-    const timer = window.setInterval(() => refreshData(bridgeId, true), 4000);
-    return () => window.clearInterval(timer);
+    void refreshData(bridgeId, false);
   }, [bridgeId]);
+
+  usePolling(
+    () => refreshData(bridgeId, true),
+    4000,
+    { enabled: Boolean(bridgeId), immediate: false, socket }
+  );
 
   async function togglePin(fl: FluidEntry) {
     if (!canPin || !bridgeId) return;
@@ -459,7 +447,7 @@ export default function AeFluidPanel({
         )}
 
         {!chartGeom ? (
-          <div class="muted" style="text-align:center;padding:34px;background:#080e1a;border:1px solid var(--border);border-radius:8px">
+          <div class="muted" style="text-align:center;padding:34px;background:var(--slot-bg);border:1px solid var(--border);border-radius:8px">
             {pinnedKeys.length === 0
               ? (isEn ? 'Click the ★ star next to any fluid below to pin it and track its volume trend over time.' : '点击下方任意流体前的 ☆ 图标钉选流体，即可在此实时追踪多条储量变化趋势线。')
               : (isEn ? 'Collecting trend points for pinned fluids (need ≥ 2 samples)…' : '已钉选流体，正在采样趋势点（需至少 2 次快照）…')}
@@ -482,20 +470,20 @@ export default function AeFluidPanel({
             <svg
               ref={svgRef}
               viewBox={`0 0 ${W} ${H}`}
-              style="width:100%;height:auto;max-height:230px;display:block;background:#080e1a;border:1px solid var(--border);border-radius:8px;cursor:crosshair"
+              style="width:100%;height:auto;max-height:230px;display:block;background:var(--slot-bg);border:1px solid var(--border);border-radius:8px;cursor:crosshair"
               onMouseMove={handleChartMove}
               onMouseLeave={() => setHoverIdx(null)}
             >
               {chartGeom.yTicks.map((tk, i) => (
                 <g key={i}>
-                  <line x1={PAD.l} y1={tk.y} x2={W - PAD.r} y2={tk.y} stroke="#193047" stroke-dasharray={i === 0 ? undefined : '3 3'} />
-                  <text x={PAD.l - 6} y={tk.y + 4} text-anchor="end" fill="#7f9bb8" font-size="10.5" font-family="ui-monospace, Consolas, monospace">
+                  <line x1={PAD.l} y1={tk.y} x2={W - PAD.r} y2={tk.y} stroke="var(--border)" stroke-dasharray={i === 0 ? undefined : '3 3'} />
+                  <text x={PAD.l - 6} y={tk.y + 4} text-anchor="end" fill="var(--muted)" font-size="10.5" font-family="ui-monospace, Consolas, monospace">
                     {normalizedMode ? `${Math.round(tk.val)}%` : formatCompactCount(Math.round(tk.val), 'mB')}
                   </text>
                 </g>
               ))}
               {chartGeom.xTicks.map((tk, i) => (
-                <text key={i} x={tk.x} y={H - 8} text-anchor="middle" fill="#7f9bb8" font-size="10.5" font-family="ui-monospace, Consolas, monospace">
+                <text key={i} x={tk.x} y={H - 8} text-anchor="middle" fill="var(--muted)" font-size="10.5" font-family="ui-monospace, Consolas, monospace">
                   {formatClock(tk.ts)}
                 </text>
               ))}
@@ -516,7 +504,7 @@ export default function AeFluidPanel({
                     y1={PAD.t}
                     x2={chartGeom.xAtTs(chartGeom.refPoints[hoverIdx].ts)}
                     y2={PAD.t + plotH}
-                    stroke="#60a5fa"
+                    stroke="var(--indigo)"
                     stroke-dasharray="4 3"
                   />
                   {chartGeom.lines.map((ln) => {
@@ -530,7 +518,7 @@ export default function AeFluidPanel({
                         cy={chartGeom.yAtVal(yVal)}
                         r="3.8"
                         fill={ln.color}
-                        stroke="#070d16"
+                        stroke="var(--panel)"
                         stroke-width="1.5"
                       />
                     );

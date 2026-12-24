@@ -1,68 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { formatTime } from '../../core/format';
 import { socket } from '../../core/GridDeckSocket';
-import { PanelProps, UiLang } from '../../core/panelRegistry';
+import { PanelProps } from '../../core/panelRegistry';
+import { asArr, asBool, asNum, asRec, asStr } from '../../core/parse';
+import { usePolling } from '../../core/usePolling';
 import { Icon } from '../../shell/icons';
+import {
+  formatBigEu,
+  formatRate,
+  GtswnOverviewData,
+  GtswnPowerCard,
+  labelGtswnHealthStatus,
+  parseGtswnOverview
+} from './GtswnPowerCard';
+
+export { GtswnPowerCard };
 
 type GtswnTab = 'overview' | 'devices' | 'quantum' | 'nodes';
-
-interface WirelessHistorySample {
-  ts: number;
-  eut: number;
-  euStored: string;
-  inEut: number;
-  outEut: number;
-}
-
-interface MonitorProfileItem {
-  id: string;
-  name: string;
-  uuid: string;
-  enabled: boolean;
-  euStored: string;
-  avgEut: number;
-}
-
-interface GtswnOverviewData {
-  ts: number;
-  available: boolean;
-  healthStatus: string;
-  detectedVersion: string;
-  healthDetail: string;
-  safetyEnabled: boolean;
-  wireless: {
-    available: boolean;
-    online: boolean;
-    networkUuid: string;
-    owner: string;
-    euStored: string;
-    eut: number;
-    eutStr: string;
-    avgEut: number;
-    avgEutStr: string;
-    history: WirelessHistorySample[];
-    profiles: MonitorProfileItem[];
-  };
-  counts: {
-    devices: number;
-    devicesRunning: number;
-    devicesIdle: number;
-    devicesError: number;
-    devicesOffline: number;
-    quantumControllers: number;
-    quantumControllersOnline: number;
-    quantumIncorporations: number;
-    quantumSecurity: number;
-    wirelessNodes: number;
-    uplinkNodes: number;
-    downlinkNodes: number;
-    profiles: number;
-  };
-  totals: {
-    inAvgEut: number;
-    outAvgEut: number;
-    netAvgEut: number;
-  };
-}
 
 interface GtswnDeviceItem {
   name: string;
@@ -168,98 +122,7 @@ interface GtswnQuantumData {
   };
 }
 
-const SUFFIXES = ['', 'K', 'M', 'G', 'T', 'P', 'E', 'Z', 'Y'];
-
-function asRec(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
-}
-
-function asArr(v: unknown): unknown[] {
-  return Array.isArray(v) ? v : [];
-}
-
-function asStr(v: unknown, def = ''): string {
-  return v === null || v === undefined ? def : String(v);
-}
-
-function asNum(v: unknown, def = 0): number {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (typeof v === 'string' && v.trim() !== '') {
-    const n = Number(v);
-    if (Number.isFinite(n)) return n;
-  }
-  return def;
-}
-
-function asBool(v: unknown, def = false): boolean {
-  return typeof v === 'boolean' ? v : def;
-}
-
-function formatBigEu(raw: string | number | undefined, unit = 'EU'): string {
-  if (raw === null || raw === undefined) return `0 ${unit}`;
-  let s = String(raw).trim();
-  if (!s) return `0 ${unit}`;
-  let neg = false;
-  if (s.startsWith('-')) {
-    neg = true;
-    s = s.slice(1);
-  }
-  if (s.includes('.') || s.includes('e') || s.includes('E')) {
-    const n = Number(s);
-    if (!Number.isFinite(n)) return `${neg ? '-' : ''}${s} ${unit}`;
-    return formatRate(neg ? -n : n, unit);
-  }
-  s = s.replace(/^0+/, '') || '0';
-  if (s.length <= 3) return `${neg ? '-' : ''}${s} ${unit}`;
-  const group = Math.floor((s.length - 1) / 3);
-  if (group < SUFFIXES.length) {
-    const intLen = s.length - group * 3;
-    const intPart = s.slice(0, intLen);
-    const fracPart = s.slice(intLen, intLen + 2).replace(/0+$/, '');
-    return `${neg ? '-' : ''}${intPart}${fracPart ? `.${fracPart}` : ''} ${SUFFIXES[group]}${unit}`;
-  }
-  const exp = s.length - 1;
-  return `${neg ? '-' : ''}${s[0]}.${s.slice(1, 3)}e${exp} ${unit}`;
-}
-
-function formatRate(val: number, unit = 'EU/t', signed = false): string {
-  if (!Number.isFinite(val)) return `0 ${unit}`;
-  const sign = signed && val > 0 ? '+' : val < 0 ? '-' : '';
-  const abs = Math.abs(val);
-  if (abs === 0) return `0 ${unit}`;
-  if (abs < 1000) {
-    const txt = abs >= 100 || Number.isInteger(abs) ? Math.round(abs).toString() : abs.toFixed(1);
-    return `${sign}${txt} ${unit}`;
-  }
-  const group = Math.min(SUFFIXES.length - 1, Math.floor(Math.log10(abs) / 3));
-  const scaled = abs / Math.pow(1000, group);
-  const txt = scaled >= 100 ? scaled.toFixed(0) : scaled >= 10 ? scaled.toFixed(1) : scaled.toFixed(2);
-  return `${sign}${txt} ${SUFFIXES[group]}${unit}`;
-}
-
-function formatClock(ts: number): string {
-  if (!ts) return '--:--:--';
-  const d = new Date(ts);
-  return Number.isNaN(d.getTime()) ? '--:--:--' : d.toTimeString().slice(0, 8);
-}
-
 // ---- Strict Bilingual Translators (Zero raw English enums in Chinese!) ----
-
-function labelHealthStatus(isEn: boolean, status: string): string {
-  const s = (status || '').toUpperCase();
-  if (isEn) {
-    if (s === 'ACTIVE') return 'Active';
-    if (s === 'FALLBACK') return 'Fallback';
-    if (s === 'FAILED') return 'Failed';
-    if (s === 'SKIPPED') return 'Skipped';
-    return 'Unknown';
-  }
-  if (s === 'ACTIVE') return '桥接正常';
-  if (s === 'FALLBACK') return '降级兼容';
-  if (s === 'FAILED') return '桥接异常';
-  if (s === 'SKIPPED') return '已跳过';
-  return '未知';
-}
 
 function labelVersion(isEn: boolean, ver: string): string {
   const v = (ver || '').trim();
@@ -405,78 +268,6 @@ function labelSide(isEn: boolean, side: string): string {
 
 // ---- Payload Parsers ----
 
-function parseOverview(payload: unknown): GtswnOverviewData {
-  const p = asRec(payload);
-  const w = asRec(p.wireless);
-  const c = asRec(p.counts);
-  const t = asRec(p.totals);
-
-  const history: WirelessHistorySample[] = asArr(w.history).map((item) => {
-    const r = asRec(item);
-    return {
-      ts: asNum(r.ts, 0),
-      eut: asNum(r.eut, 0),
-      euStored: asStr(r.euStored, '0'),
-      inEut: asNum(r.inEut, 0),
-      outEut: asNum(r.outEut, 0)
-    };
-  });
-
-  const profiles: MonitorProfileItem[] = asArr(w.profiles).map((item, idx) => {
-    const r = asRec(item);
-    return {
-      id: asStr(r.id, `profile-${idx}`),
-      name: asStr(r.name, `Profile ${idx + 1}`),
-      uuid: asStr(r.uuid, ''),
-      enabled: asBool(r.enabled, true),
-      euStored: asStr(r.euStored, '0'),
-      avgEut: asNum(r.avgEut, 0)
-    };
-  });
-
-  return {
-    ts: asNum(p.ts, Date.now()),
-    available: asBool(p.available, false),
-    healthStatus: asStr(p.healthStatus, 'FALLBACK'),
-    detectedVersion: asStr(p.detectedVersion, 'not_loaded'),
-    healthDetail: asStr(p.healthDetail, ''),
-    safetyEnabled: asBool(p.safetyEnabled, true),
-    wireless: {
-      available: asBool(w.available, false),
-      online: asBool(w.online, false),
-      networkUuid: asStr(w.networkUuid, ''),
-      owner: asStr(w.owner, ''),
-      euStored: asStr(w.euStored, '0'),
-      eut: asNum(w.eut, 0),
-      eutStr: asStr(w.eutStr, '0'),
-      avgEut: asNum(w.avgEut, 0),
-      avgEutStr: asStr(w.avgEutStr, '0'),
-      history,
-      profiles
-    },
-    counts: {
-      devices: asNum(c.devices, 0),
-      devicesRunning: asNum(c.devicesRunning, 0),
-      devicesIdle: asNum(c.devicesIdle, 0),
-      devicesError: asNum(c.devicesError, 0),
-      devicesOffline: asNum(c.devicesOffline, 0),
-      quantumControllers: asNum(c.quantumControllers, 0),
-      quantumControllersOnline: asNum(c.quantumControllersOnline, 0),
-      quantumIncorporations: asNum(c.quantumIncorporations, 0),
-      quantumSecurity: asNum(c.quantumSecurity, 0),
-      wirelessNodes: asNum(c.wirelessNodes, 0),
-      uplinkNodes: asNum(c.uplinkNodes, 0),
-      downlinkNodes: asNum(c.downlinkNodes, 0),
-      profiles: asNum(c.profiles, profiles.length)
-    },
-    totals: {
-      inAvgEut: asNum(t.inAvgEut, 0),
-      outAvgEut: asNum(t.outAvgEut, 0),
-      netAvgEut: asNum(t.netAvgEut, 0)
-    }
-  };
-}
-
 function parseDevices(payload: unknown): GtswnDevicesData {
   const p = asRec(payload);
   const s = asRec(p.summary);
@@ -603,178 +394,6 @@ function parseQuantum(payload: unknown): GtswnQuantumData {
 }
 
 // ============================================================================
-// Progressive Embedded Card for PowerPanel (`export function GtswnPowerCard`)
-// ============================================================================
-
-export function GtswnPowerCard({
-  lang,
-  onNavigate
-}: {
-  lang?: UiLang;
-  onNavigate?: (navId: string) => void;
-}) {
-  const isEn = lang === 'en';
-  const [data, setData] = useState<GtswnOverviewData | null>(null);
-  const [unavailable, setUnavailable] = useState(false);
-
-  useEffect(() => {
-    let alive = true;
-    const poll = async () => {
-      try {
-        const res = await socket.request('ext.gtswn.overview', { payload: { historyLimit: 36 } }, 5000);
-        if (!alive) return;
-        setData(parseOverview(res.payload));
-        setUnavailable(false);
-      } catch {
-        if (!alive) return;
-        setUnavailable(true);
-      }
-    };
-    poll();
-    const timer = window.setInterval(poll, 5000);
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-    };
-  }, []);
-
-  const spark = useMemo(() => {
-    const pts = data?.wireless.history || [];
-    if (pts.length < 2) return null;
-    const vals = pts.map((p) => p.eut);
-    let minV = Math.min(0, ...vals);
-    let maxV = Math.max(1, ...vals);
-    if (minV === maxV) maxV = minV + 10;
-    const span = maxV - minV;
-    const w = 240;
-    const h = 48;
-    const poly = vals
-      .map((v, i) => {
-        const x = (i / (vals.length - 1)) * w;
-        const y = h - 4 - ((v - minV) / span) * (h - 8);
-        return `${x.toFixed(1)},${y.toFixed(1)}`;
-      })
-      .join(' ');
-    const zeroY = h - 4 - ((0 - minV) / span) * (h - 8);
-    return { w, h, poly, zeroY };
-  }, [data]);
-
-  if (unavailable && !data) {
-    return null;
-  }
-
-  return (
-    <div class="card" style="border-left:3px solid var(--cyan)">
-      <div class="row" style="justify-content:space-between;margin-bottom:10px">
-        <div class="row" style="gap:8px">
-          <Icon name="power" size={16} />
-          <strong style="font-size:1rem">
-            {isEn ? 'GTSWN Wireless Grid & Quantum AE' : 'GTSWN 无线电网与量子 AE'}
-          </strong>
-          {data && (
-            <span class={data.wireless.online ? 'gd-pill pill-ok' : 'gd-pill pill-warn'}>
-              {data.wireless.online
-                ? isEn ? 'Online' : '无线在线'
-                : labelHealthStatus(isEn, data.healthStatus)}
-            </span>
-          )}
-          {data && (
-            <span class={data.safetyEnabled ? 'badge b-ok' : 'badge b-warn'}>
-              {data.safetyEnabled
-                ? isEn ? 'Safety ON' : '安全保护开启'
-                : isEn ? 'Safety OFF' : '安全保护关闭'}
-            </span>
-          )}
-        </div>
-        {onNavigate && (
-          <button class="btn btn-xs" onClick={() => onNavigate('gtswn')}>
-            {isEn ? 'Open GTSWN Panel →' : '打开 GTSWN 面板 →'}
-          </button>
-        )}
-      </div>
-
-      {!data ? (
-        <div class="muted" style="font-size:0.9rem">
-          {isEn ? 'Loading GTSWN telemetry…' : '正在加载 GTSWN 遥测数据…'}
-        </div>
-      ) : (
-        <div class="row" style="justify-content:space-between;gap:14px;align-items:center">
-          <div class="gd-kpi-grid gd-kpi-4" style="flex:1;min-width:280px">
-            <div class="gd-kpi-mini">
-              <div class="gd-kpi-label">{isEn ? 'GTSWN Stored EU' : '无线电网储量'}</div>
-              <div class="mono-sm c-cyan" style="font-size:1.05rem;font-weight:700">
-                {formatBigEu(data.wireless.euStored, 'EU')}
-              </div>
-            </div>
-            <div class="gd-kpi-mini">
-              <div class="gd-kpi-label">{isEn ? 'Live / Avg EU/t' : '瞬时 / 平均功率'}</div>
-              <div
-                class={`mono-sm ${data.wireless.eut >= 0 ? 'c-ok' : 'c-err'}`}
-                style="font-size:1.02rem;font-weight:700"
-              >
-                {formatRate(data.wireless.eut, 'EU/t', true)}
-              </div>
-              <div class="muted" style="font-size:0.85rem">
-                {isEn ? 'Avg ' : '均值 '}
-                {formatRate(data.wireless.avgEut, 'EU/t', true)}
-              </div>
-            </div>
-            <div class="gd-kpi-mini">
-              <div class="gd-kpi-label">{isEn ? 'Bound DIT Devices' : '台账设备 (DIT)'}</div>
-              <div class="mono-sm" style="font-size:1.05rem;font-weight:700">
-                {data.counts.devices}
-              </div>
-              <div class="muted" style="font-size:0.85rem">
-                {isEn
-                  ? `${data.counts.devicesRunning} running`
-                  : `${data.counts.devicesRunning} 运行中`}
-              </div>
-            </div>
-            <div class="gd-kpi-mini">
-              <div class="gd-kpi-label">{isEn ? 'Quantum & Nodes' : '量子控制器与节点'}</div>
-              <div class="mono-sm" style="font-size:1.05rem;font-weight:700">
-                {data.counts.quantumControllers} / {data.counts.wirelessNodes}
-              </div>
-              <div class="muted" style="font-size:0.85rem">
-                {isEn
-                  ? `${data.counts.quantumIncorporations} incorporated`
-                  : `${data.counts.quantumIncorporations} 已并网`}
-              </div>
-            </div>
-          </div>
-
-          {spark && (
-            <div style="flex-shrink:0;background:var(--slot-bg);border:1px solid var(--border);border-radius:3px;padding:6px 8px">
-              <div class="muted" style="font-size:0.85rem;margin-bottom:3px">
-                {isEn ? 'EU/t Sparkline' : '无线功率走势'}
-              </div>
-              <svg width={spark.w} height={spark.h} viewBox={`0 0 ${spark.w} ${spark.h}`}>
-                <line
-                  x1="0"
-                  y1={spark.zeroY}
-                  x2={spark.w}
-                  y2={spark.zeroY}
-                  stroke="var(--border-strong)"
-                  stroke-dasharray="3,3"
-                  stroke-width="1"
-                />
-                <polyline
-                  fill="none"
-                  stroke="var(--cyan)"
-                  stroke-width="2"
-                  stroke-linejoin="round"
-                  points={spark.poly}
-                />
-              </svg>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ============================================================================
 // Main GTSWN Extension Panel (`export default function GtswnPanel`)
 // ============================================================================
 
@@ -796,17 +415,20 @@ export default function GtswnPanel(props: PanelProps) {
   const [quantumData, setQuantumData] = useState<GtswnQuantumData | null>(null);
 
   const [deviceQuery, setDeviceQuery] = useState('');
+  const [debouncedDeviceQuery, setDebouncedDeviceQuery] = useState('');
   const [deviceStateFilter, setDeviceStateFilter] = useState('all');
   const [deviceLimit, setDeviceLimit] = useState(200);
   const [nodeQuery, setNodeQuery] = useState('');
   const [nodeTypeFilter, setNodeTypeFilter] = useState('all');
 
   const [loading, setLoading] = useState(false);
+  const [extAbsent, setExtAbsent] = useState(false);
   const [safetyBusy, setSafetyBusy] = useState(false);
   const [err, setErr] = useState('');
   const [notice, setNotice] = useState('');
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const reqSeqRef = useRef(0);
 
   useEffect(() => {
     const h = routeHint?.subTab;
@@ -815,7 +437,16 @@ export default function GtswnPanel(props: PanelProps) {
     }
   }, [routeHint?.subTab]);
 
+  // 200ms search debounce to prevent firing 3 RPCs per keystroke
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedDeviceQuery(deviceQuery);
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [deviceQuery]);
+
   async function refreshAll(silent = false) {
+    const seq = ++reqSeqRef.current;
     if (!silent) setLoading(true);
     try {
       const [ovRes, devRes, qRes] = await Promise.all([
@@ -824,7 +455,7 @@ export default function GtswnPanel(props: PanelProps) {
           'ext.gtswn.devices',
           {
             payload: {
-              query: deviceQuery.trim() || undefined,
+              query: debouncedDeviceQuery.trim() || undefined,
               stateFilter: deviceStateFilter,
               limit: deviceLimit
             }
@@ -833,22 +464,33 @@ export default function GtswnPanel(props: PanelProps) {
         ),
         socket.request('ext.gtswn.quantum', { payload: { nodeLimit: 200 } }, 6000)
       ]);
-      setOverview(parseOverview(ovRes.payload));
+      if (seq !== reqSeqRef.current) return;
+      setOverview(parseGtswnOverview(ovRes.payload));
       setDevicesData(parseDevices(devRes.payload));
       setQuantumData(parseQuantum(qRes.payload));
+      setExtAbsent(false);
       setErr('');
     } catch (e) {
-      setErr((e as Error).message);
+      if (seq !== reqSeqRef.current) return;
+      const msg = (e as Error).message || '';
+      if (msg.includes('unknown_type') || msg.includes('ext_unavailable') || msg.includes('not_enabled')) {
+        setExtAbsent(true);
+      }
+      setErr(msg);
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && seq === reqSeqRef.current) setLoading(false);
     }
   }
 
   useEffect(() => {
-    refreshAll(false);
-    const timer = window.setInterval(() => refreshAll(true), 4000);
-    return () => window.clearInterval(timer);
-  }, [deviceQuery, deviceStateFilter, deviceLimit]);
+    void refreshAll(false);
+  }, [debouncedDeviceQuery, deviceStateFilter, deviceLimit]);
+
+  usePolling(() => refreshAll(true), 4000, {
+    enabled: !extAbsent,
+    immediate: false,
+    socket
+  });
 
   async function handleToggleSafety() {
     if (!canToggleSafety || safetyBusy) return;
@@ -971,7 +613,7 @@ export default function GtswnPanel(props: PanelProps) {
                       : 'gd-pill pill-warn'
                 }
               >
-                {labelHealthStatus(isEn, overview.healthStatus)} · {labelVersion(isEn, overview.detectedVersion)}
+                {labelGtswnHealthStatus(isEn, overview.healthStatus)} · {labelVersion(isEn, overview.detectedVersion)}
               </span>
             )}
           </div>
@@ -1144,7 +786,7 @@ export default function GtswnPanel(props: PanelProps) {
                 </span>
                 {hoverIdx !== null && history[hoverIdx] && (
                   <span class="badge b-info">
-                    {formatClock(history[hoverIdx].ts)} · {formatRate(history[hoverIdx].eut, 'EU/t', true)}
+                    {formatTime(history[hoverIdx].ts)} · {formatRate(history[hoverIdx].eut, 'EU/t', true)}
                   </span>
                 )}
               </div>
@@ -1210,7 +852,7 @@ export default function GtswnPanel(props: PanelProps) {
                       fill="var(--muted)"
                       style="font-size:0.85rem;font-family:var(--mono)"
                     >
-                      {formatClock(history[idx].ts)}
+                      {formatTime(history[idx].ts)}
                     </text>
                   ))}
 
@@ -1271,7 +913,7 @@ export default function GtswnPanel(props: PanelProps) {
               <h3>{isEn ? 'Bridge Diagnostics & Profiles' : '反射桥接与监控配置'}</h3>
               <div class="row" style="gap:8px;margin-bottom:6px;font-size:0.9rem">
                 <span class="muted">{isEn ? 'Status:' : '状态：'}</span>
-                <span class="badge b-info">{labelHealthStatus(isEn, overview?.healthStatus || 'FALLBACK')}</span>
+                <span class="badge b-info">{labelGtswnHealthStatus(isEn, overview?.healthStatus || 'FALLBACK')}</span>
                 <span class="muted">{isEn ? 'Mod Version:' : '模组版本：'}</span>
                 <span class="mono-sm">{labelVersion(isEn, overview?.detectedVersion || '')}</span>
               </div>

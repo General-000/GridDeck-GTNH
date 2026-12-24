@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { formatBytes, formatDateTime, formatTime } from '../../core/format';
 import { socket } from '../../core/GridDeckSocket';
 import { labelRole } from '../../core/i18n';
 import { PanelProps } from '../../core/panelRegistry';
+import { asArr, asBool, asNum, asRec, asStr } from '../../core/parse';
 import { Icon } from '../../shell/icons';
 
 type ChatSource = 'game' | 'web' | 'screenshot' | 'system';
@@ -73,27 +75,6 @@ const MAX_CHAT_ITEMS = 250;
 const MAX_SCREENSHOT_BYTES = Math.floor(1.5 * 1024 * 1024); // 1.5 MiB
 const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 
-function asRec(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
-}
-
-function asArr(v: unknown): unknown[] {
-  return Array.isArray(v) ? v : [];
-}
-
-function asStr(v: unknown, def = ''): string {
-  return v === null || v === undefined ? def : String(v);
-}
-
-function asNum(v: unknown, def = 0): number {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (typeof v === 'string' && v.trim() !== '') {
-    const n = Number(v);
-    if (Number.isFinite(n)) return n;
-  }
-  return def;
-}
-
 function asOptionalNum(v: unknown): number | undefined {
   if (typeof v === 'number' && Number.isFinite(v)) return v;
   if (typeof v === 'string' && v.trim() !== '') {
@@ -103,8 +84,43 @@ function asOptionalNum(v: unknown): number | undefined {
   return undefined;
 }
 
-function asBool(v: unknown, def = false): boolean {
-  return typeof v === 'boolean' ? v : def;
+function sanitizeImageMime(raw: unknown): string {
+  const normalized = asStr(raw, '').toLowerCase().trim();
+  return ALLOWED_IMAGE_MIMES.has(normalized) ? normalized : 'image/png';
+}
+
+function sanitizeBase64(raw: unknown): string {
+  return asStr(raw, '').replace(/[^A-Za-z0-9+/=]/g, '');
+}
+
+function buildSafeImageDataUri(mimeType: string, dataBase64: string): string {
+  const safeMime = sanitizeImageMime(mimeType);
+  const safeB64 = sanitizeBase64(dataBase64);
+  return safeB64 ? `data:${safeMime};base64,${safeB64}` : '';
+}
+
+function downloadBase64Image(mimeType: string, dataBase64: string, filename: string): void {
+  const safeMime = sanitizeImageMime(mimeType);
+  const safeB64 = sanitizeBase64(dataBase64);
+  if (!safeB64) return;
+  try {
+    const bin = atob(safeB64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    const blob = new Blob([bytes], { type: safeMime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename || `screenshot.${extForMime(safeMime)}`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch {
+    // ignore malformed base64 decode failure
+  }
 }
 
 function normalizeSource(raw: unknown, hasAttachment: boolean): ChatSource {
@@ -180,32 +196,6 @@ function mergeMessages(existing: ChatMessage[], incoming: ChatMessage[]): ChatMe
   }
   const merged = Array.from(byId.values()).sort((a, b) => a.ts - b.ts);
   return merged.length > MAX_CHAT_ITEMS ? merged.slice(-MAX_CHAT_ITEMS) : merged;
-}
-
-function formatClock(ts: number): string {
-  if (!ts) return '--:--:--';
-  try {
-    return new Date(ts).toTimeString().slice(0, 8);
-  } catch {
-    return '--:--:--';
-  }
-}
-
-function formatDateTime(ts: number): string {
-  if (!ts) return '—';
-  try {
-    const d = new Date(ts);
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-  } catch {
-    return '—';
-  }
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
 }
 
 function formatDimShort(dim: number, dimName: string | undefined, isEn: boolean): string {
@@ -388,33 +378,19 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
     await Promise.all([loadHistory(), loadPlayers()]);
   }
 
-  // Subscribe to ext.social:chat:live strictly while mounted (zero-subscriber hibernation)
+  // Ref-counted subscription to ext.social:chat:live strictly while mounted
   useEffect(() => {
     let active = true;
-    let subscribed = false;
-
-    const doSubscribe = () => {
-      socket
-        .request('subscribe', { topic: CHAT_TOPIC }, 4000)
-        .then(() => {
-          if (active) {
-            subscribed = true;
-            setLiveSubscribed(true);
-          }
-        })
-        .catch(() => {
-          if (active) setLiveSubscribed(false);
-        });
-    };
-
-    doSubscribe();
+    const unsubTopic = socket.subscribeTopic(CHAT_TOPIC, { wantBinary: false });
+    setLiveSubscribed(socket.isOpen);
     void refreshAll();
 
     const offStatus = socket.onStatus((st) => {
-      if (st === 'open' && active) {
-        doSubscribe();
+      if (!active) return;
+      if (st === 'open') {
+        setLiveSubscribed(true);
         void refreshAll();
-      } else if (st === 'closed' && active) {
+      } else if (st === 'closed') {
         setLiveSubscribed(false);
       }
     });
@@ -443,9 +419,7 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
       active = false;
       offStatus();
       offText();
-      if (subscribed) {
-        void socket.request('unsubscribe', { topic: CHAT_TOPIC }, 2000).catch(() => {});
-      }
+      unsubTopic();
     };
   }, []);
 
@@ -535,19 +509,20 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
     reader.onload = () => {
       const result = typeof reader.result === 'string' ? reader.result : '';
       const commaIdx = result.indexOf(',');
-      const dataBase64 = commaIdx >= 0 ? result.slice(commaIdx + 1).trim() : result.trim();
+      const dataBase64 = sanitizeBase64(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+      const safeMime = sanitizeImageMime(mime);
       if (!dataBase64) {
         setErr(isEn ? 'Failed to decode image data.' : '图片编码读取失败。');
         return;
       }
       const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-      const fallbackName = `screenshot-${stamp}.${extForMime(mime)}`;
+      const fallbackName = `screenshot-${stamp}.${extForMime(safeMime)}`;
       const cleanName = (file.name || '').trim() || fallbackName;
       setStagedImage({
         filename: cleanName,
-        mimeType: mime,
+        mimeType: safeMime,
         dataBase64,
-        previewUrl: result,
+        previewUrl: buildSafeImageDataUri(safeMime, dataBase64),
         sizeBytes: file.size
       });
       setErr('');
@@ -700,10 +675,10 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
         12000
       );
       const p = asRec(res.payload);
-      const found = asBool(p.found, Boolean(p.dataBase64));
       const expired = asBool(p.expired, false);
-      const mimeType = asStr(p.mimeType, 'image/png') || 'image/png';
-      const dataBase64 = asStr(p.dataBase64, '');
+      const mimeType = sanitizeImageMime(p.mimeType);
+      const dataBase64 = sanitizeBase64(p.dataBase64);
+      const found = asBool(p.found, Boolean(dataBase64));
       const filename = asStr(p.filename, fallbackName) || fallbackName;
       const sender = asStr(p.sender, msg.sender);
       const uploadedAt = asNum(p.uploadedAt, msg.ts);
@@ -955,7 +930,7 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
                         )}
                       </div>
                       <span class="muted mono-sm" style="font-size:0.85rem" title={formatDateTime(msg.ts)}>
-                        {formatClock(msg.ts)}
+                        {formatTime(msg.ts)}
                       </span>
                     </div>
 
@@ -990,10 +965,12 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
                           (() => {
                             const cached = screenshotCache[msg.attachmentId];
                             if (cached && cached.found && cached.dataBase64) {
+                              const safeSrc = buildSafeImageDataUri(cached.mimeType, cached.dataBase64);
+                              if (!safeSrc) return null;
                               return (
                                 <div style="display:inline-flex;flex-direction:column;gap:4px;max-width:100%">
                                   <img
-                                    src={`data:${cached.mimeType};base64,${cached.dataBase64}`}
+                                    src={safeSrc}
                                     alt={msg.attachmentName || msg.attachmentId}
                                     title={isEn ? 'Click to view full size' : '点击查看大图'}
                                     onClick={() => void openScreenshot(msg)}
@@ -1296,6 +1273,9 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
       {lightbox && (
         <div
           class="ae-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={lightbox.filename}
           onClick={(e) => {
             if (e.target === e.currentTarget) setLightbox(null);
           }}
@@ -1313,16 +1293,15 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
               </div>
               <div class="row" style="gap:6px">
                 {lightbox.found && lightbox.dataBase64 && (
-                  <a
+                  <button
+                    type="button"
                     class="btn btn-xs"
-                    href={`data:${lightbox.mimeType};base64,${lightbox.dataBase64}`}
-                    download={lightbox.filename}
-                    style="text-decoration:none"
+                    onClick={() => downloadBase64Image(lightbox.mimeType, lightbox.dataBase64, lightbox.filename)}
                   >
                     {isEn ? 'Download' : '下载原图'}
-                  </a>
+                  </button>
                 )}
-                <button class="btn btn-xs" onClick={() => setLightbox(null)}>
+                <button type="button" class="btn btn-xs" onClick={() => setLightbox(null)}>
                   {isEn ? 'Close' : '关闭'} ✕
                 </button>
               </div>
@@ -1356,7 +1335,7 @@ export default function ChatPanel({ hello, lang, browsingMode, onFocusInRts }: P
             ) : (
               <div style="display:flex;justify-content:center;background:var(--slot-bg);border-top:2px solid var(--slot-lo);border-left:2px solid var(--slot-lo);border-right:1px solid var(--slot-hi);border-bottom:1px solid var(--slot-hi);border-radius:3px;padding:10px">
                 <img
-                  src={`data:${lightbox.mimeType};base64,${lightbox.dataBase64}`}
+                  src={buildSafeImageDataUri(lightbox.mimeType, lightbox.dataBase64)}
                   alt={lightbox.filename}
                   style="max-width:100%;max-height:68vh;object-fit:contain;border-radius:2px"
                 />

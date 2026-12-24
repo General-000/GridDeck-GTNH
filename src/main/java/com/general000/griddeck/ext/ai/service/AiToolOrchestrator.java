@@ -9,7 +9,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.LongSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -52,6 +56,27 @@ public final class AiToolOrchestrator {
     public static final int MAX_WITHDRAW_PER_ITEM = 6400;
     public static final long MAX_CRAFT_PER_ITEM = 10_000_000L;
     private static final int MAX_FOCUS_TARGETS = 12;
+
+    private static final int INSERT_PENDING = 0;
+    private static final int INSERT_STARTED = 1;
+    private static final int INSERT_TIMED_OUT = 2;
+    private static final long DEFAULT_MAIN_THREAD_TIMEOUT_MS = 4000L;
+
+    public static final class CallerIdentity {
+        public final String sid;
+        public final String username;
+        public final boolean op;
+        public final String role;
+        public final String guestOwner;
+
+        public CallerIdentity(String sid, String username, boolean op, String role, String guestOwner) {
+            this.sid = sid != null ? sid.trim() : "";
+            this.username = username != null ? username.trim() : "";
+            this.op = op;
+            this.role = notBlank(role) ? role.trim() : (op ? "OP" : "OWNER");
+            this.guestOwner = guestOwner != null ? guestOwner.trim() : "";
+        }
+    }
 
     private static final Pattern ITEM_KEY_PATTERN = Pattern.compile(
         "((?:item:|fluid:)?[a-z0-9_.-]+:[a-z0-9_./-]+(?:@[0-9]+)?(?:#[0-9a-fA-F]+)?)");
@@ -105,11 +130,18 @@ public final class AiToolOrchestrator {
     private final GridDeckContext ctx;
     private final AiPlayerInventoryBridge invBridge;
     private final LongSupplier clockMs;
+    private final long mainThreadTimeoutMs;
 
     public AiToolOrchestrator(GridDeckContext ctx, AiPlayerInventoryBridge invBridge, LongSupplier clockMs) {
+        this(ctx, invBridge, clockMs, DEFAULT_MAIN_THREAD_TIMEOUT_MS);
+    }
+
+    public AiToolOrchestrator(GridDeckContext ctx, AiPlayerInventoryBridge invBridge, LongSupplier clockMs,
+        long mainThreadTimeoutMs) {
         this.ctx = ctx;
         this.invBridge = invBridge;
         this.clockMs = clockMs != null ? clockMs : System::currentTimeMillis;
+        this.mainThreadTimeoutMs = Math.max(50L, mainThreadTimeoutMs);
     }
 
     // =========================================================================
@@ -117,6 +149,13 @@ public final class AiToolOrchestrator {
     // =========================================================================
 
     public Map<String, Object> buildBaseBriefing(String username, boolean isOp, String lang) {
+        return buildBaseBriefing(
+            new CallerIdentity("", username, isOp, isOp ? "OP" : "OWNER", ""), lang);
+    }
+
+    public Map<String, Object> buildBaseBriefing(CallerIdentity caller, String lang) {
+        CallerIdentity id = caller != null ? caller : new CallerIdentity("", "", false, "OWNER", "");
+        String username = id.username;
         boolean en = isEnglish(lang);
         long now = clockMs.getAsLong();
         List<String> toolTrace = new ArrayList<String>();
@@ -143,9 +182,10 @@ public final class AiToolOrchestrator {
 
         // 2. GT Power & Facilities
         Map<String, Object> gtMetrics = new LinkedHashMap<String, Object>();
-        Map<?, ?> gtData = callReadContract(CONTRACT_GT_POWER,
-            notBlank(username) ? Collections.<String, Object>singletonMap("owner", username) : Collections.<String, Object>emptyMap(),
-            toolTrace);
+        Map<String, Object> gtReq = new LinkedHashMap<String, Object>();
+        if (notBlank(username)) gtReq.put("owner", username);
+        attachIdentity(gtReq, id);
+        Map<?, ?> gtData = callReadContract(CONTRACT_GT_POWER, gtReq, toolTrace);
         int abnormalMachineCount = 0;
         if (gtData != null && !Boolean.FALSE.equals(gtData.get("gtAvailable"))) {
             gtMetrics.put("available", Boolean.TRUE);
@@ -223,11 +263,13 @@ public final class AiToolOrchestrator {
             gtMetrics.put("available", Boolean.FALSE);
         }
 
-        // Optional dedicated gt.machines.summary.v1 if registered
+        // Dedicated gt.machines.summary.v1 with caller isolation
         if (isContractAvailable(CONTRACT_GT_MACHINES)) {
-            Map<?, ?> mData = callReadContract(CONTRACT_GT_MACHINES, Collections.<String, Object>emptyMap(), toolTrace);
+            Map<String, Object> mReq = new LinkedHashMap<String, Object>();
+            attachIdentity(mReq, id);
+            Map<?, ?> mData = callReadContract(CONTRACT_GT_MACHINES, mReq, toolTrace);
             if (mData != null) {
-                int extraIssues = readInt(mData, 0, "issueCount", "maintenanceCount", "issuesCount", "maintenance");
+                int extraIssues = readInt(mData, 0, "issueCount", "machineIssues", "maintenanceCount", "issuesCount", "maintenance");
                 if (extraIssues > abnormalMachineCount) {
                     abnormalMachineCount = extraIssues;
                 }
@@ -249,7 +291,9 @@ public final class AiToolOrchestrator {
 
         // 3. AE2 Power & Storage
         Map<String, Object> aeMetrics = new LinkedHashMap<String, Object>();
-        Map<?, ?> aePower = callReadContract(CONTRACT_AE_POWER, Collections.<String, Object>emptyMap(), toolTrace);
+        Map<String, Object> aePowerReq = new LinkedHashMap<String, Object>();
+        attachIdentity(aePowerReq, id);
+        Map<?, ?> aePower = callReadContract(CONTRACT_AE_POWER, aePowerReq, toolTrace);
         if (aePower == null && gtData != null && gtData.get("ae") instanceof Map) {
             aePower = (Map<?, ?>) gtData.get("ae");
         }
@@ -265,8 +309,10 @@ public final class AiToolOrchestrator {
             aeMetrics.put("available", Boolean.FALSE);
         }
 
-        Map<?, ?> aeStorage = callReadContract(CONTRACT_AE_STORAGE,
-            Collections.<String, Object>singletonMap("key", ""), toolTrace);
+        Map<String, Object> aeStorageReq = new LinkedHashMap<String, Object>();
+        aeStorageReq.put("key", "");
+        attachIdentity(aeStorageReq, id);
+        Map<?, ?> aeStorage = callReadContract(CONTRACT_AE_STORAGE, aeStorageReq, toolTrace);
         aeMetrics.put("storageAvailable", Boolean.valueOf(aeStorage != null));
         if (aeStorage != null) {
             if (aeStorage.containsKey("totalItems")) {
@@ -284,6 +330,7 @@ public final class AiToolOrchestrator {
         Map<String, Object> plannerMetrics = new LinkedHashMap<String, Object>();
         Map<String, Object> planReq = new LinkedHashMap<String, Object>();
         planReq.put("action", "list");
+        attachIdentity(planReq, id);
         Map<?, ?> planData = callReadContract(CONTRACT_PLANNER_MANAGE, planReq, toolTrace);
         if (planData != null && !Boolean.FALSE.equals(planData.get("ok"))) {
             plannerMetrics.put("available", Boolean.TRUE);
@@ -314,6 +361,7 @@ public final class AiToolOrchestrator {
         Map<String, Object> fleetMetrics = new LinkedHashMap<String, Object>();
         Map<String, Object> fleetReq = new LinkedHashMap<String, Object>();
         fleetReq.put("action", "list");
+        attachIdentity(fleetReq, id);
         Map<?, ?> fleetData = callReadContract(CONTRACT_VEHICLE_FLEET, fleetReq, toolTrace);
         if (fleetData != null) {
             List<?> drones = firstNonEmptyList(fleetData, "drones", "vehicles");
@@ -365,6 +413,7 @@ public final class AiToolOrchestrator {
             Map<String, Object> qReq = new LinkedHashMap<String, Object>();
             qReq.put("action", "summary");
             if (notBlank(username)) qReq.put("player", username.trim());
+            attachIdentity(qReq, id);
             Map<?, ?> qData = callReadContract(CONTRACT_QUEST_QUERY, qReq, toolTrace);
             if (qData != null && Boolean.TRUE.equals(qData.get("available"))) {
                 questMetrics.put("available", Boolean.TRUE);
@@ -404,6 +453,16 @@ public final class AiToolOrchestrator {
 
     public TurnAnalysis analyzeAndGather(String username, boolean isOp, boolean isGuest,
         String message, String lang, String bridgeId, String contextNote) {
+        CallerIdentity caller = new CallerIdentity(
+            "", username, isOp, isOp ? "OP" : (isGuest ? "GUEST" : "OWNER"), "");
+        return analyzeAndGather(caller, isGuest, message, lang, bridgeId, contextNote);
+    }
+
+    public TurnAnalysis analyzeAndGather(CallerIdentity caller, boolean isGuest,
+        String message, String lang, String bridgeId, String contextNote) {
+        CallerIdentity id = caller != null ? caller : new CallerIdentity("", "", false, isGuest ? "GUEST" : "OWNER", "");
+        String username = id.username;
+        boolean isOp = id.op;
         TurnAnalysis out = new TurnAnalysis();
         boolean en = isEnglish(lang);
         String msg = message != null ? message.trim() : "";
@@ -426,7 +485,7 @@ public final class AiToolOrchestrator {
                         + "`）。请使用正式玩家或 OP 令牌登录后再发起 AE 合成下单、取货入背包、计划修改或载具调度指令。");
                 return out;
             }
-            prepareWriteConfirmation(writeIntent, username, isOp, msg, en, bridgeId, out, seenFocus);
+            prepareWriteConfirmation(writeIntent, id, msg, en, bridgeId, out, seenFocus);
             return out;
         }
 
@@ -445,7 +504,7 @@ public final class AiToolOrchestrator {
         StringBuilder local = new StringBuilder();
 
         if (wantBriefing) {
-            Map<String, Object> briefing = buildBaseBriefing(username, isOp, lang);
+            Map<String, Object> briefing = buildBaseBriefing(id, lang);
             mergeListStrings(out.toolTrace, briefing.get("toolTrace"));
             mergeFocusTargets(out.focusTargets, seenFocus, briefing.get("focusTargets"));
             String md = String.valueOf(briefing.get("summaryMarkdown"));
@@ -462,13 +521,13 @@ public final class AiToolOrchestrator {
         }
 
         if (wantPower && !wantBriefing) {
-            String powerSummary = gatherPowerAndMachineTelemetry(en, username, out.toolTrace, out.focusTargets, seenFocus);
+            String powerSummary = gatherPowerAndMachineTelemetry(en, id, out.toolTrace, out.focusTargets, seenFocus);
             telemetry.append(powerSummary).append('\n');
             local.append(powerSummary).append('\n');
         }
 
         if (wantStorage) {
-            String storageSummary = gatherAeStorageTelemetry(en, msg, bridgeId, out.toolTrace);
+            String storageSummary = gatherAeStorageTelemetry(en, id, msg, bridgeId, out.toolTrace);
             telemetry.append(storageSummary).append('\n');
             local.append(storageSummary).append('\n');
         }
@@ -480,19 +539,19 @@ public final class AiToolOrchestrator {
         }
 
         if (wantQuest) {
-            String questSummary = gatherQuestTelemetry(en, username, out.toolTrace);
+            String questSummary = gatherQuestTelemetry(en, id, out.toolTrace);
             telemetry.append(questSummary).append('\n');
             local.append(questSummary).append('\n');
         }
 
         if (wantPlan && !wantBriefing) {
-            String planSummary = gatherPlannerTelemetry(en, out.toolTrace);
+            String planSummary = gatherPlannerTelemetry(en, id, out.toolTrace);
             telemetry.append(planSummary).append('\n');
             local.append(planSummary).append('\n');
         }
 
         if (wantFleet && !wantBriefing) {
-            String fleetSummary = gatherFleetTelemetry(en, out.toolTrace, out.focusTargets, seenFocus);
+            String fleetSummary = gatherFleetTelemetry(en, id, out.toolTrace, out.focusTargets, seenFocus);
             telemetry.append(fleetSummary).append('\n');
             local.append(fleetSummary).append('\n');
         }
@@ -544,35 +603,42 @@ public final class AiToolOrchestrator {
     // 3. Confirmation-Gated Write Execution
     // =========================================================================
 
-    @SuppressWarnings("unchecked")
     public Map<String, Object> executeConfirmation(PendingConfirmation pending, boolean isOp) {
+        return executeConfirmation(pending,
+            new CallerIdentity("", pending != null ? pending.username : "", isOp, isOp ? "OP" : "OWNER", ""));
+    }
+
+    public Map<String, Object> executeConfirmation(PendingConfirmation pending, CallerIdentity caller) {
+        CallerIdentity id = caller != null ? caller
+            : new CallerIdentity("", pending != null ? pending.username : "", false, "OWNER", "");
         String actionType = pending.actionType != null ? pending.actionType : "";
         Map<String, Object> params = pending.params != null ? pending.params : Collections.<String, Object>emptyMap();
 
         if (PendingConfirmation.ACTION_AE_CRAFT.equals(actionType)) {
-            return executeAeCraft(pending.username, params);
+            return executeAeCraft(id, params);
         }
         if (PendingConfirmation.ACTION_AE_WITHDRAW.equals(actionType)) {
-            return executeAeWithdraw(pending.username, params);
+            return executeAeWithdraw(id, params);
         }
         if (PendingConfirmation.ACTION_PLAN_CREATE.equals(actionType)) {
-            return executePlanCreate(pending.username, params);
+            return executePlanCreate(id, params);
         }
         if (PendingConfirmation.ACTION_PLAN_COMPLETE.equals(actionType)) {
-            return executePlanComplete(params);
+            return executePlanComplete(id, params);
         }
         if (PendingConfirmation.ACTION_VEHICLE_DISPATCH.equals(actionType)) {
-            return executeVehicleDispatch(pending.username, isOp, params);
+            return executeVehicleDispatch(id, params);
         }
         return execResult(false, actionType, "不支持的待确认操作类型: " + actionType, Collections.<String, Object>emptyMap());
     }
 
-    private Map<String, Object> executeAeCraft(String username, Map<String, Object> params) {
+    private Map<String, Object> executeAeCraft(CallerIdentity caller, Map<String, Object> params) {
         if (!isContractAvailable(CONTRACT_AE_CRAFT)) {
             return execResult(false, PendingConfirmation.ACTION_AE_CRAFT,
                 "AE 合成契约 (ae.craft.v1) 当前不可用，请确认 ext.ae 已启用", Collections.<String, Object>emptyMap());
         }
         String bridgeId = readStr(params, "", "bridgeId");
+        verifyNetworkAccess(caller, bridgeId, true);
         List<?> rawItems = readList(params, "items");
         if (rawItems.isEmpty()) {
             return execResult(false, PendingConfirmation.ACTION_AE_CRAFT,
@@ -591,7 +657,8 @@ public final class AiToolOrchestrator {
             req.put("action", "request");
             req.put("key", key);
             req.put("amount", Long.valueOf(amount));
-            req.put("requester", "ai:" + (username != null ? username : "web"));
+            req.put("requester", "ai:" + (notBlank(caller.username) ? caller.username : "web"));
+            attachIdentity(req, caller);
             if (notBlank(bridgeId)) {
                 req.put("bridgeId", bridgeId);
             }
@@ -640,12 +707,15 @@ public final class AiToolOrchestrator {
         return execResult(ok, PendingConfirmation.ACTION_AE_CRAFT, msg, details);
     }
 
-    private Map<String, Object> executeAeWithdraw(String username, Map<String, Object> params) {
-        String cleanUser = username != null ? username.trim() : "";
+    private Map<String, Object> executeAeWithdraw(CallerIdentity caller, Map<String, Object> params) {
+        String cleanUser = caller.username != null ? caller.username.trim() : "";
         if (cleanUser.isEmpty()) {
             return execResult(false, PendingConfirmation.ACTION_AE_WITHDRAW,
                 "缺少目标玩家用户名", Collections.<String, Object>emptyMap());
         }
+        String bridgeId = readStr(params, "", "bridgeId");
+        verifyNetworkAccess(caller, bridgeId, true);
+
         if (invBridge == null) {
             return execResult(false, PendingConfirmation.ACTION_AE_WITHDRAW,
                 "玩家背包桥接不可用", Collections.<String, Object>emptyMap());
@@ -655,7 +725,7 @@ public final class AiToolOrchestrator {
         boolean online;
         try {
             Boolean res = ctx.runOnMainThread(() -> Boolean.valueOf(invBridge.isPlayerOnline(cleanUser)))
-                .get(4, TimeUnit.SECONDS);
+                .get(mainThreadTimeoutMs, TimeUnit.MILLISECONDS);
             online = Boolean.TRUE.equals(res);
         } catch (Exception e) {
             return execResult(false, PendingConfirmation.ACTION_AE_WITHDRAW,
@@ -674,7 +744,6 @@ public final class AiToolOrchestrator {
                 "AE 存储存取契约 (ae.storage.transfer.v1) 不可用", Collections.<String, Object>emptyMap());
         }
 
-        String bridgeId = readStr(params, "", "bridgeId");
         List<?> rawItems = readList(params, "items");
         if (rawItems.isEmpty()) {
             return execResult(false, PendingConfirmation.ACTION_AE_WITHDRAW,
@@ -701,6 +770,7 @@ public final class AiToolOrchestrator {
             extractReq.put("key", key);
             extractReq.put("count", Long.valueOf(reqCount));
             extractReq.put("player", cleanUser);
+            attachIdentity(extractReq, caller);
 
             long extracted = 0L;
             String nbtBase64 = null;
@@ -740,20 +810,71 @@ public final class AiToolOrchestrator {
 
             totalExtracted += extracted;
 
-            // 2. Insert extracted items into online player's inventory on main thread
+            // 2. P0-6 Anti-Dupe Guard: insert into online player's inventory on main thread guarded by
+            // AtomicInteger (INSERT_PENDING -> INSERT_STARTED vs INSERT_TIMED_OUT) so a timeout can NEVER
+            // both insert into player inventory AND refund 100% back to AE!
             final int toInsert = (int) Math.min(Integer.MAX_VALUE, extracted);
             final String finalNbt = nbtBase64;
+            final AtomicInteger insertState = new AtomicInteger(INSERT_PENDING);
             int inserted = 0;
             String insertErr = "";
+            boolean timedOutAfterStart = false;
+
+            CompletableFuture<Integer> insertFuture = ctx.runOnMainThread(() -> {
+                if (!insertState.compareAndSet(INSERT_PENDING, INSERT_STARTED)) {
+                    return Integer.valueOf(0);
+                }
+                return Integer.valueOf(invBridge.insertItemStackFromNbt(cleanUser, key, toInsert, finalNbt));
+            });
+
             try {
-                Integer insObj = ctx.runOnMainThread(() -> Integer.valueOf(
-                    invBridge.insertItemStackFromNbt(cleanUser, key, toInsert, finalNbt)))
-                    .get(4, TimeUnit.SECONDS);
+                Integer insObj = insertFuture.get(mainThreadTimeoutMs, TimeUnit.MILLISECONDS);
                 inserted = insObj != null ? Math.max(0, Math.min(toInsert, insObj.intValue())) : 0;
-            } catch (Exception e) {
+            } catch (TimeoutException te) {
+                if (insertState.compareAndSet(INSERT_PENDING, INSERT_TIMED_OUT)) {
+                    // Lambda never entered INSERT_STARTED and will abort cleanly if executed later -> safe to refund 100%
+                    inserted = 0;
+                    insertErr = "主线程排队超时，已取消写入背包";
+                } else {
+                    // Lambda already entered INSERT_STARTED; wait grace period for exact inserted count
+                    try {
+                        long graceMs = Math.min(Math.max(mainThreadTimeoutMs * 2L, 200L), 10_000L);
+                        Integer insObj = insertFuture.get(graceMs, TimeUnit.MILLISECONDS);
+                        inserted = insObj != null ? Math.max(0, Math.min(toInsert, insObj.intValue())) : 0;
+                    } catch (TimeoutException te2) {
+                        timedOutAfterStart = true;
+                        insertErr = "背包写入已启动但主线程响应超时，为防刷物未自动退回";
+                    } catch (Throwable t2) {
+                        Throwable c = (t2 instanceof ExecutionException && t2.getCause() != null) ? t2.getCause() : t2;
+                        if (c instanceof VirtualMachineError) throw (VirtualMachineError) c;
+                        inserted = 0;
+                        insertErr = c.getMessage() != null ? c.getMessage() : c.getClass().getSimpleName();
+                    }
+                }
+            } catch (Throwable t) {
+                Throwable c = (t instanceof ExecutionException && t.getCause() != null) ? t.getCause() : t;
+                if (c instanceof VirtualMachineError) throw (VirtualMachineError) c;
                 inserted = 0;
-                insertErr = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                insertErr = c.getMessage() != null ? c.getMessage() : c.getClass().getSimpleName();
             }
+
+            if (timedOutAfterStart) {
+                allRefundsSafe = false;
+                if (ctx.logger() != null) {
+                    ctx.logger().error(
+                        "[ext.ai][WITHDRAW_TIMEOUT_AFTER_START] user={} key={} extracted={}, withholding auto-refund to prevent dupe",
+                        cleanUser, key, Long.valueOf(extracted));
+                }
+                row.put("inserted", Integer.valueOf(0));
+                row.put("overflow", Long.valueOf(0L));
+                row.put("refunded", Long.valueOf(0L));
+                row.put("refundOk", Boolean.FALSE);
+                row.put("ok", Boolean.FALSE);
+                row.put("message", insertErr);
+                itemResults.add(row);
+                continue;
+            }
+
             totalInserted += inserted;
 
             // 3. ATOMIC REFUND: immediately inject any overflow (extracted - inserted) back into AE!
@@ -767,6 +888,7 @@ public final class AiToolOrchestrator {
                 refundReq.put("key", key);
                 refundReq.put("count", Long.valueOf(overflow));
                 refundReq.put("player", cleanUser);
+                attachIdentity(refundReq, caller);
                 if (finalNbt != null) {
                     refundReq.put("nbtBase64", finalNbt);
                 }
@@ -821,19 +943,19 @@ public final class AiToolOrchestrator {
 
         boolean ok = totalInserted > 0L && allRefundsSafe;
         String msg;
-        if (totalInserted > 0L && totalRefunded == 0L) {
+        if (totalInserted > 0L && totalRefunded == 0L && allRefundsSafe) {
             msg = "已成功从 AE 提取并放入 " + cleanUser + " 背包共 " + totalInserted + " 件物品";
         } else if (totalInserted > 0L && totalRefunded > 0L) {
             msg = "已放入 " + cleanUser + " 背包 " + totalInserted + " 件，因背包空间不足已原子退回 AE " + totalRefunded + " 件";
         } else if (totalExtracted > 0L && totalRefunded > 0L) {
-            msg = cleanUser + " 背包已满，已将提取的 " + totalRefunded + " 件物品全额原子退回 AE";
+            msg = cleanUser + " 背包已满或超时取消，已将提取的 " + totalRefunded + " 件物品全额原子退回 AE";
         } else {
             msg = "AE 取货未完成：" + firstRowMessage(itemResults);
         }
         return execResult(ok, PendingConfirmation.ACTION_AE_WITHDRAW, msg, details);
     }
 
-    private Map<String, Object> executePlanCreate(String username, Map<String, Object> params) {
+    private Map<String, Object> executePlanCreate(CallerIdentity caller, Map<String, Object> params) {
         if (!isContractAvailable(CONTRACT_PLANNER_MANAGE)) {
             return execResult(false, PendingConfirmation.ACTION_PLAN_CREATE,
                 "生产计划契约 (planner.manage.v1) 不可用", Collections.<String, Object>emptyMap());
@@ -844,7 +966,8 @@ public final class AiToolOrchestrator {
         req.put("group", readStr(params, "General", "group"));
         req.put("notes", readStr(params, "", "notes"));
         req.put("priority", readStr(params, "normal", "priority"));
-        req.put("owner", username != null ? username : "");
+        req.put("owner", caller.username);
+        attachIdentity(req, caller);
         List<?> targets = readList(params, "targets");
         if (!targets.isEmpty()) {
             req.put("targets", targets);
@@ -873,7 +996,7 @@ public final class AiToolOrchestrator {
         }
     }
 
-    private Map<String, Object> executePlanComplete(Map<String, Object> params) {
+    private Map<String, Object> executePlanComplete(CallerIdentity caller, Map<String, Object> params) {
         if (!isContractAvailable(CONTRACT_PLANNER_MANAGE)) {
             return execResult(false, PendingConfirmation.ACTION_PLAN_COMPLETE,
                 "生产计划契约 (planner.manage.v1) 不可用", Collections.<String, Object>emptyMap());
@@ -887,6 +1010,7 @@ public final class AiToolOrchestrator {
         req.put("action", "complete");
         req.put("id", id);
         req.put("done", Boolean.TRUE);
+        attachIdentity(req, caller);
         try {
             ContractResult cr = ctx.contracts().call(CONTRACT_PLANNER_MANAGE, req, WRITE_TIMEOUT_MS)
                 .get(WRITE_TIMEOUT_MS + 1000L, TimeUnit.MILLISECONDS);
@@ -909,7 +1033,7 @@ public final class AiToolOrchestrator {
         }
     }
 
-    private Map<String, Object> executeVehicleDispatch(String username, boolean isOp, Map<String, Object> params) {
+    private Map<String, Object> executeVehicleDispatch(CallerIdentity caller, Map<String, Object> params) {
         if (!isContractAvailable(CONTRACT_VEHICLE_FLEET)) {
             return execResult(false, PendingConfirmation.ACTION_VEHICLE_DISPATCH,
                 "载具舰队契约 (vehicle.fleet.v1) 不可用", Collections.<String, Object>emptyMap());
@@ -917,6 +1041,8 @@ public final class AiToolOrchestrator {
         String subAction = readStr(params, "hover_all", "action").toLowerCase(Locale.ROOT);
         Map<String, Object> req = new LinkedHashMap<String, Object>();
         req.put("action", subAction);
+        req.put("owner", caller.username);
+        attachIdentity(req, caller);
 
         if (!"hover_all".equals(subAction)) {
             String droneId = readStr(params, "", "droneId");
@@ -928,8 +1054,6 @@ public final class AiToolOrchestrator {
             if (params.containsKey("x")) req.put("x", params.get("x"));
             if (params.containsKey("y")) req.put("y", params.get("y"));
             if (params.containsKey("z")) req.put("z", params.get("z"));
-            req.put("owner", username != null ? username : "");
-            req.put("op", Boolean.valueOf(isOp));
         }
 
         try {
@@ -1010,9 +1134,12 @@ public final class AiToolOrchestrator {
         return null;
     }
 
-    private void prepareWriteConfirmation(String writeIntent, String username, boolean isOp,
+    private void prepareWriteConfirmation(String writeIntent, CallerIdentity caller,
         String msg, boolean en, String bridgeId, TurnAnalysis out, Set<String> seenFocus) {
+        String username = caller.username;
+        boolean isOp = caller.op;
         if (PendingConfirmation.ACTION_AE_CRAFT.equals(writeIntent)) {
+            verifyNetworkAccess(caller, bridgeId, true);
             List<ParsedItemQty> parsed = parseItemQuantities(msg, 1L);
             if (parsed.isEmpty()) {
                 out.localReply = en
@@ -1030,6 +1157,7 @@ public final class AiToolOrchestrator {
                 Map<String, Object> qReq = new LinkedHashMap<String, Object>();
                 if (notBlank(bridgeId)) qReq.put("bridgeId", bridgeId.trim());
                 qReq.put("key", iq.key);
+                attachIdentity(qReq, caller);
                 Map<?, ?> stock = callReadContract(CONTRACT_AE_STORAGE, qReq, out.toolTrace);
                 long aeStock = stock != null ? readLong(stock, 0L, "count") : 0L;
                 boolean craftable = stock != null && Boolean.TRUE.equals(stock.get("craftable"));
@@ -1070,6 +1198,7 @@ public final class AiToolOrchestrator {
         }
 
         if (PendingConfirmation.ACTION_AE_WITHDRAW.equals(writeIntent)) {
+            verifyNetworkAccess(caller, bridgeId, true);
             List<ParsedItemQty> parsed = parseItemQuantities(msg, 1L);
             if (parsed.isEmpty()) {
                 out.localReply = en
@@ -1099,6 +1228,7 @@ public final class AiToolOrchestrator {
                 Map<String, Object> qReq = new LinkedHashMap<String, Object>();
                 if (notBlank(bridgeId)) qReq.put("bridgeId", bridgeId.trim());
                 qReq.put("key", iq.key);
+                attachIdentity(qReq, caller);
                 Map<?, ?> stock = callReadContract(CONTRACT_AE_STORAGE, qReq, out.toolTrace);
                 long aeStock = stock != null ? readLong(stock, 0L, "count") : 0L;
                 String disp = stock != null ? readStr(stock, iq.key, "displayName") : iq.key;
@@ -1178,6 +1308,7 @@ public final class AiToolOrchestrator {
             }
             Map<String, Object> listReq = new LinkedHashMap<String, Object>();
             listReq.put("action", "list");
+            attachIdentity(listReq, caller);
             Map<?, ?> listData = callReadContract(CONTRACT_PLANNER_MANAGE, listReq, out.toolTrace);
             List<?> plans = listData != null ? readList(listData, "plans") : Collections.emptyList();
             String searchHint = stripKeywords(msg, "完成计划", "标记计划完成", "结束计划", "勾选计划",
@@ -1240,6 +1371,7 @@ public final class AiToolOrchestrator {
         // vehicle_dispatch
         Map<String, Object> fleetReq = new LinkedHashMap<String, Object>();
         fleetReq.put("action", "list");
+        attachIdentity(fleetReq, caller);
         Map<?, ?> fleetData = callReadContract(CONTRACT_VEHICLE_FLEET, fleetReq, out.toolTrace);
         List<?> drones = fleetData != null ? firstNonEmptyList(fleetData, "drones", "vehicles") : Collections.emptyList();
 
@@ -1265,14 +1397,14 @@ public final class AiToolOrchestrator {
                 Object d = drones.get(i);
                 String owner = readStr(d, "", "owner");
                 boolean loaded = readBool(d, true, "loaded");
-                if (loaded && (isOp || owner.isEmpty() || owner.equalsIgnoreCase(username))) {
+                if (loaded && (isOp || (!owner.isEmpty() && owner.equalsIgnoreCase(username)))) {
                     droneId = readStr(d, "", "droneId");
                     droneName = readStr(d, droneId, "name");
                     defaultDim = readInt(d, 0, "dim");
                     break;
                 }
             }
-            if (droneId.isEmpty()) {
+            if (droneId.isEmpty() && isOp) {
                 Object d = drones.get(0);
                 droneId = readStr(d, "", "droneId");
                 droneName = readStr(d, droneId, "name");
@@ -1301,7 +1433,10 @@ public final class AiToolOrchestrator {
                 tz = Double.valueOf(Double.parseDouble(cm.group(4)));
             } else {
                 // Auto-pick first GT facility coordinate from gt.power.query.v1 for smart inspection!
-                Map<?, ?> gtData = callReadContract(CONTRACT_GT_POWER, Collections.<String, Object>emptyMap(), out.toolTrace);
+                Map<String, Object> gtReq = new LinkedHashMap<String, Object>();
+                if (notBlank(username)) gtReq.put("owner", username);
+                attachIdentity(gtReq, caller);
+                Map<?, ?> gtData = callReadContract(CONTRACT_GT_POWER, gtReq, out.toolTrace);
                 if (gtData != null) {
                     List<?> candidates = firstNonEmptyList(gtData, "abnormalMachines", "faults");
                     if (candidates.isEmpty() && gtData.get("lsc") != null) {
@@ -1462,12 +1597,21 @@ public final class AiToolOrchestrator {
         return sb.toString();
     }
 
-    private String gatherPowerAndMachineTelemetry(boolean en, String username, List<String> toolTrace,
+    private String gatherPowerAndMachineTelemetry(boolean en, CallerIdentity caller, List<String> toolTrace,
         List<Map<String, Object>> focusTargets, Set<String> seenFocus) {
-        Map<?, ?> gt = callReadContract(CONTRACT_GT_POWER,
-            notBlank(username) ? Collections.<String, Object>singletonMap("owner", username) : Collections.<String, Object>emptyMap(),
-            toolTrace);
-        Map<?, ?> ae = callReadContract(CONTRACT_AE_POWER, Collections.<String, Object>emptyMap(), toolTrace);
+        Map<String, Object> gtReq = new LinkedHashMap<String, Object>();
+        if (notBlank(caller.username)) gtReq.put("owner", caller.username);
+        attachIdentity(gtReq, caller);
+        Map<?, ?> gt = callReadContract(CONTRACT_GT_POWER, gtReq, toolTrace);
+        Map<?, ?> gtMachines = null;
+        if (isContractAvailable(CONTRACT_GT_MACHINES)) {
+            Map<String, Object> mReq = new LinkedHashMap<String, Object>();
+            attachIdentity(mReq, caller);
+            gtMachines = callReadContract(CONTRACT_GT_MACHINES, mReq, toolTrace);
+        }
+        Map<String, Object> aeReq = new LinkedHashMap<String, Object>();
+        attachIdentity(aeReq, caller);
+        Map<?, ?> ae = callReadContract(CONTRACT_AE_POWER, aeReq, toolTrace);
 
         StringBuilder sb = new StringBuilder();
         sb.append(en ? "### Power & GregTech Facility Inspection\n" : "### 电力与 GregTech 设施巡检\n");
@@ -1494,6 +1638,9 @@ public final class AiToolOrchestrator {
                 }
             }
             List<?> faults = firstNonEmptyList(gt, "abnormalMachines", "faults", "issues");
+            if (faults.isEmpty() && gtMachines != null) {
+                faults = firstNonEmptyList(gtMachines, "abnormalMachines", "issues");
+            }
             if (!faults.isEmpty()) {
                 sb.append(en ? "- **Abnormal Facilities**: " : "- **异常设施**：").append(faults.size()).append('\n');
                 for (int i = 0; i < faults.size() && i < 6; i++) {
@@ -1517,12 +1664,17 @@ public final class AiToolOrchestrator {
         return sb.toString();
     }
 
-    private String gatherAeStorageTelemetry(boolean en, String msg, String bridgeId, List<String> toolTrace) {
+    private String gatherAeStorageTelemetry(boolean en, CallerIdentity caller, String msg, String bridgeId,
+        List<String> toolTrace) {
+        if (notBlank(bridgeId)) {
+            verifyNetworkAccess(caller, bridgeId, false);
+        }
         String key = extractLookupTerm(msg, "查询", "库存", "存储", "有多少", "查一下", "ae", "me",
             "query", "storage", "stock", "inventory", "how many", "check");
         Map<String, Object> req = new LinkedHashMap<String, Object>();
         if (notBlank(bridgeId)) req.put("bridgeId", bridgeId.trim());
         req.put("key", key);
+        attachIdentity(req, caller);
         Map<?, ?> data = callReadContract(CONTRACT_AE_STORAGE, req, toolTrace);
         StringBuilder sb = new StringBuilder();
         sb.append(en ? "### AE2 Storage Query\n" : "### AE2 库存检索\n");
@@ -1588,10 +1740,11 @@ public final class AiToolOrchestrator {
         return sb.toString();
     }
 
-    private String gatherQuestTelemetry(boolean en, String username, List<String> toolTrace) {
+    private String gatherQuestTelemetry(boolean en, CallerIdentity caller, List<String> toolTrace) {
         Map<String, Object> req = new LinkedHashMap<String, Object>();
         req.put("action", "summary");
-        if (notBlank(username)) req.put("player", username.trim());
+        if (notBlank(caller.username)) req.put("player", caller.username.trim());
+        attachIdentity(req, caller);
         Map<?, ?> data = callReadContract(CONTRACT_QUEST_QUERY, req, toolTrace);
         StringBuilder sb = new StringBuilder();
         sb.append(en ? "### BetterQuesting Progress\n" : "### BetterQuesting 任务书进度\n");
@@ -1613,9 +1766,10 @@ public final class AiToolOrchestrator {
         return sb.toString();
     }
 
-    private String gatherPlannerTelemetry(boolean en, List<String> toolTrace) {
+    private String gatherPlannerTelemetry(boolean en, CallerIdentity caller, List<String> toolTrace) {
         Map<String, Object> req = new LinkedHashMap<String, Object>();
         req.put("action", "list");
+        attachIdentity(req, caller);
         Map<?, ?> data = callReadContract(CONTRACT_PLANNER_MANAGE, req, toolTrace);
         StringBuilder sb = new StringBuilder();
         sb.append(en ? "### Production Planner\n" : "### 生产计划看板\n");
@@ -1643,10 +1797,11 @@ public final class AiToolOrchestrator {
         return sb.toString();
     }
 
-    private String gatherFleetTelemetry(boolean en, List<String> toolTrace,
+    private String gatherFleetTelemetry(boolean en, CallerIdentity caller, List<String> toolTrace,
         List<Map<String, Object>> focusTargets, Set<String> seenFocus) {
         Map<String, Object> req = new LinkedHashMap<String, Object>();
         req.put("action", "list");
+        attachIdentity(req, caller);
         Map<?, ?> data = callReadContract(CONTRACT_VEHICLE_FLEET, req, toolTrace);
         StringBuilder sb = new StringBuilder();
         sb.append(en ? "### Vehicle Fleet Status\n" : "### 载具舰队状态\n");
@@ -1756,6 +1911,29 @@ public final class AiToolOrchestrator {
     // 6. ContractBus Safe Invocation & Parsing Helpers
     // =========================================================================
 
+    private void verifyNetworkAccess(CallerIdentity caller, String bridgeId, boolean writeAccess) {
+        if (!notBlank(bridgeId) || ctx == null) {
+            return;
+        }
+        String netId = bridgeId.trim();
+        boolean allowed = notBlank(caller.sid)
+            ? ctx.canAccessNetwork(caller.sid, netId, writeAccess)
+            : ctx.canAccessNetworkByActor(caller.username, caller.op, caller.role, caller.guestOwner, netId, writeAccess);
+        if (!allowed) {
+            throw new SecurityException("无权" + (writeAccess ? "操作" : "访问") + "目标 AE 网络: " + netId);
+        }
+    }
+
+    private static void attachIdentity(Map<String, Object> req, CallerIdentity caller) {
+        if (req == null || caller == null) return;
+        req.put("actor", caller.username);
+        req.put("op", Boolean.valueOf(caller.op));
+        req.put("role", caller.role);
+        if (notBlank(caller.guestOwner)) {
+            req.put("guestOwner", caller.guestOwner);
+        }
+    }
+
     private boolean isContractAvailable(String key) {
         return ctx != null && ctx.contracts() != null && ctx.contracts().isAvailable(key);
     }
@@ -1774,6 +1952,7 @@ public final class AiToolOrchestrator {
             toolTrace.add(contractKey + " -> " + (cr != null ? cr.getErrorCode() : "empty"));
             return null;
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             toolTrace.add(contractKey + " -> degraded");
             if (ctx != null && ctx.logger() != null) {
                 ctx.logger().debug("[ext.ai] Contract {} degraded: {}", contractKey, t.getMessage());

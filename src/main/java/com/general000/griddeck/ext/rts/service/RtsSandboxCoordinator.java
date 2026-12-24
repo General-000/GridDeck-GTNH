@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -111,20 +112,20 @@ public final class RtsSandboxCoordinator implements RtsWorldBridge.WorldDirtyLis
         volatile String tierRenderQuality = "medium";
         volatile int effectiveRadius = 16;
 
-        // Per-session sync state
-        int sentPaletteRev = 0;
-        final Map<String, Integer> sentChunkRevs = new HashMap<String, Integer>();
-        int lastUnloadedHash = 0;
+        // Per-session sync state (ConcurrentHashMap prevents unsynchronized cross-thread races)
+        volatile int sentPaletteRev = 0;
+        final ConcurrentHashMap<String, Integer> sentChunkRevs = new ConcurrentHashMap<String, Integer>();
+        volatile int lastUnloadedHash = 0;
         int unloadedStateRev = 0;
         int entityTickSeq = 0;
-        long lastEntityPushMs = 0L;
+        volatile long lastEntityPushMs = 0L;
         int sliceSeqCounter = 0;
         long lastSliceRequestMs = 0L;
 
         // Per-session token-bucket bandwidth governor (bytes)
         double budgetTokens;
         long lastBudgetRefillNanos;
-        final Deque<OutboundFrame> outboundQueue = new ArrayDeque<OutboundFrame>();
+        final ConcurrentLinkedDeque<OutboundFrame> outboundQueue = new ConcurrentLinkedDeque<OutboundFrame>();
 
         ViewSession(String viewId, String sessionId, String username, boolean isOp, String anchorId, int epoch,
             int initialBudgetBytes) {
@@ -149,12 +150,15 @@ public final class RtsSandboxCoordinator implements RtsWorldBridge.WorldDirtyLis
         final Map<String, RtsChunkSnapshot> chunks = new ConcurrentHashMap<String, RtsChunkSnapshot>();
         final LinkedHashSet<String> dirtyChunkKeys = new LinkedHashSet<String>();
         List<RtsGeometry.ChunkCoord> orderedChunks = Collections.emptyList();
+        RtsGeometry.ChunkCoord inProgressChunk = null;
+        boolean entityScanInProgress = false;
         int rollingCursor = 0;
         long lastRollingCheckMs = 0L;
         volatile List<RtsEntityMarker> latestEntities = Collections.emptyList();
         long lastEntityScanMs = 0L;
         int activeMaxRadius = 0;
         int leasedRadius = 0;
+        boolean allowWorldgen = false;
         long idleSinceNanos = 0L; // 0 when active viewers > 0
 
         AnchorScanState(String anchorId, RtsAnchorInfo info) {
@@ -181,6 +185,7 @@ public final class RtsSandboxCoordinator implements RtsWorldBridge.WorldDirtyLis
 
     private int anchorRoundRobinIdx = 0;
     private long lastScaleReportMs = 0L;
+    private volatile Runnable periodicCleanupHook;
 
     public RtsSandboxCoordinator(GridDeckContext ctx, RtsWorldBridge worldBridge,
         RtsSettingsStore settingsStore, RtsAnchorRegistry anchorRegistry) {
@@ -188,6 +193,10 @@ public final class RtsSandboxCoordinator implements RtsWorldBridge.WorldDirtyLis
         this.worldBridge = worldBridge;
         this.settingsStore = settingsStore;
         this.anchorRegistry = anchorRegistry;
+    }
+
+    public void setPeriodicCleanupHook(Runnable hook) {
+        this.periodicCleanupHook = hook;
     }
 
     public void start() {
@@ -206,6 +215,10 @@ public final class RtsSandboxCoordinator implements RtsWorldBridge.WorldDirtyLis
             if (!shuttingDown.get()) {
                 anchorRegistry.reapExpired();
                 checkIdleAnchorsForDelayedRelease();
+                Runnable hook = periodicCleanupHook;
+                if (hook != null) {
+                    hook.run();
+                }
             }
         }, 5_000L);
 
@@ -248,11 +261,18 @@ public final class RtsSandboxCoordinator implements RtsWorldBridge.WorldDirtyLis
 
     // ---- RPC Handlers ----
 
-    public Map<String, Object> handleNodesList(int page, int pageSize) {
-        List<RtsAnchorInfo> all = anchorRegistry.listAllAnchors();
+    public Map<String, Object> handleNodesList(String sessionId, String username, boolean isOp, int page, int pageSize) {
+        String role = RtsAnchorRegistry.resolveRole(ctx, sessionId, isOp);
+        String guestOwner = RtsAnchorRegistry.resolveGuestOwner(ctx, sessionId);
+        List<RtsAnchorInfo> raw = anchorRegistry.listAllAnchors();
+        List<RtsAnchorInfo> all = new ArrayList<RtsAnchorInfo>(raw.size());
         synchronized (stateLock) {
-            for (RtsAnchorInfo a : all) {
+            for (RtsAnchorInfo a : raw) {
+                if (!RtsAnchorRegistry.canAccessAnchor(a, username, isOp, role, guestOwner, false)) {
+                    continue;
+                }
                 enrichAnchorMetricsLocked(a);
+                all.add(a);
             }
         }
         int total = all.size();
@@ -289,13 +309,21 @@ public final class RtsSandboxCoordinator implements RtsWorldBridge.WorldDirtyLis
         if (!ctx.isServerOnlyMode() && !isOp) {
             throw new SecurityException("双端模式下仅 OP 可手动创建虚拟坐标节点（请优先放置 RTS 指挥节点方块）");
         }
+        if (!RtsGeometry.isValidWorldCoord(x, z)) {
+            throw new IllegalArgumentException(
+                "虚拟节点坐标超出 Minecraft 世界边界 (±" + RtsGeometry.MAX_WORLD_COORD + ")");
+        }
         if (y < RtsGeometry.MIN_Y || y > RtsGeometry.MAX_Y) {
             throw new IllegalArgumentException("Y 坐标必须在 0..255 之间");
         }
         final int safeTier = Math.max(1, Math.min(3, tier > 0 ? tier : 2));
         final int maxR = settingsStore.snapshot().maxRadius;
-        RtsAnchorInfo created = runMainSync(() ->
-            worldBridge.createVirtualAnchor(name, dim, x, y, z, safeTier, user, maxR));
+        RtsAnchorInfo created = runMainSync(() -> {
+            if (!isOp && !worldBridge.isDimensionLoaded(dim)) {
+                throw new IllegalArgumentException("目标维度 D" + dim + " 未加载，非 OP 无法跨未加载维度创建虚拟节点");
+            }
+            return worldBridge.createVirtualAnchor(name, dim, x, y, z, safeTier, user, isOp, maxR);
+        });
         ctx.recordAudit(
             "rts",
             user,
@@ -328,18 +356,26 @@ public final class RtsSandboxCoordinator implements RtsWorldBridge.WorldDirtyLis
             return businessError("bad_request", "缺少 anchorId");
         }
         final String targetId = anchorId.trim();
+        String role = RtsAnchorRegistry.resolveRole(ctx, sessionId, isOp);
+        String guestOwner = RtsAnchorRegistry.resolveGuestOwner(ctx, sessionId);
 
-        // Restore offline fixed node center chunk & verify real TE if needed (D5-B)
         RtsAnchorInfo anchor = anchorRegistry.findAnchor(targetId);
-        if (anchor != null && "fixed".equals(anchor.kind) && !anchor.loaded) {
-            RtsAnchorInfo verified = runMainSync(() -> worldBridge.restoreAndVerifyFixedNode(targetId, settingsStore.snapshot().maxRadius));
-            if (verified == null) {
-                return businessError("not_found", "节点已失效或中心区块加载受配额限制");
-            }
-            anchor = verified;
-        }
         if (anchor == null) {
             return businessError("not_found", "未找到指定 RTS 节点或移动锚点: " + targetId);
+        }
+        if (!RtsAnchorRegistry.canAccessAnchor(anchor, username, isOp, role, guestOwner, false)) {
+            return businessError("forbidden", "无权打开该 RTS 节点视图（仅节点所有者、授权访客或 OP 可查看）");
+        }
+
+        // Restore offline fixed node center chunk & verify real TE if needed (D5-B), respecting anti-worldgen guard
+        if ("fixed".equals(anchor.kind) && !anchor.loaded) {
+            final boolean allowOpWorldgen = isOp && !"GUEST".equalsIgnoreCase(role);
+            RtsAnchorInfo verified = runMainSync(() ->
+                worldBridge.restoreAndVerifyFixedNode(targetId, settingsStore.snapshot().maxRadius, allowOpWorldgen));
+            if (verified == null) {
+                return businessError("not_found", "节点已失效、目标区块尚未生成或加载受配额限制");
+            }
+            anchor = verified;
         }
 
         // Close any previous view held by this session first
@@ -354,6 +390,7 @@ public final class RtsSandboxCoordinator implements RtsWorldBridge.WorldDirtyLis
         refreshViewTierParams(view, anchor, cfg);
 
         final RtsAnchorInfo finalAnchor = anchor;
+        final boolean viewerAllowsWorldgen = !finalAnchor.virtual || (isOp && !"GUEST".equalsIgnoreCase(role));
         synchronized (stateLock) {
             viewsById.put(viewId, view);
             activeViewBySession.put(sessionId, viewId);
@@ -365,6 +402,7 @@ public final class RtsSandboxCoordinator implements RtsWorldBridge.WorldDirtyLis
             } else {
                 scan.lastInfo = anchor;
             }
+            scan.allowWorldgen = scan.allowWorldgen || viewerAllowsWorldgen;
             scan.idleSinceNanos = 0L;
             recomputeAnchorCoverageLocked(scan, finalAnchor);
             enrichAnchorMetricsLocked(finalAnchor);
@@ -487,11 +525,18 @@ public final class RtsSandboxCoordinator implements RtsWorldBridge.WorldDirtyLis
     }
 
     /**
-     * Strictly enforces D3-B horizontal cylinder bounds and returns business-error payloads
-     * ({@code ok: false, code: "out_of_bounds" | "unloaded"}) WITHOUT throwing exceptions (H17 / R7).
+     * Strictly enforces anchor read ACL + D3-B horizontal cylinder bounds and returns business-error payloads
+     * ({@code ok: false, code: "forbidden" | "out_of_bounds" | "unloaded"}) WITHOUT throwing exceptions (H17 / R7).
      */
     public Map<String, Object> handleInspectBlock(String sessionId, String anchorId, String viewId,
         int dim, int x, int y, int z) {
+        String user = ctx.sessions() != null ? ctx.sessions().getUsername(sessionId) : "";
+        boolean op = ctx.sessions() != null && ctx.sessions().isOp(sessionId);
+        return handleInspectBlock(sessionId, user, op, anchorId, viewId, dim, x, y, z);
+    }
+
+    public Map<String, Object> handleInspectBlock(String sessionId, String username, boolean isOp,
+        String anchorId, String viewId, int dim, int x, int y, int z) {
 
         RtsAnchorInfo anchor = null;
         int effRadius = 0;
@@ -532,6 +577,12 @@ public final class RtsSandboxCoordinator implements RtsWorldBridge.WorldDirtyLis
             return businessError("not_found", "未找到对应的 RTS 节点或锚点");
         }
 
+        String role = RtsAnchorRegistry.resolveRole(ctx, sessionId, isOp);
+        String guestOwner = RtsAnchorRegistry.resolveGuestOwner(ctx, sessionId);
+        if (!RtsAnchorRegistry.canAccessAnchor(anchor, username, isOp, role, guestOwner, false)) {
+            return businessError("forbidden", "无权检视该 RTS 节点区域");
+        }
+
         if (!RtsGeometry.isBlockInsideCylinder(anchor.dim, anchor.x, anchor.z, effRadius, dim, x, y, z)) {
             return businessError("out_of_bounds", "目标坐标超出 RTS 节点水平圆柱范围 (r=" + effRadius + ")");
         }
@@ -547,15 +598,21 @@ public final class RtsSandboxCoordinator implements RtsWorldBridge.WorldDirtyLis
         return out;
     }
 
-    public Map<String, Object> handleMachinesList(String sessionId, String anchorId, String viewId,
-        String statusFilter, int page, int pageSize) {
+    public Map<String, Object> handleMachinesList(String sessionId, String username, boolean isOp,
+        String anchorId, String viewId, String statusFilter, int page, int pageSize) {
 
         List<RtsMachineInfo> matched = new ArrayList<RtsMachineInfo>();
         int totalMachines = 0;
         int faultCount = 0;
 
+        String role = RtsAnchorRegistry.resolveRole(ctx, sessionId, isOp);
+        String guestOwner = RtsAnchorRegistry.resolveGuestOwner(ctx, sessionId);
+
         synchronized (stateLock) {
             ViewSession v = (viewId != null && !viewId.isEmpty()) ? viewsById.get(viewId) : null;
+            if (v != null && (!sessionId.equals(v.sessionId) || v.closed)) {
+                v = null;
+            }
             if (v == null) {
                 String activeId = activeViewBySession.get(sessionId);
                 if (activeId != null) v = viewsById.get(activeId);
@@ -565,6 +622,9 @@ public final class RtsSandboxCoordinator implements RtsWorldBridge.WorldDirtyLis
 
             if (scan != null && scan.lastInfo != null) {
                 RtsAnchorInfo anchor = scan.lastInfo;
+                if (!RtsAnchorRegistry.canAccessAnchor(anchor, username, isOp, role, guestOwner, false)) {
+                    return businessError("forbidden", "无权查看该 RTS 节点机器列表");
+                }
                 int effRadius = (v != null && v.anchorId.equals(targetAnchorId))
                     ? v.effectiveRadius
                     : Math.min(anchor.radius, Math.min(readTierInt(sessionId, "maxVisibleRadius", 32), settingsStore.snapshot().maxRadius));
@@ -594,6 +654,12 @@ public final class RtsSandboxCoordinator implements RtsWorldBridge.WorldDirtyLis
                         }
                         matched.add(m);
                     }
+                }
+            } else if (targetAnchorId != null) {
+                RtsAnchorInfo targetAnchor = anchorRegistry.findAnchor(targetAnchorId);
+                if (targetAnchor != null
+                    && !RtsAnchorRegistry.canAccessAnchor(targetAnchor, username, isOp, role, guestOwner, false)) {
+                    return businessError("forbidden", "无权查看该 RTS 节点机器列表");
                 }
             }
         }
@@ -627,6 +693,16 @@ public final class RtsSandboxCoordinator implements RtsWorldBridge.WorldDirtyLis
         }
         settingsStore.update(maxRadius, maxForcedPerNode, maxForcedGlobal, allowPersistent, sessionBudgetBps,
             requireModules, allowRemoteFix, maxBatchControl);
+        // Immediately release excess/persistent Forge chunk tickets on main thread
+        runMainSync(() -> {
+            worldBridge.reconcileAllLeases();
+            return Boolean.TRUE;
+        });
+        synchronized (stateLock) {
+            for (AnchorScanState scan : anchorStates.values()) {
+                scan.leasedRadius = 0;
+            }
+        }
         // Re-apply caps to all active views and leases
         onAnchorsChanged();
         return settingsStore.toMap();
@@ -690,6 +766,8 @@ public final class RtsSandboxCoordinator implements RtsWorldBridge.WorldDirtyLis
                     if ("fixed".equals(updated.kind)) {
                         leasesToRefresh.add(scan.anchorId);
                     }
+                } else if ("fixed".equals(updated.kind) && scan.leasedRadius == 0 && scan.activeMaxRadius > 0) {
+                    leasesToRefresh.add(scan.anchorId);
                 }
             }
         }
@@ -802,21 +880,42 @@ public final class RtsSandboxCoordinator implements RtsWorldBridge.WorldDirtyLis
             int scanRadius = scan.activeMaxRadius;
             if (anchor == null || scanRadius <= 0) break;
 
-            // Entity refresh at highest active viewer Hz (up to every 150ms)
-            if (nowMs - scan.lastEntityScanMs >= 180L) {
-                scan.lastEntityScanMs = nowMs;
-                scan.latestEntities = worldBridge.scanEntitiesInCylinder(
-                    anchor.dim, anchor.x, anchor.z, scanRadius, MAX_ENTITIES_PER_PUSH);
+            // Entity refresh sliced cooperatively across ticks (up to every 180ms)
+            if (scan.entityScanInProgress || (nowMs - scan.lastEntityScanMs >= 180L)) {
+                List<RtsEntityMarker> finishedEntities = worldBridge.scanEntitiesInCylinderBudgeted(
+                    scan.anchorId, anchor.dim, anchor.x, anchor.z, scanRadius, MAX_ENTITIES_PER_PUSH, deadline);
+                if (finishedEntities != null) {
+                    scan.latestEntities = finishedEntities;
+                    scan.lastEntityScanMs = nowMs;
+                    scan.entityScanInProgress = false;
+                } else {
+                    scan.entityScanInProgress = true;
+                    break;
+                }
             }
 
-            // Pick next chunk to scan (dirty queue first, else rolling verification respecting voxelRefreshMs)
-            RtsGeometry.ChunkCoord target = popNextChunkToScan(scan, nowMs);
+            if (System.nanoTime() >= deadline) {
+                break;
+            }
+
+            // Resume any mid-chunk partial surface scan first; else pick next chunk (dirty queue first, then rolling)
+            RtsGeometry.ChunkCoord target;
+            synchronized (stateLock) {
+                target = scan.inProgressChunk;
+            }
+            if (target == null) {
+                target = popNextChunkToScan(scan, nowMs);
+            }
             if (target == null) {
                 break;
             }
 
             String ck = target.key();
             if (!worldBridge.isChunkLoaded(anchor.dim, target.cx, target.cz)) {
+                synchronized (stateLock) {
+                    scan.inProgressChunk = null;
+                }
+                worldBridge.cancelPartialScans(scan.anchorId);
                 scan.chunks.remove(ck);
                 scannedThisTick++;
                 continue;
@@ -826,12 +925,21 @@ public final class RtsSandboxCoordinator implements RtsWorldBridge.WorldDirtyLis
             int prevRev = prev != null ? prev.rev : 0;
             long prevHash = prev != null ? prev.contentHash : 0L;
 
-            RtsChunkSnapshot next = worldBridge.scanLoadedChunkSurface(
-                anchor.dim, target.cx, target.cz,
+            RtsWorldBridge.SurfaceScanStep step = worldBridge.scanLoadedChunkSurfaceStep(
+                scan.anchorId, anchor.dim, target.cx, target.cz,
                 anchor.x, anchor.z, scanRadius,
-                prevRev, prevHash, scan.palette);
-            if (next != null) {
-                scan.chunks.put(ck, next);
+                prevRev, prevHash, scan.palette, deadline);
+            if (!step.completed) {
+                synchronized (stateLock) {
+                    scan.inProgressChunk = target;
+                }
+                break; // Budget reached mid-chunk: resume from next 16-block section on next tick
+            }
+            synchronized (stateLock) {
+                scan.inProgressChunk = null;
+            }
+            if (step.snapshot != null) {
+                scan.chunks.put(ck, step.snapshot);
             } else {
                 scan.chunks.remove(ck);
             }
@@ -950,11 +1058,8 @@ public final class RtsSandboxCoordinator implements RtsWorldBridge.WorldDirtyLis
         }
 
         // 2. Drain queued Y-slice frames (D4-A) first for responsive slider feedback
-        while (!v.outboundQueue.isEmpty() && v.budgetTokens > 0) {
-            OutboundFrame frame;
-            synchronized (stateLock) {
-                frame = v.outboundQueue.pollFirst();
-            }
+        while (v.budgetTokens > 0) {
+            OutboundFrame frame = v.outboundQueue.pollFirst();
             if (frame == null) break;
             publishWithBudget(v, frame.op, frame.payload, frame.compress, frame.isLastChunk);
         }
@@ -1166,20 +1271,24 @@ public final class RtsSandboxCoordinator implements RtsWorldBridge.WorldDirtyLis
         }
         final RtsAnchorInfo anchor;
         final int targetRadius;
+        final boolean allowWorldgen;
         synchronized (stateLock) {
             AnchorScanState scan = anchorStates.get(anchorId);
             if (scan == null || scan.lastInfo == null) return;
             anchor = scan.lastInfo;
             targetRadius = scan.activeMaxRadius;
+            allowWorldgen = !anchor.virtual || scan.allowWorldgen;
             if (targetRadius <= 0 || targetRadius == scan.leasedRadius) {
                 return;
             }
             scan.leasedRadius = targetRadius;
         }
         ctx.runOnMainThread(() -> {
-            boolean persistent = anchor.hasChunkLoader && settingsStore.snapshot().allowPersistentChunkLoading;
+            boolean persistent = !anchor.virtual && anchor.hasChunkLoader
+                && settingsStore.snapshot().allowPersistentChunkLoading;
             int leaseR = persistent ? Math.max(targetRadius, anchor.radius) : targetRadius;
-            worldBridge.updateFixedNodeChunkLease(anchor.anchorId, anchor.dim, anchor.x, anchor.z, leaseR, persistent);
+            worldBridge.updateFixedNodeChunkLease(
+                anchor.anchorId, anchor.dim, anchor.x, anchor.z, leaseR, persistent, allowWorldgen);
             return Boolean.TRUE;
         });
     }
@@ -1231,6 +1340,10 @@ public final class RtsSandboxCoordinator implements RtsWorldBridge.WorldDirtyLis
         }
         scan.chunks.keySet().retainAll(validKeys);
         scan.dirtyChunkKeys.retainAll(validKeys);
+        if (radiusChanged) {
+            scan.inProgressChunk = null;
+            scan.entityScanInProgress = false;
+        }
     }
 
     private void refreshViewTierParams(ViewSession v, RtsAnchorInfo anchor, RtsSettingsStore.Data cfg) {

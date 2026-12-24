@@ -11,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 import net.minecraft.command.ICommand;
 import net.minecraft.command.ICommandManager;
@@ -21,6 +22,7 @@ import net.minecraft.server.MinecraftServer;
 import org.apache.logging.log4j.Logger;
 
 import com.general000.griddeck.core.spi.AssetRegistry;
+import com.general000.griddeck.core.util.ExtCommandUtil;
 
 /**
  * Pure-reflection bridge for AE2PatternGen ({@code com.github.ae2patterngen.*}).
@@ -34,6 +36,7 @@ public final class PatternGenBridge {
     public static final int MAX_GENERATE_LIMIT = 64;
     public static final int DEFAULT_PAGE_SIZE = 36;
     public static final int MAX_PAGE_SIZE = 100;
+    private static final Pattern STRICT_TOKEN_PATTERN = Pattern.compile("^[A-Za-z0-9._:\\-]{1,96}$");
 
     private final StoragePlusModProbe modProbe;
     private final AssetRegistry assets;
@@ -198,8 +201,8 @@ public final class PatternGenBridge {
      */
     public Map<String, Object> generatePatterns(String username, String recipeMap, String query, int requestedLimit) {
         int clampedLimit = Math.max(1, Math.min(MAX_GENERATE_LIMIT, requestedLimit > 0 ? requestedLimit : 16));
-        String cleanMap = sanitizeToken(recipeMap);
-        String cleanQuery = sanitizeToken(query);
+        String cleanMap = validateStrictToken("recipeMap", recipeMap, true);
+        String cleanQuery = validateStrictToken("query", query, false);
 
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("recipeMap", cleanMap);
@@ -210,12 +213,6 @@ public final class PatternGenBridge {
             out.put("ok", Boolean.FALSE);
             out.put("generated", Integer.valueOf(0));
             out.put("message", "AE2PatternGen 未加载");
-            return out;
-        }
-        if (cleanMap.isEmpty()) {
-            out.put("ok", Boolean.FALSE);
-            out.put("generated", Integer.valueOf(0));
-            out.put("message", "缺少有效的 recipeMap 参数");
             return out;
         }
 
@@ -238,7 +235,7 @@ public final class PatternGenBridge {
             }
         }
 
-        // Strategy 2: Safe in-game command dispatch for online player
+        // Strategy 2: Safe in-game command dispatch for online player via ExtCommandUtil
         MinecraftServer server = StoragePlusModProbe.getServerSafe();
         EntityPlayerMP player = StoragePlusModProbe.findOnlinePlayer(username);
         if (server != null && player != null) {
@@ -246,29 +243,21 @@ public final class PatternGenBridge {
             if (cmdMgr != null) {
                 String cmdName = findPatternGenCommandName(cmdMgr);
                 if (cmdName != null) {
-                    try {
-                        StringBuilder cmdLine = new StringBuilder();
-                        cmdLine.append(cmdName).append(" generate ").append(cleanMap);
-                        if (!cleanQuery.isEmpty()) {
-                            cmdLine.append(' ').append(cleanQuery);
-                        }
-                        cmdLine.append(' ').append(clampedLimit);
-                        int res = cmdMgr.executeCommand(player, cmdLine.toString());
-                        out.put("ok", Boolean.valueOf(res >= 0));
-                        out.put("generated", Integer.valueOf(Math.max(0, Math.min(clampedLimit, res))));
-                        out.put("mode", "command");
-                        out.put("command", "/" + cmdLine.toString());
-                        out.put("message", "已通过服务端命令执行样板生成（单次安全上限 " + clampedLimit + " 张）");
-                        return out;
-                    } catch (Throwable t) {
-                        if (log != null) {
-                            log.warn("[ext.storage_plus] patterngen command execution failed: {}", t.getMessage());
-                        }
-                        out.put("ok", Boolean.FALSE);
-                        out.put("generated", Integer.valueOf(0));
-                        out.put("message", "命令执行失败: " + t.getMessage());
-                        return out;
+                    StringBuilder cmdLine = new StringBuilder();
+                    cmdLine.append(cmdName).append(" generate ").append(cleanMap);
+                    if (!cleanQuery.isEmpty()) {
+                        cmdLine.append(' ').append(cleanQuery);
                     }
+                    cmdLine.append(' ').append(clampedLimit);
+                    ExtCommandUtil.CommandExecResult exec = ExtCommandUtil.execute(server, player, cmdLine.toString());
+                    out.put("ok", Boolean.valueOf(exec.ok));
+                    out.put("generated", Integer.valueOf(exec.ok ? Math.max(0, Math.min(clampedLimit, exec.resultCount)) : 0));
+                    out.put("mode", "command");
+                    out.put("command", "/" + cmdLine.toString());
+                    out.put("message", exec.ok
+                        ? "已通过服务端命令执行样板生成（单次安全上限 " + clampedLimit + " 张）"
+                        : ("命令执行失败: " + (exec.errorReason.isEmpty() ? "unknown error" : exec.errorReason)));
+                    return out;
                 }
             }
         }
@@ -604,18 +593,28 @@ public final class PatternGenBridge {
         return StoragePlusModProbe.stripColor(String.valueOf(val));
     }
 
-    private static String sanitizeToken(String raw) {
-        if (raw == null) {
+    /**
+     * Strictly validates command argument tokens against {@code ^[A-Za-z0-9._:\-]{1,96}$},
+     * rejecting whitespace and shell/command metacharacters instead of stripping them.
+     */
+    public static String validateStrictToken(String fieldName, String raw, boolean required) {
+        if (raw == null || raw.isEmpty()) {
+            if (required) {
+                throw new IllegalArgumentException("缺少必要参数: " + fieldName);
+            }
             return "";
         }
-        StringBuilder sb = new StringBuilder();
         String trimmed = raw.trim();
-        for (int i = 0; i < trimmed.length() && sb.length() < 96; i++) {
-            char c = trimmed.charAt(i);
-            if (c >= 32 && c != '\n' && c != '\r' && c != ';' && c != '|' && c != '&') {
-                sb.append(c);
+        if (trimmed.isEmpty()) {
+            if (required) {
+                throw new IllegalArgumentException("缺少必要参数: " + fieldName);
             }
+            return "";
         }
-        return sb.toString().trim();
+        if (!STRICT_TOKEN_PATTERN.matcher(trimmed).matches()) {
+            throw new IllegalArgumentException(
+                "参数 " + fieldName + " 包含非法字符（仅允许字母、数字及 . _ : -，最长 96 字符且禁止空格）");
+        }
+        return trimmed;
     }
 }

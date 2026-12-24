@@ -1,9 +1,11 @@
 package com.general000.griddeck.core.host;
 
 import java.io.File;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 
@@ -22,6 +24,7 @@ import com.general000.griddeck.core.scheduler.CoreScheduler;
 import com.general000.griddeck.core.security.SecretVault;
 import com.general000.griddeck.core.session.ClientSession;
 import com.general000.griddeck.core.session.SessionManager;
+import com.general000.griddeck.core.spi.AccessMode;
 import com.general000.griddeck.core.spi.AssetRegistry;
 import com.general000.griddeck.core.spi.BinaryMessageHandler;
 import com.general000.griddeck.core.spi.ContractRegistry;
@@ -34,6 +37,7 @@ import com.general000.griddeck.core.spi.TierLevel;
 import com.general000.griddeck.core.spi.TierRegistry;
 import com.general000.griddeck.core.spi.TopicActivityListener;
 import com.general000.griddeck.core.tier.TierGovernor;
+import com.general000.griddeck.core.util.OutboundUrlGuard;
 import com.google.gson.Gson;
 
 import io.netty.buffer.ByteBuf;
@@ -128,15 +132,28 @@ public final class ScopedContextImpl implements GridDeckContext {
 
     @Override
     public void registerHandler(String action, ExtensionMessageHandler handler) {
+        // Legacy 2-arg registration defaults to WRITE_OWNER (fail-closed for GUEST)
+        registerHandler(action, AccessMode.WRITE_OWNER, handler);
+    }
+
+    @Override
+    public void registerHandler(String action, AccessMode mode, ExtensionMessageHandler handler) {
         if (action == null || action.trim().isEmpty() || handler == null) {
             throw new IllegalArgumentException("Action and handler are required");
         }
-        container.putTextHandler(action.trim(), handler);
+        AccessMode effMode = mode == null ? AccessMode.WRITE_OWNER : mode;
+        container.putTextHandler(action.trim(), effMode, handler);
     }
 
     @Override
     public void registerBinaryHandler(BinaryMessageHandler handler) {
-        container.setBinaryHandler(handler);
+        registerBinaryHandler(AccessMode.WRITE_OWNER, handler);
+    }
+
+    @Override
+    public void registerBinaryHandler(AccessMode mode, BinaryMessageHandler handler) {
+        AccessMode effMode = mode == null ? AccessMode.WRITE_OWNER : mode;
+        container.setBinaryHandler(effMode, handler);
     }
 
     @Override
@@ -353,5 +370,60 @@ public final class ScopedContextImpl implements GridDeckContext {
             String effActor = (actor == null || actor.trim().isEmpty()) ? ("ext:" + container.id) : actor.trim();
             auditLogger.record(effCategory, effActor, "", action, target, details, true);
         }
+    }
+
+    @Override
+    public boolean canAccessNetwork(String sessionId, String networkId, boolean writeAccess) {
+        if (sessionManager == null || sessionId == null) {
+            return false;
+        }
+        ClientSession s = sessionManager.getById(sessionId);
+        if (s == null || !s.isAuthenticated()) {
+            return false;
+        }
+        return canAccessNetworkByActor(
+            s.getUsername(), s.isOp(), s.getRole(), s.getGuestOwner(), networkId, writeAccess);
+    }
+
+    @Override
+    public boolean canAccessNetworkByActor(String username, boolean isOp, String role, String guestOwner,
+        String networkId, boolean writeAccess) {
+        if (networkRegistry == null) {
+            return isOp;
+        }
+        return networkRegistry.canAccess(networkId, username, isOp, role, guestOwner, writeAccess);
+    }
+
+    @Override
+    public Set<String> listAccessibleNetworkIds(String sessionId) {
+        if (sessionManager == null || networkRegistry == null || sessionId == null) {
+            return Collections.emptySet();
+        }
+        ClientSession s = sessionManager.getById(sessionId);
+        if (s == null || !s.isAuthenticated()) {
+            return Collections.emptySet();
+        }
+        return networkRegistry.listAccessibleNetworkIds(
+            s.getUsername(), s.isOp(), s.getRole(), s.getGuestOwner());
+    }
+
+    @Override
+    public long scanCadenceMs() {
+        return config != null ? config.scanCadenceMs() : 5000L;
+    }
+
+    @Override
+    public boolean isScanningPaused() {
+        return config != null && config.isScanningPaused();
+    }
+
+    @Override
+    public List<String> outboundAllowedHosts() {
+        return config != null ? OutboundUrlGuard.parseAllowlist(config.outboundAllowedHosts) : Collections.<String>emptyList();
+    }
+
+    @Override
+    public int serverPort() {
+        return config != null ? config.port : 8090;
     }
 }

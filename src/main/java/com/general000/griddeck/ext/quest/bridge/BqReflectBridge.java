@@ -79,9 +79,27 @@ public final class BqReflectBridge implements QuestBridge {
         }
     }
 
+    private static final class GraphTopologyCache {
+        final int questCount;
+        final int lineCount;
+        final String langFingerprint;
+        final Map<UUID, LineRef> questToLine;
+        final Map<UUID, List<UUID>> reverseDependents;
+
+        GraphTopologyCache(int questCount, int lineCount, String langFingerprint,
+            Map<UUID, LineRef> questToLine, Map<UUID, List<UUID>> reverseDependents) {
+            this.questCount = questCount;
+            this.lineCount = lineCount;
+            this.langFingerprint = langFingerprint;
+            this.questToLine = questToLine;
+            this.reverseDependents = reverseDependents;
+        }
+    }
+
     private final BqApiProbe probe;
     private final AssetRegistry assets;
     private final Logger log;
+    private volatile GraphTopologyCache topologyCache;
 
     public BqReflectBridge(BqApiProbe probe, AssetRegistry assets, Logger log) {
         this.probe = probe;
@@ -190,7 +208,7 @@ public final class BqReflectBridge implements QuestBridge {
         UUID lineUuid = lineEntryFound.getKey() != null ? lineEntryFound.getKey() : parsedLineUuid;
         Object line = lineEntryFound.getValue();
         UUID playerUuid = resolvePlayerUuidInternal(playerName);
-        Map<UUID, LineRef> questToLine = buildQuestToLineIndex();
+        Map<UUID, LineRef> questToLine = getOrBuildTopologyCache().questToLine;
 
         QuestGraphData data = new QuestGraphData();
         data.lineId = lineUuid != null ? lineUuid.toString() : lineId.trim();
@@ -286,7 +304,8 @@ public final class BqReflectBridge implements QuestBridge {
             return null;
         }
         UUID playerUuid = resolvePlayerUuidInternal(playerName);
-        Map<UUID, LineRef> questToLine = buildQuestToLineIndex();
+        GraphTopologyCache topo = getOrBuildTopologyCache();
+        Map<UUID, LineRef> questToLine = topo.questToLine;
 
         QuestDetail detail = new QuestDetail();
         detail.questId = questUuid.toString();
@@ -329,18 +348,14 @@ public final class BqReflectBridge implements QuestBridge {
             detail.prereqDetails.add(buildExternalPrereq(reqUuid, playerUuid, questToLine));
         }
 
-        // Reverse edges: dependents (quests that require THIS quest as a prerequisite)
+        // Reverse edges: O(deg) lookup from cached reverseDependents map (zero 3,500+ full scan!)
         List<QuestExternalPrereq> sameLineDeps = new ArrayList<QuestExternalPrereq>();
         List<QuestExternalPrereq> otherLineDeps = new ArrayList<QuestExternalPrereq>();
-        Set<UUID> seenDep = new LinkedHashSet<UUID>();
-        for (Map.Entry<UUID, Object> qEntry : getAllQuests()) {
-            UUID otherUuid = qEntry.getKey();
-            Object otherQuest = qEntry.getValue();
-            if (otherUuid == null || otherQuest == null || otherUuid.equals(questUuid)) continue;
-            if (seenDep.contains(otherUuid)) continue;
-            List<UUID> otherReqs = readQuestRequirements(otherQuest);
-            if (otherReqs.contains(questUuid)) {
-                seenDep.add(otherUuid);
+        List<UUID> depUuids = topo.reverseDependents.get(questUuid);
+        if (depUuids != null) {
+            for (int i = 0; i < depUuids.size(); i++) {
+                UUID otherUuid = depUuids.get(i);
+                if (otherUuid == null || otherUuid.equals(questUuid)) continue;
                 QuestExternalPrereq dep = buildExternalPrereq(otherUuid, playerUuid, questToLine);
                 if (currentLineRef != null && currentLineRef.lineId.equals(dep.lineId)) {
                     sameLineDeps.add(dep);
@@ -450,6 +465,7 @@ public final class BqReflectBridge implements QuestBridge {
             res.message = "已勾选完成复选框任务";
             return res;
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             log.warn("[ext.quest] markCheckboxComplete failed for quest={}", questId, t);
             return QuestTaskApplyResult.failure("复选框提交失败: " + t.getMessage());
         }
@@ -530,6 +546,7 @@ public final class BqReflectBridge implements QuestBridge {
             res.message = "AE 库存校验通过，已标记检测任务完成（未消耗物品）";
             return res;
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             log.warn("[ext.quest] markDetectTaskComplete failed for quest={}", questId, t);
             return QuestTaskApplyResult.failure("检测任务完成失败: " + t.getMessage());
         }
@@ -708,6 +725,7 @@ public final class BqReflectBridge implements QuestBridge {
                 : "BetterQuesting 拒绝了提交的物品/流体，未消耗部分将立即退回 AE";
             return res;
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             log.warn("[ext.quest] submitTaskOnMainThread error for quest={} task={}", questId, Integer.valueOf(taskIndex), t);
             res.ok = false;
             res.message = "提交任务发生异常: " + t.getMessage();
@@ -740,9 +758,104 @@ public final class BqReflectBridge implements QuestBridge {
             syncPartyAndPlayer(playerUuid, questUuid);
             return true;
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             log.warn("[ext.quest] markQuestClaimed failed for quest={}", questId, t);
             return false;
         }
+    }
+
+    @Override
+    public boolean unclaimQuestAndSyncPartyOnMainThread(String questId, String playerName) {
+        if (!isAvailable()) {
+            return false;
+        }
+        UUID questUuid = parseUuid(questId);
+        UUID playerUuid = resolvePlayerUuidInternal(playerName);
+        if (questUuid == null || playerUuid == null) {
+            return false;
+        }
+        Object quest = getQuestByUuid(questUuid);
+        if (quest == null) {
+            return false;
+        }
+        try {
+            if (probe.mQuestGetCompletionInfo != null && probe.mQuestSetCompletionInfo != null) {
+                Object rawInfo = probe.mQuestGetCompletionInfo.invoke(quest, playerUuid);
+                if (rawInfo instanceof NBTTagCompound) {
+                    NBTTagCompound tag = (NBTTagCompound) ((NBTTagCompound) rawInfo).copy();
+                    tag.setBoolean("claimed", false);
+                    tag.setLong("timestamp", 0L);
+                    probe.mQuestSetCompletionInfo.invoke(quest, playerUuid, tag);
+                    syncPartyAndPlayer(playerUuid, questUuid);
+                    return !invokeBool(probe.mQuestHasClaimed, quest, true, playerUuid);
+                }
+            }
+            if (probe.mQuestSetClaimed != null) {
+                probe.mQuestSetClaimed.invoke(quest, playerUuid, Long.valueOf(-1L));
+                syncPartyAndPlayer(playerUuid, questUuid);
+                return !invokeBool(probe.mQuestHasClaimed, quest, true, playerUuid);
+            }
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            if (log != null) {
+                log.warn("[ext.quest] unclaimQuestAndSyncParty failed for quest={}", questId, t);
+            }
+        }
+        return false;
+    }
+
+    @Override
+    public boolean areSamePartyOnMainThread(String playerA, String playerB) {
+        if (playerA == null || playerB == null || playerA.trim().isEmpty() || playerB.trim().isEmpty()) {
+            return false;
+        }
+        if (playerA.trim().equalsIgnoreCase(playerB.trim())) {
+            return true;
+        }
+        if (!isAvailable() || probe.partyManagerInstance == null || probe.mPartyGetParty == null) {
+            return false;
+        }
+        UUID uuidA = resolvePlayerUuidInternal(playerA);
+        UUID uuidB = resolvePlayerUuidInternal(playerB);
+        if (uuidA == null || uuidB == null) {
+            return false;
+        }
+        if (uuidA.equals(uuidB)) {
+            return true;
+        }
+        try {
+            Object partyRaw = probe.mPartyGetParty.invoke(probe.partyManagerInstance, uuidA);
+            Object party = unwrapParty(partyRaw);
+            if (party == null) {
+                return false;
+            }
+            Method mGetMembers = BqApiProbe.findMethod(party.getClass(), "getMembers");
+            Method mGetStatus = BqApiProbe.findMethod(party.getClass(), "getStatus", UUID.class);
+            if (mGetMembers == null) {
+                return false;
+            }
+            Object rawMembers = mGetMembers.invoke(party);
+            if (!(rawMembers instanceof Iterable)) {
+                return false;
+            }
+            for (Object item : (Iterable<?>) rawMembers) {
+                if (uuidB.equals(item)) {
+                    if (mGetStatus != null) {
+                        Object status = mGetStatus.invoke(party, uuidB);
+                        if (status != null && "INVITE".equalsIgnoreCase(String.valueOf(status))) {
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+            }
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            if (log != null) {
+                log.debug("[ext.quest] areSamePartyOnMainThread check failed: {}", t.getMessage());
+            }
+        }
+        return false;
     }
 
     @Override
@@ -761,7 +874,9 @@ public final class BqReflectBridge implements QuestBridge {
                     return ((Collection<?>) set).size();
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
         return 0;
     }
 
@@ -903,7 +1018,9 @@ public final class BqReflectBridge implements QuestBridge {
                         }
                     }
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
         }
 
         // Check BetterQuesting's own NameCache if available (handles offline players accurately)
@@ -913,7 +1030,9 @@ public final class BqReflectBridge implements QuestBridge {
                 if (u instanceof UUID) {
                     return (UUID) u;
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
         }
 
         if (server != null) {
@@ -924,7 +1043,9 @@ public final class BqReflectBridge implements QuestBridge {
                         return gp.getId();
                     }
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
         }
 
         // Deterministic offline player UUID fallback
@@ -949,7 +1070,9 @@ public final class BqReflectBridge implements QuestBridge {
                     }
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
         return null;
     }
 
@@ -965,7 +1088,9 @@ public final class BqReflectBridge implements QuestBridge {
                 if (decoded instanceof UUID) {
                     return (UUID) decoded;
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
         }
         return null;
     }
@@ -974,7 +1099,8 @@ public final class BqReflectBridge implements QuestBridge {
         if (questUuid == null || probe.mQuestDbGet == null) return null;
         try {
             return probe.mQuestDbGet.invoke(probe.questDatabaseInstance, questUuid);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return null;
         }
     }
@@ -1010,6 +1136,7 @@ public final class BqReflectBridge implements QuestBridge {
                 }
             }
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (log != null) {
                 log.warn("[ext.quest] Failed reading QuestDatabase entries", t);
             }
@@ -1048,6 +1175,7 @@ public final class BqReflectBridge implements QuestBridge {
                 }
             }
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             log.warn("[ext.quest] Failed reading QuestLineDatabase entries", t);
         }
         return out;
@@ -1060,7 +1188,9 @@ public final class BqReflectBridge implements QuestBridge {
                 if (found != null) {
                     return new AbstractMap.SimpleImmutableEntry<UUID, Object>(lineUuid, found);
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
         }
         for (Map.Entry<UUID, Object> e : getOrderedQuestLines()) {
             if (lineUuid != null && lineUuid.equals(e.getKey())) {
@@ -1088,7 +1218,9 @@ public final class BqReflectBridge implements QuestBridge {
                     }
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
         return out;
     }
 
@@ -1110,6 +1242,45 @@ public final class BqReflectBridge implements QuestBridge {
             }
         }
         return map;
+    }
+
+    private GraphTopologyCache getOrBuildTopologyCache() {
+        int qCount = getTotalQuestCountOnMainThread();
+        List<Map.Entry<UUID, Object>> orderedLines = getOrderedQuestLines();
+        int lCount = orderedLines.size();
+        String langFp = assets != null ? String.valueOf(assets.translationFingerprint()) : "";
+
+        GraphTopologyCache existing = this.topologyCache;
+        if (existing != null
+            && existing.questCount == qCount
+            && existing.lineCount == lCount
+            && existing.langFingerprint.equals(langFp)) {
+            return existing;
+        }
+
+        Map<UUID, LineRef> qToLine = buildQuestToLineIndex();
+        Map<UUID, List<UUID>> revDeps = new HashMap<UUID, List<UUID>>();
+        for (Map.Entry<UUID, Object> qEntry : getAllQuests()) {
+            UUID dependentUuid = qEntry.getKey();
+            Object dependentQuest = qEntry.getValue();
+            if (dependentUuid == null || dependentQuest == null) continue;
+            List<UUID> reqs = readQuestRequirements(dependentQuest);
+            for (int i = 0; i < reqs.size(); i++) {
+                UUID prereqUuid = reqs.get(i);
+                if (prereqUuid == null || prereqUuid.equals(dependentUuid)) continue;
+                List<UUID> list = revDeps.get(prereqUuid);
+                if (list == null) {
+                    list = new ArrayList<UUID>(4);
+                    revDeps.put(prereqUuid, list);
+                }
+                if (!list.contains(dependentUuid)) {
+                    list.add(dependentUuid);
+                }
+            }
+        }
+        GraphTopologyCache rebuilt = new GraphTopologyCache(qCount, lCount, langFp, qToLine, revDeps);
+        this.topologyCache = rebuilt;
+        return rebuilt;
     }
 
     private QuestExternalPrereq buildExternalPrereq(UUID reqUuid, UUID playerUuid, Map<UUID, LineRef> questToLine) {
@@ -1192,7 +1363,9 @@ public final class BqReflectBridge implements QuestBridge {
                                 if (status != null && "INVITE".equalsIgnoreCase(String.valueOf(status))) {
                                     continue;
                                 }
-                            } catch (Throwable ignored) {}
+                            } catch (Throwable t) {
+                                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+                            }
                         }
                         String memberName = resolvePlayerNameFromUuid(memberUuid);
                         if (memberName != null && !memberName.isEmpty() && seen.add(memberName)) {
@@ -1202,6 +1375,7 @@ public final class BqReflectBridge implements QuestBridge {
                 }
             }
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (log != null) {
                 log.debug("[ext.quest] Party info lookup skipped: {}", t.getMessage());
             }
@@ -1234,7 +1408,9 @@ public final class BqReflectBridge implements QuestBridge {
                         return s;
                     }
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
         }
         EntityPlayerMP mp = findOnlinePlayer(uuid);
         if (mp != null) {
@@ -1249,7 +1425,9 @@ public final class BqReflectBridge implements QuestBridge {
                         return gp.getName().trim();
                     }
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
         }
         return uuid.toString();
     }
@@ -1279,7 +1457,9 @@ public final class BqReflectBridge implements QuestBridge {
                         if (!en.isEmpty() && !en.equalsIgnoreCase(loc)) {
                             sb.append(' ').append(en);
                         }
-                    } catch (Throwable ignored) {}
+                    } catch (Throwable t) {
+                        if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+                    }
                     String ore = readBigStackOreDict(bigObj);
                     if (!ore.isEmpty()) sb.append(' ').append(ore);
                 }
@@ -1302,7 +1482,9 @@ public final class BqReflectBridge implements QuestBridge {
                         if (!en.isEmpty() && !en.equalsIgnoreCase(loc)) {
                             sb.append(' ').append(en);
                         }
-                    } catch (Throwable ignored) {}
+                    } catch (Throwable t) {
+                        if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+                    }
                 }
             }
         }
@@ -1504,6 +1686,9 @@ public final class BqReflectBridge implements QuestBridge {
         req.remaining = Math.max(0L, req.required - req.progress);
         req.unit = "mB";
         req.hasNbt = hasNbt;
+        if (hasNbt) {
+            req.nbtBase64 = serializeNbtCompoundBase64(fs.tag);
+        }
         req.displayName = resolveFluidDisplayName(fs, fluid, iconKey, fluidName);
         return req;
     }
@@ -1518,7 +1703,9 @@ public final class BqReflectBridge implements QuestBridge {
                     exact.stackSize = 1;
                     return exact;
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
         }
         if (in.key != null && !in.key.trim().isEmpty()) {
             ItemStack parsed = parseItemKeyToStack(in.key.trim());
@@ -1552,7 +1739,14 @@ public final class BqReflectBridge implements QuestBridge {
             String fluidName = hash >= 0 ? rest.substring(0, hash) : rest;
             Fluid fluid = FluidRegistry.getFluid(fluidName);
             if (fluid != null) {
-                return new FluidStack(fluid, 1);
+                FluidStack fs = new FluidStack(fluid, 1);
+                if (in.nbtBase64 != null && !in.nbtBase64.trim().isEmpty()) {
+                    NBTTagCompound tag = deserializeNbtCompoundBase64(in.nbtBase64);
+                    if (tag != null) {
+                        fs.tag = tag;
+                    }
+                }
+                return fs;
             }
         }
         return null;
@@ -1569,7 +1763,9 @@ public final class BqReflectBridge implements QuestBridge {
         if (probe.mRetrievalSetComplete != null) {
             try {
                 probe.mRetrievalSetComplete.invoke(task, playerUuid);
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
         }
     }
 
@@ -1585,7 +1781,9 @@ public final class BqReflectBridge implements QuestBridge {
         if (probe.mFluidSetComplete != null) {
             try {
                 probe.mFluidSetComplete.invoke(task, playerUuid);
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
         }
     }
 
@@ -1626,6 +1824,7 @@ public final class BqReflectBridge implements QuestBridge {
             probe.mQuestSetComplete.invoke(quest, playerUuid, Long.valueOf(System.currentTimeMillis()));
             return true;
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             log.warn("[ext.quest] Failed invoking quest.setComplete for {}", questUuid, t);
             return false;
         }
@@ -1648,6 +1847,7 @@ public final class BqReflectBridge implements QuestBridge {
                 }
             }
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (log != null) {
                 log.debug("[ext.quest] Party sync skipped/failed: {}", t.getMessage());
             }
@@ -1665,6 +1865,7 @@ public final class BqReflectBridge implements QuestBridge {
                 }
             }
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (log != null) {
                 log.debug("[ext.quest] NetQuestSync skipped/failed: {}", t.getMessage());
             }
@@ -1682,7 +1883,9 @@ public final class BqReflectBridge implements QuestBridge {
                 Object v = mVal.invoke(partyRaw);
                 if (v != null) return v;
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
         return partyRaw;
     }
 
@@ -1765,7 +1968,9 @@ public final class BqReflectBridge implements QuestBridge {
             String unloc = null;
             try {
                 unloc = base.getUnlocalizedName();
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
             if (unloc != null && !unloc.trim().isEmpty()) {
                 String cleanUnloc = unloc.trim();
                 String trDot = assets.translate(cleanUnloc + ".name");
@@ -1782,7 +1987,9 @@ public final class BqReflectBridge implements QuestBridge {
         if (base != null) {
             try {
                 displayName = stripColorCodes(base.getDisplayName());
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
         }
         return !displayName.isEmpty() ? displayName : (reg != null ? reg : "");
     }
@@ -1810,11 +2017,15 @@ public final class BqReflectBridge implements QuestBridge {
             String unloc = null;
             try {
                 unloc = fs != null ? fluid.getUnlocalizedName(fs) : fluid.getUnlocalizedName();
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
             if (unloc == null || unloc.trim().isEmpty()) {
                 try {
                     unloc = fluid.getUnlocalizedName();
-                } catch (Throwable ignored) {}
+                } catch (Throwable t) {
+                    if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+                }
             }
             if (unloc != null && !unloc.trim().isEmpty()) {
                 String cleanUnloc = unloc.trim();
@@ -1842,7 +2053,9 @@ public final class BqReflectBridge implements QuestBridge {
             } else if (fluid != null) {
                 displayName = stripColorCodes(fluid.getLocalizedName());
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
         return !displayName.isEmpty() ? displayName : (fluidName != null ? fluidName : "");
     }
 
@@ -1855,7 +2068,9 @@ public final class BqReflectBridge implements QuestBridge {
             try {
                 Object res = probe.mBigStackGetBaseStack.invoke(bigStackObj);
                 if (res instanceof ItemStack) return (ItemStack) res;
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
         }
         return null;
     }
@@ -1869,7 +2084,9 @@ public final class BqReflectBridge implements QuestBridge {
             try {
                 int sz = probe.fBigStackSize.getInt(bigStackObj);
                 if (sz > 0) return sz;
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
         }
         ItemStack base = extractBaseItemStack(bigStackObj);
         return base != null && base.stackSize > 0 ? base.stackSize : 1;
@@ -1886,7 +2103,9 @@ public final class BqReflectBridge implements QuestBridge {
                 Object o = probe.fBigStackOreDict.get(bigStackObj);
                 if (o != null) return String.valueOf(o).trim();
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
         return "";
     }
 
@@ -1943,7 +2162,9 @@ public final class BqReflectBridge implements QuestBridge {
                     }
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
         return out;
     }
 
@@ -1951,7 +2172,8 @@ public final class BqReflectBridge implements QuestBridge {
         if (m == null || target == null) return null;
         try {
             return m.invoke(target);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return null;
         }
     }
@@ -1960,7 +2182,8 @@ public final class BqReflectBridge implements QuestBridge {
         if (mGetProp == null || target == null || propKey == null) return null;
         try {
             return mGetProp.invoke(target, propKey);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return null;
         }
     }
@@ -1985,7 +2208,8 @@ public final class BqReflectBridge implements QuestBridge {
         try {
             Object val = m.invoke(target, args);
             return val instanceof Boolean ? ((Boolean) val).booleanValue() : def;
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return def;
         }
     }
@@ -1994,7 +2218,8 @@ public final class BqReflectBridge implements QuestBridge {
         if (f == null || target == null) return def;
         try {
             return f.getBoolean(target);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return def;
         }
     }
@@ -2006,7 +2231,9 @@ public final class BqReflectBridge implements QuestBridge {
             if (val instanceof List) {
                 return (List<?>) val;
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
         return Collections.emptyList();
     }
 
@@ -2017,7 +2244,9 @@ public final class BqReflectBridge implements QuestBridge {
             if (val instanceof int[]) {
                 return (int[]) val;
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
         return null;
     }
 
@@ -2029,7 +2258,9 @@ public final class BqReflectBridge implements QuestBridge {
                 Object v = m.invoke(obj);
                 if (v != null) return String.valueOf(v);
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
         return "";
     }
 
@@ -2063,10 +2294,32 @@ public final class BqReflectBridge implements QuestBridge {
             one.stackSize = 1;
             NBTTagCompound tag = new NBTTagCompound();
             one.writeToNBT(tag);
+            return serializeNbtCompoundBase64(tag);
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            return null;
+        }
+    }
+
+    private static String serializeNbtCompoundBase64(NBTTagCompound tag) {
+        if (tag == null) return null;
+        try {
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
             CompressedStreamTools.writeCompressed(tag, bos);
             return Base64.getEncoder().encodeToString(bos.toByteArray());
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            return null;
+        }
+    }
+
+    private static NBTTagCompound deserializeNbtCompoundBase64(String b64) {
+        if (b64 == null || b64.trim().isEmpty()) return null;
+        try {
+            byte[] bytes = Base64.getDecoder().decode(b64.trim());
+            return CompressedStreamTools.readCompressed(new ByteArrayInputStream(bytes));
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return null;
         }
     }
@@ -2078,11 +2331,15 @@ public final class BqReflectBridge implements QuestBridge {
             if (uid != null && uid.modId != null && uid.name != null) {
                 return uid.modId + ":" + uid.name;
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
         try {
             String name = Item.itemRegistry.getNameForObject(item);
             if (name != null && !name.isEmpty()) return name;
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
         return "unknown:item";
     }
 
@@ -2147,7 +2404,9 @@ public final class BqReflectBridge implements QuestBridge {
                     return tr;
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
         return null;
     }
 

@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
+import { formatCompact } from '../../core/format';
 import { socket } from '../../core/GridDeckSocket';
 import { PanelProps } from '../../core/panelRegistry';
+import { asArr, asNum, asRec, asStr } from '../../core/parse';
+import { usePolling } from '../../core/usePolling';
 import { Icon } from '../../shell/icons';
 
 type GtsrTab = 'hubs' | 'drills' | 'clusters' | 'tcds';
@@ -129,38 +132,20 @@ interface GtsrOverviewData {
   tcds: TcdsRow[];
 }
 
-function asRec(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
-}
-
-function asArr(v: unknown): unknown[] {
-  return Array.isArray(v) ? v : [];
-}
-
-function asStr(v: unknown, def = ''): string {
-  return v === null || v === undefined ? def : String(v);
-}
-
-function asNum(v: unknown, def = 0): number {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (typeof v === 'string' && v.trim() !== '') {
-    const n = Number(v);
-    if (Number.isFinite(n)) return n;
-  }
-  return def;
-}
-
 function coordId(dim: number, x: number, y: number, z: number): string {
   return `${dim}:${x}:${y}:${z}`;
 }
 
-function formatFluid(n: number): string {
-  if (!Number.isFinite(n)) return '0';
-  const abs = Math.abs(n);
-  if (abs >= 1e9) return `${(n / 1e9).toFixed(2)}G`;
-  if (abs >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
-  if (abs >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
-  return String(Math.round(n));
+function isGtsrUnavailableError(message: string): boolean {
+  const m = message.toLowerCase();
+  return (
+    m.includes('unknown_type') ||
+    m.includes('unknown_action') ||
+    m.includes('ext_unavailable') ||
+    m.includes('extension_unavailable') ||
+    m.includes('not_enabled') ||
+    m.includes('waiting_dep')
+  );
 }
 
 function parseOverview(payload: unknown): GtsrOverviewData {
@@ -335,6 +320,7 @@ export default function GtsrHubPanel(props: PanelProps) {
   const [query, setQuery] = useState('');
   const [data, setData] = useState<GtsrOverviewData>(() => parseOverview({}));
   const [loading, setLoading] = useState(false);
+  const [extAbsent, setExtAbsent] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
   const [err, setErr] = useState('');
@@ -357,19 +343,28 @@ export default function GtsrHubPanel(props: PanelProps) {
       const res = await socket.request('ext.gtsr.overview', { payload: {} }, 7000);
       const parsed = parseOverview(res.payload);
       setData(parsed);
+      setExtAbsent(false);
       setErr('');
     } catch (e) {
-      setErr((e as Error).message);
+      const msg = (e as Error).message || '';
+      if (isGtsrUnavailableError(msg)) {
+        setExtAbsent(true);
+      }
+      setErr(msg);
     } finally {
       if (!silent) setLoading(false);
     }
   }
 
   useEffect(() => {
-    refresh(false);
-    const timer = window.setInterval(() => refresh(true), 5000);
-    return () => window.clearInterval(timer);
+    void refresh(false);
   }, []);
+
+  usePolling(() => refresh(true), 5000, {
+    enabled: !extAbsent,
+    immediate: false,
+    socket
+  });
 
   async function sendHubAction(
     hub: HubArrayRow,
@@ -710,7 +705,7 @@ export default function GtsrHubPanel(props: PanelProps) {
                     <div class="row" style="justify-content:space-between;font-size:0.88rem;margin-bottom:4px">
                       <span class="muted">{isEn ? 'Buffer Storage' : '枢纽总储量'}</span>
                       <span class="mono-sm">
-                        {formatFluid(hub.stored)} / {formatFluid(hub.capacity)} L ({fillPct}%)
+                        {formatCompact(hub.stored)} / {formatCompact(hub.capacity)} L ({fillPct}%)
                       </span>
                     </div>
                     <div class="ae-progress-track">
@@ -831,7 +826,7 @@ export default function GtsrHubPanel(props: PanelProps) {
                                       </button>
                                     </div>
                                   ) : (
-                                    <span class="mono-sm" style="font-size:0.85rem">{formatFluid(node.rate)}</span>
+                                    <span class="mono-sm" style="font-size:0.85rem">{formatCompact(node.rate)}</span>
                                   )}
                                 </td>
                                 <td>
@@ -868,7 +863,7 @@ export default function GtsrHubPanel(props: PanelProps) {
                                     </div>
                                   ) : (
                                     <span class="mono-sm" style="font-size:0.85rem">
-                                      {formatFluid(node.stored)} / {formatFluid(node.capacity)}
+                                      {formatCompact(node.stored)} / {formatCompact(node.capacity)}
                                     </span>
                                   )}
                                 </td>
@@ -1110,8 +1105,8 @@ export default function GtsrHubPanel(props: PanelProps) {
                           </div>
                         </td>
                         <td class="mono-sm" style="font-size:0.85rem">
-                          <div>{formatFluid(c.steamPerSec)} L/s</div>
-                          <div class="muted">{formatFluid(c.lubePerSec)} L/s</div>
+                          <div>{formatCompact(c.steamPerSec)} L/s</div>
+                          <div class="muted">{formatCompact(c.lubePerSec)} L/s</div>
                         </td>
                         <td class="mono-sm c-cyan" style="font-size:0.88rem">
                           {c.orePerSec.toFixed(1)} {isEn ? 'ore/s' : '矿/秒'}
@@ -1225,11 +1220,11 @@ export default function GtsrHubPanel(props: PanelProps) {
                     </div>
                     <div class="gd-kpi-mini">
                       <div class="muted" style="font-size:0.85rem">{isEn ? 'Steam Buffer' : '致密蒸汽缓存'}</div>
-                      <div class="gd-kpi-val" style="font-size:1.15rem">{formatFluid(t.steamBuffer)} L</div>
+                      <div class="gd-kpi-val" style="font-size:1.15rem">{formatCompact(t.steamBuffer)} L</div>
                     </div>
                     <div class="gd-kpi-mini">
                       <div class="muted" style="font-size:0.85rem">{isEn ? 'Output Equiv.' : '蒸汽当量输出'}</div>
-                      <div class="gd-kpi-val c-ok" style="font-size:1.15rem">{formatFluid(t.outputEquivalent)}</div>
+                      <div class="gd-kpi-val c-ok" style="font-size:1.15rem">{formatCompact(t.outputEquivalent)}</div>
                     </div>
                   </div>
 

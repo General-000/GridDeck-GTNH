@@ -2,6 +2,7 @@ package com.general000.griddeck.ext.tst.bridge;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -10,13 +11,13 @@ import java.util.Map;
 
 import org.apache.logging.log4j.Logger;
 
+import com.general000.griddeck.core.util.ExtReflectUtil;
 import com.general000.griddeck.ext.tst.model.DysonGalaxyEntry;
 import com.general000.griddeck.ext.tst.model.TstBridgeSnapshot;
 import com.general000.griddeck.ext.tst.model.TstGalaxyCatalog;
 import com.general000.griddeck.ext.tst.model.WirelessComputationEntry;
 
 import cpw.mods.fml.common.Loader;
-import cpw.mods.fml.common.ModContainer;
 
 /**
  * Pure-reflection bridge for Twist Space Technology ({@code TwistSpaceTechnology-0.8.3.jar}).
@@ -366,6 +367,10 @@ public final class TstReflectBridge implements TstBridge {
     private static WirelessComputationEntry readWirelessPacketReflectively(PacketAccessor acc, String teamId,
         Object packetObj, Map<String, String> teamNameMap, Map<String, String> uuidNameMap) {
         String pktTeam = asCleanString(readMember(packetObj, acc.fTeamName, acc.mGetTeamName));
+        String ownerName = firstNonBlank(
+            uuidNameMap != null ? uuidNameMap.get(teamId) : null,
+            pktTeam,
+            teamId);
         String teamName = firstNonBlank(
             teamNameMap != null ? teamNameMap.get(teamId) : null,
             uuidNameMap != null ? uuidNameMap.get(teamId) : null,
@@ -403,6 +408,7 @@ public final class TstReflectBridge implements TstBridge {
         WirelessComputationEntry entry = new WirelessComputationEntry();
         entry.teamId = teamId;
         entry.teamName = teamName;
+        entry.ownerName = ownerName;
         entry.wirelessEnabled = wirelessEnabled;
         entry.astralArrayActive = astralActive;
         entry.latestActivatedAstralArray = astralValue;
@@ -534,12 +540,19 @@ public final class TstReflectBridge implements TstBridge {
         return 0L;
     }
 
-    static BigInteger extractBigInteger(Object val) {
+    public static BigInteger extractBigInteger(Object val) {
         if (val == null) {
             return BigInteger.ZERO;
         }
         if (val instanceof BigInteger) {
             return (BigInteger) val;
+        }
+        if (val instanceof BigDecimal) {
+            return ((BigDecimal) val).toBigInteger();
+        }
+        if (val instanceof Double || val instanceof Float) {
+            double d = ((Number) val).doubleValue();
+            return Double.isFinite(d) ? BigDecimal.valueOf(d).toBigInteger() : BigInteger.ZERO;
         }
         if (val instanceof Number) {
             return BigInteger.valueOf(((Number) val).longValue());
@@ -607,21 +620,14 @@ public final class TstReflectBridge implements TstBridge {
     }
 
     public static String detectTstModVersion() {
-        try {
-            Loader loader = Loader.instance();
-            if (loader != null) {
-                Map<String, ModContainer> mods = loader.getIndexedModList();
-                if (mods != null) {
-                    ModContainer mc = mods.get(TST_MOD_ID);
-                    if (mc != null && mc.getVersion() != null && !mc.getVersion().trim().isEmpty()) {
-                        return mc.getVersion().trim();
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
+        String ver = ExtReflectUtil.detectModVersion(TST_MOD_ID);
+        if (ver != null && !ver.isEmpty()) {
+            return ver;
+        }
         try {
             return Loader.isModLoaded(TST_MOD_ID) ? "unknown" : "not_loaded";
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return "not_loaded";
         }
     }
@@ -855,79 +861,23 @@ public final class TstReflectBridge implements TstBridge {
     }
 
     private static Class<?> loadClass(String name) {
-        try {
-            return Class.forName(name);
-        } catch (Throwable ignored) {
-            return null;
-        }
+        return ExtReflectUtil.loadClass(name);
     }
 
     private static Field findFirstField(Class<?> cls, String... names) {
-        if (cls == null) {
-            return null;
-        }
-        for (int i = 0; i < names.length; i++) {
-            Field f = findField(cls, names[i]);
-            if (f != null) {
-                return f;
-            }
-        }
-        return null;
+        return ExtReflectUtil.findFieldAny(cls, names);
     }
 
     private static Field findField(Class<?> cls, String name) {
-        if (cls == null || name == null) {
-            return null;
-        }
-        try {
-            Field f = cls.getField(name);
-            f.setAccessible(true);
-            return f;
-        } catch (Throwable ignored) {}
-        Class<?> cur = cls;
-        while (cur != null && cur != Object.class) {
-            try {
-                Field f = cur.getDeclaredField(name);
-                f.setAccessible(true);
-                return f;
-            } catch (Throwable ignored) {}
-            cur = cur.getSuperclass();
-        }
-        return null;
+        return ExtReflectUtil.findField(cls, name);
     }
 
     private static Method findFirstMethod(Class<?> cls, String... names) {
-        if (cls == null) {
-            return null;
-        }
-        for (int i = 0; i < names.length; i++) {
-            Method m = findMethod(cls, names[i]);
-            if (m != null) {
-                return m;
-            }
-        }
-        return null;
+        return ExtReflectUtil.findMethodAny(cls, names);
     }
 
     private static Method findMethod(Class<?> cls, String name, Class<?>... params) {
-        if (cls == null || name == null) {
-            return null;
-        }
-        try {
-            Method m = cls.getMethod(name, params);
-            m.setAccessible(true);
-            return m;
-        } catch (Throwable ignored) {}
-        Class<?> cur = cls;
-        while (cur != null && cur != Object.class) {
-            try {
-                Method m = cur.getDeclaredMethod(name, params);
-                m.setAccessible(true);
-                return m;
-            } catch (Throwable ignored) {}
-            cur = cur.getSuperclass();
-        }
-        return null;
+        return ExtReflectUtil.findMethod(cls, name, params);
     }
 
     private static long clampBigToLong(BigInteger bi) {

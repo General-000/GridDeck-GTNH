@@ -90,6 +90,10 @@ export function Icon({ name, size = 16 }: IconProps): VNode {
       return <svg {...common}><circle cx="12" cy="12" r="8" /><path d="M12 12l3.5-3.5" /><path d="M8 21h8M12 2v2M4 12H2M22 12h-2" /></svg>;
     case 'dh':
       return <svg {...common}><path d="M2 18l6-9 4 6 3-4 7 7H2z" /><circle cx="17.5" cy="6.5" r="1.8" /></svg>;
+    case 'menu':
+      return <svg {...common}><line x1="3" y1="6" x2="21" y2="6" /><line x1="3" y1="12" x2="21" y2="12" /><line x1="3" y1="18" x2="21" y2="18" /></svg>;
+    case 'close':
+      return <svg {...common}><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>;
     default:
       return <svg {...common}><circle cx="12" cy="12" r="8" /></svg>;
   }

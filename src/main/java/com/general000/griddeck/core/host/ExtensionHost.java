@@ -35,6 +35,10 @@ import com.general000.griddeck.core.tier.TierGovernor;
 /**
  * Extension discovery, preInit block-retaining registration, dependency resolution with {@code WAITING_DEP}
  * automatic recovery, bulkhead exception isolation, circuit-breaker management, and admin lifecycle control.
+ *
+ * <p>Lock discipline: internal state mutations hold {@code stateLock} briefly; extension lifecycle callbacks
+ * ({@code onEnable}/{@code onDisable}/{@code onServerStopping}) and {@link StateListener} broadcasts NEVER
+ * run while holding {@code stateLock} or the fault-sink monitor, preventing lock-inversion deadlocks.
  */
 public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
 
@@ -75,6 +79,18 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
         }
     }
 
+    private static final class StateEvent {
+        final String extId;
+        final ExtensionState next;
+        final String reason;
+
+        StateEvent(String extId, ExtensionState next, String reason) {
+            this.extId = extId;
+            this.next = next;
+            this.reason = reason;
+        }
+    }
+
     private final int coreApiVersion;
     private final Logger log;
     private final CoreConfig config;
@@ -88,6 +104,7 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
     private volatile SecretVault secretVault;
     private volatile AuditLogger auditLogger;
 
+    private final Object stateLock = new Object();
     private final Map<String, ExtensionContainer> containers = new ConcurrentHashMap<String, ExtensionContainer>();
     private final Map<String, BridgeHealthEntry> bridgeHealth = new ConcurrentHashMap<String, BridgeHealthEntry>();
     private final List<String> discoveryOrder = new ArrayList<String>();
@@ -109,6 +126,8 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
 
         this.scheduler.setFaultSink(this);
         this.contractBus.setFaultSink(this);
+        this.sessionManager.setFaultSink(this);
+        this.tierGovernor.setFaultSink(this);
         this.contractBus.setOnContractProvided(contractKey -> reevaluateWaitingDeps());
     }
 
@@ -199,6 +218,7 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
         try {
             return modLoadedChecker.test(modId.trim());
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return false;
         }
     }
@@ -207,6 +227,7 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
         try {
             return Loader.isModLoaded(modId);
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return false;
         }
     }
@@ -214,7 +235,7 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
     /**
      * Discovers extensions via ServiceLoader.
      */
-    public synchronized void discoverFromServiceLoader(ClassLoader classLoader) {
+    public void discoverFromServiceLoader(ClassLoader classLoader) {
         ServiceLoader<GridDeckExtension> loader = ServiceLoader.load(GridDeckExtension.class, classLoader);
         List<GridDeckExtension> found = new ArrayList<GridDeckExtension>();
         for (GridDeckExtension ext : loader) {
@@ -226,36 +247,38 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
     /**
      * Registers a supplied list of extensions (used directly by unit tests and {@link #discoverFromServiceLoader}).
      */
-    public synchronized void discoverExtensions(Collection<GridDeckExtension> extensions) {
-        for (GridDeckExtension ext : extensions) {
-            if (ext == null) continue;
-            String rawId = ext.id();
-            String id = rawId == null ? "invalid_" + System.identityHashCode(ext) : rawId.trim();
-            ExtensionContainer container = new ExtensionContainer(id, ext);
+    public void discoverExtensions(Collection<GridDeckExtension> extensions) {
+        synchronized (stateLock) {
+            for (GridDeckExtension ext : extensions) {
+                if (ext == null) continue;
+                String rawId = ext.id();
+                String id = rawId == null ? "invalid_" + System.identityHashCode(ext) : rawId.trim();
+                ExtensionContainer container = new ExtensionContainer(id, ext);
 
-            if (rawId == null || !VALID_ID.matcher(id).matches()) {
-                container.setState(ExtensionState.REJECTED, "Invalid extension id: " + rawId);
+                if (rawId == null || !VALID_ID.matcher(id).matches()) {
+                    container.setState(ExtensionState.REJECTED, "Invalid extension id: " + rawId);
+                    containers.put(id, container);
+                    discoveryOrder.add(id);
+                    log.error("[GridDeck] Extension REJECTED (invalid id): " + rawId);
+                    continue;
+                }
+                if (containers.containsKey(id)) {
+                    log.error("[GridDeck] Duplicate extension id ignored: " + id);
+                    continue;
+                }
+                if (ext.minCoreApi() > coreApiVersion) {
+                    container.setState(
+                        ExtensionState.REJECTED,
+                        "Requires coreApiVersion >= " + ext.minCoreApi() + ", current is " + coreApiVersion);
+                    containers.put(id, container);
+                    discoveryOrder.add(id);
+                    log.warn("[GridDeck] Extension '{}' REJECTED: {}", id, container.getStatusReason());
+                    continue;
+                }
+
                 containers.put(id, container);
                 discoveryOrder.add(id);
-                log.error("[GridDeck] Extension REJECTED (invalid id): " + rawId);
-                continue;
             }
-            if (containers.containsKey(id)) {
-                log.error("[GridDeck] Duplicate extension id ignored: " + id);
-                continue;
-            }
-            if (ext.minCoreApi() > coreApiVersion) {
-                container.setState(
-                    ExtensionState.REJECTED,
-                    "Requires coreApiVersion >= " + ext.minCoreApi() + ", current is " + coreApiVersion);
-                containers.put(id, container);
-                discoveryOrder.add(id);
-                log.warn("[GridDeck] Extension '{}' REJECTED: {}", id, container.getStatusReason());
-                continue;
-            }
-
-            containers.put(id, container);
-            discoveryOrder.add(id);
         }
     }
 
@@ -263,13 +286,13 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
      * Forge FMLPreInitializationEvent hook: runs {@link GridDeckExtension#onRegister} for every non-REJECTED
      * extension regardless of config enabled flag, so blocks/items are always retained in saves.
      */
-    public synchronized void runPreInitRegistration() {
-        for (String id : discoveryOrder) {
-            ExtensionContainer c = containers.get(id);
+    public void runPreInitRegistration() {
+        List<ExtensionContainer> snapshot = listContainers();
+        for (ExtensionContainer c : snapshot) {
             if (c == null || c.getState() == ExtensionState.REJECTED) {
                 continue;
             }
-            BlockPlaceholderGuard guard = new BlockPlaceholderGuard(id, () -> c.isActive(), log);
+            BlockPlaceholderGuard guard = new BlockPlaceholderGuard(c.id, () -> c.isActive(), log);
             guard.setServerOnlyMode(config.serverOnlyMode);
             c.setRegistrationGuard(guard);
             try {
@@ -279,7 +302,7 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
                 if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
                 c.recordErrorSummary("preInit: " + t.getMessage());
                 c.setState(ExtensionState.REJECTED, "onRegister failed: " + t.getMessage());
-                log.error("[GridDeck] Extension '{}' failed in onRegister", id, t);
+                log.error("[GridDeck] Extension '{}' failed in onRegister", c.id, t);
             } finally {
                 guard.seal();
             }
@@ -290,20 +313,24 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
      * Activates all configured-enabled extensions at server startup, automatically retrying WAITING_DEP passes
      * up to N rounds (with circular dependency protection).
      */
-    public synchronized void startAllForServer() {
+    public void startAllForServer() {
         serverRunning = true;
-        for (String id : discoveryOrder) {
-            ExtensionContainer c = containers.get(id);
+        List<ExtensionContainer> snapshot = listContainers();
+        for (ExtensionContainer c : snapshot) {
             if (c == null || c.getState() == ExtensionState.REJECTED) {
                 continue;
             }
-            boolean enabledInCfg = config.isExtensionEnabledInConfig(id, c.extension.defaultEnabled());
+            boolean enabledInCfg = config.isExtensionEnabledInConfig(c.id, c.extension.defaultEnabled());
             c.setRuntimeOverride(false);
             if (!enabledInCfg) {
                 String disabledReason = c.extension.defaultEnabled()
                     ? "Disabled in config/griddeck.cfg"
                     : "Disabled by default (experimental; enable in config/griddeck.cfg or /gd ext enable)";
-                transition(c, ExtensionState.DISABLED, disabledReason);
+                StateEvent ev;
+                synchronized (stateLock) {
+                    ev = recordTransitionLocked(c, ExtensionState.DISABLED, disabledReason);
+                }
+                fireStateEvent(ev);
             } else {
                 tryEnableInternal(c, false);
             }
@@ -313,12 +340,15 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
         logBridgeHealthSummary();
 
         // Start periodic circuit-breaker cooldown monitor
-        scheduler.scheduleAsync("__core", "breaker_monitor", () -> checkBreakerAutoRetries(), 5000L);
+        if (!scheduler.isStopped()) {
+            scheduler.scheduleAsync("__core", "breaker_monitor", () -> checkBreakerAutoRetries(), 5000L);
+        }
     }
 
-    public synchronized void notifyServerStopping() {
-        for (int i = discoveryOrder.size() - 1; i >= 0; i--) {
-            ExtensionContainer c = containers.get(discoveryOrder.get(i));
+    public void notifyServerStopping() {
+        List<ExtensionContainer> snapshot = listContainers();
+        for (int i = snapshot.size() - 1; i >= 0; i--) {
+            ExtensionContainer c = snapshot.get(i);
             if (c != null && c.isActive()) {
                 try {
                     c.extension.onServerStopping();
@@ -332,12 +362,29 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
         }
     }
 
-    public synchronized void stopAllForServer() {
+    public void stopAllForServer() {
         serverRunning = false;
-        for (int i = discoveryOrder.size() - 1; i >= 0; i--) {
-            ExtensionContainer c = containers.get(discoveryOrder.get(i));
+        List<ExtensionContainer> snapshot = listContainers();
+        for (int i = snapshot.size() - 1; i >= 0; i--) {
+            ExtensionContainer c = snapshot.get(i);
             if (c != null && c.isActive()) {
                 deactivateInternal(c, ExtensionState.REGISTERED, "Server stopped");
+            }
+        }
+    }
+
+    /**
+     * Resets transient server-run state on {@code FMLServerStoppedEvent} while retaining preInit
+     * extension registrations for subsequent singleplayer world loads.
+     */
+    public void resetForServerStop() {
+        synchronized (stateLock) {
+            serverRunning = false;
+            bridgeHealth.clear();
+            for (ExtensionContainer c : containers.values()) {
+                c.setRuntimeOverride(false);
+                c.circuitBreaker.reset();
+                c.quota.reset();
             }
         }
     }
@@ -346,16 +393,16 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
      * Re-evaluates all {@link ExtensionState#WAITING_DEP} extensions.
      * Bounded by container count so circular {@code requires} never loops infinitely.
      */
-    public synchronized int reevaluateWaitingDeps() {
+    public int reevaluateWaitingDeps() {
         if (!serverRunning) {
             return 0;
         }
         int totalActivated = 0;
-        int maxPasses = Math.max(1, containers.size());
+        List<ExtensionContainer> snapshot = listContainers();
+        int maxPasses = Math.max(1, snapshot.size());
         for (int pass = 0; pass < maxPasses; pass++) {
             int activatedThisPass = 0;
-            for (String id : discoveryOrder) {
-                ExtensionContainer c = containers.get(id);
+            for (ExtensionContainer c : snapshot) {
                 if (c != null && c.getState() == ExtensionState.WAITING_DEP) {
                     if (allRequiredModsAvailable(c) && allRequiredContractsAvailable(c)) {
                         if (tryEnableInternal(c, false)) {
@@ -372,7 +419,7 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
         return totalActivated;
     }
 
-    public synchronized String enableExtension(String id, boolean persist) {
+    public String enableExtension(String id, boolean persist) {
         ExtensionContainer c = containers.get(id);
         if (c == null) {
             return "未找到扩展: " + id;
@@ -396,7 +443,7 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
             + (persist ? " [已写入配置]" : " [仅内存生效]");
     }
 
-    public synchronized String disableExtension(String id, boolean persist) {
+    public String disableExtension(String id, boolean persist) {
         ExtensionContainer c = containers.get(id);
         if (c == null) {
             return "未找到扩展: " + id;
@@ -415,7 +462,7 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
         return "扩展 '" + id + "' 已关闭（方块注册已保留）" + (persist ? " [已写入配置]" : " [仅内存生效]");
     }
 
-    public synchronized String resetExtension(String id) {
+    public String resetExtension(String id) {
         ExtensionContainer c = containers.get(id);
         if (c == null) {
             return "未找到扩展: " + id;
@@ -426,7 +473,11 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
         c.circuitBreaker.reset();
         c.quota.reset();
         if (c.isActive()) {
-            transition(c, ExtensionState.ENABLED, "Reset by admin");
+            StateEvent ev;
+            synchronized (stateLock) {
+                ev = recordTransitionLocked(c, ExtensionState.ENABLED, "Reset by admin");
+            }
+            fireStateEvent(ev);
             return "扩展 '" + id + "' 计数器已重置，状态: ENABLED";
         }
         tryEnableInternal(c, true);
@@ -434,7 +485,7 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
         return "扩展 '" + id + "' 已重置，当前状态: " + c.getState();
     }
 
-    public synchronized int reloadWaiting() {
+    public int reloadWaiting() {
         return reevaluateWaitingDeps();
     }
 
@@ -443,12 +494,14 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
     }
 
     public List<ExtensionContainer> listContainers() {
-        List<ExtensionContainer> list = new ArrayList<ExtensionContainer>(discoveryOrder.size());
-        for (String id : discoveryOrder) {
-            ExtensionContainer c = containers.get(id);
-            if (c != null) list.add(c);
+        synchronized (stateLock) {
+            List<ExtensionContainer> list = new ArrayList<ExtensionContainer>(discoveryOrder.size());
+            for (String id : discoveryOrder) {
+                ExtensionContainer c = containers.get(id);
+                if (c != null) list.add(c);
+            }
+            return Collections.unmodifiableList(list);
         }
-        return Collections.unmodifiableList(list);
     }
 
     public Set<String> aggregateCapabilities() {
@@ -461,6 +514,7 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
                         caps.addAll(extCaps);
                     }
                 } catch (Throwable t) {
+                    if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
                     onExtensionException(c.id, "capabilities", t);
                 }
             }
@@ -516,22 +570,22 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
 
     @Override
     public void onExtensionException(String extId, String context, Throwable t) {
+        if (t instanceof VirtualMachineError) {
+            throw (VirtualMachineError) t;
+        }
         ExtensionContainer c = containers.get(extId);
         if (c == null) {
             return;
         }
-        String summary = context + ": " + (t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName());
+        String summary = context + ": " + (t != null && t.getMessage() != null
+            ? t.getMessage() : (t != null ? t.getClass().getSimpleName() : "unknown"));
         c.recordErrorSummary(summary);
         log.warn("[GridDeck] Extension '{}' fault in {}", extId, summary);
 
         long now = System.currentTimeMillis();
         boolean justTripped = c.circuitBreaker.recordFailure(now);
-        if (justTripped) {
-            synchronized (this) {
-                if (c.isActive()) {
-                    deactivateInternal(c, ExtensionState.TRIPPED, "Tripped after repeated exceptions: " + summary);
-                }
-            }
+        if (justTripped && c.isActive()) {
+            deactivateInternal(c, ExtensionState.TRIPPED, "Tripped after repeated exceptions: " + summary);
         }
     }
 
@@ -540,7 +594,7 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
         ExtensionContainer c = containers.get(extId);
         if (c == null) return;
         c.quota.recordWatchdogAlert(elapsedMs);
-        String msg = String.format("Watchdog slow %s (%.1fms > 50ms)", context, elapsedMs);
+        String msg = String.format("Watchdog slow %s (%.1fms > 50ms)", context, Double.valueOf(elapsedMs));
         c.recordErrorSummary(msg);
         log.warn("[GridDeck] Extension '{}' {}", extId, msg);
     }
@@ -551,12 +605,15 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
         if (c == null || !c.isActive()) return;
         boolean shouldDegrade = c.quota.recordTickOverrun(elapsedMs);
         if (shouldDegrade && c.getState() == ExtensionState.ENABLED) {
-            synchronized (this) {
+            StateEvent ev = null;
+            synchronized (stateLock) {
                 if (c.getState() == ExtensionState.ENABLED) {
-                    transition(c, ExtensionState.DEGRADED,
-                        String.format("Sustained tick quota overrun (%.2fms > %.2fms)", elapsedMs, config.defaultExtTickQuotaMs));
+                    ev = recordTransitionLocked(c, ExtensionState.DEGRADED,
+                        String.format("Sustained tick quota overrun (%.2fms > %.2fms)",
+                            Double.valueOf(elapsedMs), Double.valueOf(config.defaultExtTickQuotaMs)));
                 }
             }
+            fireStateEvent(ev);
         }
     }
 
@@ -570,12 +627,20 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
     private boolean tryEnableInternal(ExtensionContainer c, boolean manual) {
         if (!allRequiredModsAvailable(c)) {
             List<String> missing = missingMods(c);
-            transition(c, ExtensionState.WAITING_DEP, "Missing required mod(s): " + missing);
+            StateEvent ev;
+            synchronized (stateLock) {
+                ev = recordTransitionLocked(c, ExtensionState.WAITING_DEP, "Missing required mod(s): " + missing);
+            }
+            fireStateEvent(ev);
             return false;
         }
         if (!allRequiredContractsAvailable(c)) {
             List<String> missing = missingContracts(c);
-            transition(c, ExtensionState.WAITING_DEP, "Waiting for contracts: " + missing);
+            StateEvent ev;
+            synchronized (stateLock) {
+                ev = recordTransitionLocked(c, ExtensionState.WAITING_DEP, "Waiting for contracts: " + missing);
+            }
+            fireStateEvent(ev);
             return false;
         }
         ScopedContextImpl ctx = new ScopedContextImpl(
@@ -585,34 +650,65 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
                 StateListener l = stateListener;
                 if (l != null) l.onCapabilitiesChanged();
             });
-        try {
+
+        synchronized (stateLock) {
+            if (c.isActive()) {
+                return false;
+            }
             c.setState(ExtensionState.ENABLED, "");
+        }
+
+        // Run onEnable outside stateLock & fault-sink monitor to avoid deadlocks
+        try {
             c.extension.onEnable(ctx);
             c.circuitBreaker.markHealthy();
-            transition(c, ExtensionState.ENABLED, manual ? "Enabled" : "Started");
+            StateEvent ev;
+            synchronized (stateLock) {
+                ev = recordTransitionLocked(c, ExtensionState.ENABLED, manual ? "Enabled" : "Started");
+            }
+            fireStateEvent(ev);
             return true;
         } catch (Throwable t) {
             if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             c.recordErrorSummary("onEnable: " + t.getMessage());
             cleanupResources(c);
             boolean tripped = c.circuitBreaker.recordFailure(System.currentTimeMillis());
-            transition(c, tripped ? ExtensionState.TRIPPED : ExtensionState.DISABLED, "onEnable failed: " + t.getMessage());
+            StateEvent ev;
+            synchronized (stateLock) {
+                ev = recordTransitionLocked(
+                    c,
+                    tripped ? ExtensionState.TRIPPED : ExtensionState.DISABLED,
+                    "onEnable failed: " + t.getMessage());
+            }
             log.error("[GridDeck] Extension '{}' failed in onEnable", c.id, t);
+            fireStateEvent(ev);
             return false;
         }
     }
 
     private void deactivateInternal(ExtensionContainer c, ExtensionState targetState, String reason) {
-        try {
-            c.extension.onDisable();
-        } catch (Throwable t) {
-            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
-            c.recordErrorSummary("onDisable: " + t.getMessage());
-            log.warn("[GridDeck] Extension '{}' threw during onDisable", c.id, t);
-        } finally {
-            cleanupResources(c);
-            transition(c, targetState, reason);
+        boolean shouldRunDisable;
+        StateEvent ev;
+        synchronized (stateLock) {
+            shouldRunDisable = c.isActive();
+            ev = recordTransitionLocked(c, targetState, reason);
         }
+
+        if (shouldRunDisable) {
+            try {
+                c.extension.onDisable();
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+                c.recordErrorSummary("onDisable: " + t.getMessage());
+                log.warn("[GridDeck] Extension '{}' threw during onDisable", c.id, t);
+            } finally {
+                cleanupResources(c);
+            }
+        } else {
+            cleanupResources(c);
+        }
+
+        fireStateEvent(ev);
     }
 
     private void cleanupResources(ExtensionContainer c) {
@@ -624,21 +720,35 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
     }
 
     private void checkBreakerAutoRetries() {
+        if (!serverRunning) {
+            return;
+        }
         long now = System.currentTimeMillis();
-        synchronized (this) {
+        List<ExtensionContainer> toRetry = new ArrayList<ExtensionContainer>();
+        List<StateEvent> exhaustedEvents = new ArrayList<StateEvent>();
+
+        synchronized (stateLock) {
             if (!serverRunning) return;
             for (String id : discoveryOrder) {
                 ExtensionContainer c = containers.get(id);
                 if (c == null || c.getState() != ExtensionState.TRIPPED) continue;
                 if (c.circuitBreaker.hasExhaustedAutoRetries()) {
-                    transition(c, ExtensionState.DISABLED, "Auto-retry exhausted (3/3)");
+                    StateEvent ev = recordTransitionLocked(c, ExtensionState.DISABLED, "Auto-retry exhausted (3/3)");
+                    if (ev != null) exhaustedEvents.add(ev);
                 } else if (c.circuitBreaker.isReadyForAutoRetry(now)) {
                     c.circuitBreaker.consumeAutoRetry(now);
-                    log.info("[GridDeck] Auto-retrying tripped extension '{}' (attempt {})",
-                        c.id, Integer.valueOf(c.circuitBreaker.getAutoRetryCount()));
-                    tryEnableInternal(c, false);
+                    toRetry.add(c);
                 }
             }
+        }
+
+        for (StateEvent ev : exhaustedEvents) {
+            fireStateEvent(ev);
+        }
+        for (ExtensionContainer c : toRetry) {
+            log.info("[GridDeck] Auto-retrying tripped extension '{}' (attempt {})",
+                c.id, Integer.valueOf(c.circuitBreaker.getAutoRetryCount()));
+            tryEnableInternal(c, false);
         }
     }
 
@@ -759,13 +869,31 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
         }
     }
 
-    private void transition(ExtensionContainer c, ExtensionState next, String reason) {
+    private StateEvent recordTransitionLocked(ExtensionContainer c, ExtensionState next, String reason) {
         ExtensionState prev = c.getState();
-        c.setState(next, reason);
+        String safeReason = reason == null ? "" : reason;
+        c.setState(next, safeReason);
+        if (prev != next || !safeReason.isEmpty()) {
+            return new StateEvent(c.id, next, safeReason);
+        }
+        return null;
+    }
+
+    private void fireStateEvent(StateEvent ev) {
+        if (ev == null) {
+            return;
+        }
         StateListener l = stateListener;
-        if (l != null && (prev != next || !reason.isEmpty())) {
-            l.onExtensionStateChanged(c.id, next, reason);
-            l.onCapabilitiesChanged();
+        if (l != null) {
+            try {
+                l.onExtensionStateChanged(ev.extId, ev.next, ev.reason);
+                l.onCapabilitiesChanged();
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+                if (log != null) {
+                    log.warn("[GridDeck] StateListener error for '{}'", ev.extId, t);
+                }
+            }
         }
     }
 }

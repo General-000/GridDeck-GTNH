@@ -5,12 +5,13 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.function.LongSupplier;
 
+import com.general000.griddeck.core.spi.AccessMode;
 import com.general000.griddeck.core.spi.GridDeckContext;
 import com.general000.griddeck.core.spi.GridDeckExtension;
+import com.general000.griddeck.core.util.JsonParams;
 import com.general000.griddeck.ext.gtnl.bridge.GtnlBridge;
 import com.general000.griddeck.ext.gtnl.bridge.GtnlReflectBridge;
 import com.general000.griddeck.ext.gtnl.service.GtnlTelemetryService;
-import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
 /**
@@ -56,7 +57,7 @@ public final class GtnlExtension implements GridDeckExtension {
 
     @Override
     public String version() {
-        return "1.0.0";
+        return "2.6.0";
     }
 
     @Override
@@ -101,48 +102,50 @@ public final class GtnlExtension implements GridDeckExtension {
 
         this.telemetryService = new GtnlTelemetryService(ctx, this.bridge, this.clockMs);
 
-        // Lightweight 5-second background sampler for steam L/s rate ring & missing ME alerts
+        long periodMs = Math.max(POLL_PERIOD_MS, ctx.scanCadenceMs());
+        // Lightweight background sampler for steam L/s rate ring & missing ME alerts
         ctx.scheduleAsync(POLL_TASK_ID, () -> {
             GtnlTelemetryService svc = this.telemetryService;
-            if (svc != null) {
+            if (svc != null && !ctx.isScanningPaused()) {
                 svc.pollBackgroundIfIdle();
             }
-        }, POLL_PERIOD_MS);
+        }, periodMs);
 
         // ---- WebSocket RPC Handlers (ext.gtnl.*) ----
-        ctx.registerHandler("overview", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String owner = str(obj, "owner");
-            return telemetryService.getOverview(owner, user);
+        ctx.registerHandler("overview", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            String owner = JsonParams.str(obj, "owner");
+            return telemetryService.getOverview(sid, owner, user, op);
         });
 
-        ctx.registerHandler("steam", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String owner = str(obj, "owner");
-            String teamId = str(obj, "teamId");
-            int limit = intVal(obj, "limit", GtnlTelemetryService.STEAM_HISTORY_CAPACITY);
-            return telemetryService.getSteam(owner, user, teamId, limit);
+        ctx.registerHandler("steam", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            String owner = JsonParams.str(obj, "owner");
+            String teamId = JsonParams.str(obj, "teamId");
+            int limit = JsonParams.intVal(obj, "limit", GtnlTelemetryService.STEAM_HISTORY_CAPACITY);
+            return telemetryService.getSteam(sid, owner, user, op, teamId, limit);
         });
 
-        ctx.registerHandler("wireless_me", (sid, user, op, payload) -> telemetryService.getWirelessMe());
+        ctx.registerHandler("wireless_me", AccessMode.READ_ONLY,
+            (sid, user, op, payload) -> telemetryService.getWirelessMe(sid, user, op));
 
-        ctx.registerHandler("wireless_me.pause", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String frequency = str(obj, "frequency");
+        ctx.registerHandler("wireless_me.pause", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            String frequency = JsonParams.str(obj, "frequency");
             if (frequency == null) {
-                frequency = str(obj, "freq");
+                frequency = JsonParams.str(obj, "freq");
             }
-            Boolean paused = optBool(obj, "paused");
+            Boolean paused = JsonParams.optBool(obj, "paused");
             if (frequency == null || paused == null) {
                 throw new IllegalArgumentException("wireless_me.pause 必须提供 frequency 和 paused 参数");
             }
-            return telemetryService.setWirelessMePaused(frequency, paused.booleanValue(), user, op);
+            return telemetryService.setWirelessMePaused(sid, frequency, paused.booleanValue(), user, op);
         });
 
-        ctx.registerHandler("stellar", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String owner = str(obj, "owner");
-            return telemetryService.getStellar(owner, user);
+        ctx.registerHandler("stellar", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            String owner = JsonParams.str(obj, "owner");
+            return telemetryService.getStellar(sid, owner, user, op);
         });
     }
 
@@ -157,40 +160,5 @@ public final class GtnlExtension implements GridDeckExtension {
             telemetryService = null;
         }
         bridge = null;
-    }
-
-    // ---- JSON helpers ----
-
-    private static JsonObject asObj(JsonElement el) {
-        return (el != null && el.isJsonObject()) ? el.getAsJsonObject() : new JsonObject();
-    }
-
-    private static String str(JsonObject obj, String key) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) {
-            return null;
-        }
-        return obj.get(key).getAsString();
-    }
-
-    private static int intVal(JsonObject obj, String key, int def) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) {
-            return def;
-        }
-        try {
-            return obj.get(key).getAsInt();
-        } catch (Exception e) {
-            return def;
-        }
-    }
-
-    private static Boolean optBool(JsonObject obj, String key) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) {
-            return null;
-        }
-        try {
-            return Boolean.valueOf(obj.get(key).getAsBoolean());
-        } catch (Exception e) {
-            return null;
-        }
     }
 }

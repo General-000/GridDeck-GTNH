@@ -1,11 +1,15 @@
 package com.general000.griddeck.ext.addons.service;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
@@ -29,8 +33,24 @@ public final class AddonsTelemetryService {
     public static final String CONTRACT_ALERTS_EMIT = "alerts.emit.v1";
     public static final double CRITICAL_HEAT_PERCENT = 80.0D;
     public static final long ALERT_DEBOUNCE_MS = 60_000L;
+    public static final long OVERVIEW_CACHE_TTL_MS = 3_000L;
     private static final long STALE_DEBOUNCE_PRUNE_MS = 600_000L;
     private static final long MAIN_THREAD_TIMEOUT_SEC = 4L;
+
+    private static final class RawOverviewSnapshot {
+        final long capturedAtMs;
+        final Map<String, Object> progHatch;
+        final Map<String, Object> messTech;
+        final Map<String, Object> oth;
+
+        RawOverviewSnapshot(long capturedAtMs, Map<String, Object> progHatch,
+            Map<String, Object> messTech, Map<String, Object> oth) {
+            this.capturedAtMs = capturedAtMs;
+            this.progHatch = progHatch;
+            this.messTech = messTech;
+            this.oth = oth;
+        }
+    }
 
     private final GridDeckContext ctx;
     private final ProgHatchesGateway progHatches;
@@ -40,6 +60,7 @@ public final class AddonsTelemetryService {
 
     private final Map<String, Long> lastReactorAlertMs = new ConcurrentHashMap<String, Long>();
     private final AtomicBoolean monitorInFlight = new AtomicBoolean(false);
+    private volatile RawOverviewSnapshot cachedOverview;
 
     public AddonsTelemetryService(GridDeckContext ctx, ProgHatchesGateway progHatches,
         MessTechGateway messTech, OthGateway oth) {
@@ -55,10 +76,21 @@ public final class AddonsTelemetryService {
         this.clockMs = clockMs != null ? clockMs : System::currentTimeMillis;
     }
 
-    public Map<String, Object> getOverview() throws Exception {
-        Map<String, Object> phScan = progHatches.isModLoaded() ? getProgHatch() : emptyProgHatch();
-        Map<String, Object> mtScan = messTech.isModLoaded() ? getMessTechReactors() : emptyMessTech();
-        Map<String, Object> othScan = oth.isModLoaded() ? getOth() : emptyOth();
+    /**
+     * Batched overview across ProgrammableHatches, MessTech, and OTH using a SINGLE
+     * {@code ctx.runOnMainThread} pass with a 3-second TTL raw snapshot cache, strictly filtered
+     * per caller ownership for non-OP sessions.
+     */
+    public Map<String, Object> getOverview(String sid, String username, boolean isOp) throws Exception {
+        String effectiveOwner = resolveEffectiveOwner(sid, username, isOp);
+        RawOverviewSnapshot raw = getOrFetchOverviewRaw();
+
+        Map<String, Object> phScan = progHatches.isModLoaded()
+            ? filterProgHatch(raw.progHatch, effectiveOwner) : emptyProgHatch();
+        Map<String, Object> mtScan = messTech.isModLoaded()
+            ? filterMessTech(raw.messTech, effectiveOwner) : emptyMessTech();
+        Map<String, Object> othScan = oth.isModLoaded()
+            ? filterOth(raw.oth, effectiveOwner) : emptyOth();
 
         Map<String, Object> mods = new LinkedHashMap<String, Object>();
         mods.put("programmablehatches", modMeta(progHatches.isModLoaded(),
@@ -81,11 +113,21 @@ public final class AddonsTelemetryService {
         mtSummary.put("criticalCount", Integer.valueOf(asInt(mtScan.get("criticalCount"), 0)));
         mtSummary.put("meltdownCount", Integer.valueOf(asInt(mtScan.get("meltdownCount"), 0)));
         mtSummary.put("maxHeatPercent", Double.valueOf(asDouble(mtScan.get("maxHeatPercent"), 0.0D)));
+        if (Boolean.TRUE.equals(mtScan.get("degraded")) || Boolean.TRUE.equals(mtScan.get("truncated"))) {
+            mtSummary.put("degraded", Boolean.TRUE);
+            if (mtScan.get("warning") != null) {
+                mtSummary.put("warning", mtScan.get("warning"));
+            }
+        }
 
         Map<String, Object> othSummary = new LinkedHashMap<String, Object>();
         othSummary.put("available", Boolean.valueOf(oth.isModLoaded()));
         othSummary.put("dimensionCount", Integer.valueOf(asInt(othScan.get("dimensionCount"), 0)));
         othSummary.put("totalEntanglementBalance", Long.valueOf(asLong(othScan.get("totalEntanglementBalance"), 0L)));
+        othSummary.put("totalEntanglementBalanceText",
+            othScan.get("totalEntanglementBalanceText") != null
+                ? String.valueOf(othScan.get("totalEntanglementBalanceText"))
+                : String.valueOf(asLong(othScan.get("totalEntanglementBalance"), 0L)));
         othSummary.put("totalCreditedLaunches", Integer.valueOf(asInt(othScan.get("totalCreditedLaunches"), 0)));
         othSummary.put("matrixCount", Integer.valueOf(asInt(othScan.get("matrixCount"), 0)));
 
@@ -99,48 +141,67 @@ public final class AddonsTelemetryService {
         return out;
     }
 
-    public Map<String, Object> getProgHatch() throws Exception {
+    public Map<String, Object> getProgHatch(String sid, String username, boolean isOp) throws Exception {
         if (!progHatches.isModLoaded()) {
             return emptyProgHatch();
         }
-        long t0 = System.nanoTime();
-        Map<String, Object> res = ctx.runOnMainThread(() -> progHatches.scan())
-            .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
-        ctx.recordStageTiming("snapshot", "addons.proghatch", System.nanoTime() - t0);
-        if (res == null) {
+        String effectiveOwner = resolveEffectiveOwner(sid, username, isOp);
+        RawOverviewSnapshot cached = getFreshCacheOrNull();
+        Map<String, Object> raw;
+        if (cached != null && cached.progHatch != null) {
+            raw = cached.progHatch;
+        } else {
+            long t0 = System.nanoTime();
+            raw = ctx.runOnMainThread(() -> progHatches.scan())
+                .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+            ctx.recordStageTiming("snapshot", "addons.proghatch", System.nanoTime() - t0);
+        }
+        if (raw == null) {
             return emptyProgHatch();
         }
-        res.put("ok", Boolean.TRUE);
-        return res;
+        return filterProgHatch(raw, effectiveOwner);
     }
 
-    public Map<String, Object> getMessTechReactors() throws Exception {
+    public Map<String, Object> getMessTechReactors(String sid, String username, boolean isOp) throws Exception {
         if (!messTech.isModLoaded()) {
             return emptyMessTech();
         }
-        long t0 = System.nanoTime();
-        Map<String, Object> res = ctx.runOnMainThread(() -> messTech.scanReactors())
-            .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
-        ctx.recordStageTiming("snapshot", "addons.messtech", System.nanoTime() - t0);
-        if (res == null) {
+        String effectiveOwner = resolveEffectiveOwner(sid, username, isOp);
+        RawOverviewSnapshot cached = getFreshCacheOrNull();
+        Map<String, Object> raw;
+        if (cached != null && cached.messTech != null) {
+            raw = cached.messTech;
+        } else {
+            long t0 = System.nanoTime();
+            raw = ctx.runOnMainThread(() -> messTech.scanReactors())
+                .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+            ctx.recordStageTiming("snapshot", "addons.messtech", System.nanoTime() - t0);
+        }
+        if (raw == null) {
             return emptyMessTech();
         }
-        res.put("ok", Boolean.TRUE);
-        return res;
+        return filterMessTech(raw, effectiveOwner);
     }
 
-    public Map<String, Object> emergencyStopReactor(int dim, int x, int y, int z,
-        String username, boolean isOp, boolean isGuest) throws Exception {
+    public Map<String, Object> emergencyStopReactor(String sid, int dim, int x, int y, int z,
+        String username, boolean isOp) throws Exception {
+        boolean isGuest = !isOp && ctx != null && ctx.sessions() != null && sid != null
+            && ctx.sessions().isGuest(sid);
+        String actor = (username != null && !username.trim().isEmpty())
+            ? username.trim() : (isOp ? "OP" : "unknown");
+        String coord = "D" + dim + "(" + x + "," + y + "," + z + ")";
+
         if (isGuest) {
+            auditDeniedStop(actor, coord, "guest_session");
             throw new SecurityException("访客只读会话禁止执行 MessTech 核反应堆紧急停堆");
+        }
+        if (!isOp && (username == null || username.trim().isEmpty())) {
+            auditDeniedStop(actor, coord, "empty_username");
+            throw new SecurityException("未认证会话禁止执行 MessTech 核反应堆紧急停堆");
         }
         if (y < 0 || y > 255) {
             throw new IllegalArgumentException("Y 坐标必须在 0..255 范围内");
         }
-
-        String actor = (username != null && !username.trim().isEmpty())
-            ? username.trim() : (isOp ? "OP" : "unknown");
-        String coord = "D" + dim + "(" + x + "," + y + "," + z + ")";
 
         if (!messTech.isModLoaded()) {
             Map<String, Object> notLoaded = new LinkedHashMap<String, Object>();
@@ -154,8 +215,27 @@ public final class AddonsTelemetryService {
             return notLoaded;
         }
 
-        Map<String, Object> res = ctx.runOnMainThread(() -> messTech.emergencyStopReactor(dim, x, y, z))
-            .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+        Map<String, Object> res;
+        try {
+            res = ctx.runOnMainThread(() -> messTech.emergencyStopReactor(dim, x, y, z, actor, isOp))
+                .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof SecurityException) {
+                auditDeniedStop(actor, coord, cause.getMessage());
+                throw (SecurityException) cause;
+            }
+            if (cause instanceof IllegalArgumentException) {
+                throw (IllegalArgumentException) cause;
+            }
+            if (cause instanceof Exception) {
+                throw (Exception) cause;
+            }
+            throw e;
+        } finally {
+            this.cachedOverview = null;
+        }
+
         if (res == null) {
             res = new LinkedHashMap<String, Object>();
             res.put("ok", Boolean.FALSE);
@@ -181,19 +261,25 @@ public final class AddonsTelemetryService {
         return res;
     }
 
-    public Map<String, Object> getOth() throws Exception {
+    public Map<String, Object> getOth(String sid, String username, boolean isOp) throws Exception {
         if (!oth.isModLoaded()) {
             return emptyOth();
         }
-        long t0 = System.nanoTime();
-        Map<String, Object> res = ctx.runOnMainThread(() -> oth.scan())
-            .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
-        ctx.recordStageTiming("snapshot", "addons.oth", System.nanoTime() - t0);
-        if (res == null) {
+        String effectiveOwner = resolveEffectiveOwner(sid, username, isOp);
+        RawOverviewSnapshot cached = getFreshCacheOrNull();
+        Map<String, Object> raw;
+        if (cached != null && cached.oth != null) {
+            raw = cached.oth;
+        } else {
+            long t0 = System.nanoTime();
+            raw = ctx.runOnMainThread(() -> oth.scan())
+                .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+            ctx.recordStageTiming("snapshot", "addons.oth", System.nanoTime() - t0);
+        }
+        if (raw == null) {
             return emptyOth();
         }
-        res.put("ok", Boolean.TRUE);
-        return res;
+        return filterOth(raw, effectiveOwner);
     }
 
     /**
@@ -207,6 +293,9 @@ public final class AddonsTelemetryService {
     @SuppressWarnings("unchecked")
     public int runSafetyMonitorCycle() {
         if (!messTech.isModLoaded()) {
+            return 0;
+        }
+        if (ctx != null && ctx.isScanningPaused()) {
             return 0;
         }
         if (!monitorInFlight.compareAndSet(false, true)) {
@@ -305,7 +394,238 @@ public final class AddonsTelemetryService {
     }
 
     public void shutdown() {
+        cachedOverview = null;
         lastReactorAlertMs.clear();
+    }
+
+    // ---- Batched Main-Thread Snapshot & Strict Owner Filtering ----
+
+    private RawOverviewSnapshot getFreshCacheOrNull() {
+        RawOverviewSnapshot snap = this.cachedOverview;
+        if (snap == null) {
+            return null;
+        }
+        long age = clockMs.getAsLong() - snap.capturedAtMs;
+        if (age >= 0L && age < OVERVIEW_CACHE_TTL_MS) {
+            return snap;
+        }
+        return null;
+    }
+
+    private RawOverviewSnapshot getOrFetchOverviewRaw() throws Exception {
+        RawOverviewSnapshot cached = getFreshCacheOrNull();
+        if (cached != null) {
+            return cached;
+        }
+        boolean anyLoaded = progHatches.isModLoaded() || messTech.isModLoaded() || oth.isModLoaded();
+        if (!anyLoaded) {
+            RawOverviewSnapshot empty = new RawOverviewSnapshot(
+                clockMs.getAsLong(), emptyProgHatch(), emptyMessTech(), emptyOth());
+            this.cachedOverview = empty;
+            return empty;
+        }
+
+        long t0 = System.nanoTime();
+        RawOverviewSnapshot fresh = ctx.runOnMainThread(() -> {
+            Map<String, Object> ph = progHatches.isModLoaded() ? progHatches.scan() : emptyProgHatch();
+            Map<String, Object> mt = messTech.isModLoaded() ? messTech.scanReactors() : emptyMessTech();
+            Map<String, Object> ot = oth.isModLoaded() ? oth.scan() : emptyOth();
+            return new RawOverviewSnapshot(
+                clockMs.getAsLong(),
+                ph != null ? ph : emptyProgHatch(),
+                mt != null ? mt : emptyMessTech(),
+                ot != null ? ot : emptyOth());
+        }).get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+        ctx.recordStageTiming("snapshot", "addons.overview", System.nanoTime() - t0);
+        this.cachedOverview = fresh;
+        return fresh;
+    }
+
+    private String resolveEffectiveOwner(String sid, String username, boolean isOp) {
+        if (isOp) {
+            return null;
+        }
+        if (ctx != null && ctx.sessions() != null && sid != null && ctx.sessions().isGuest(sid)) {
+            String guestOwner = ctx.sessions().getGuestOwner(sid);
+            return guestOwner != null ? guestOwner.trim() : "";
+        }
+        return username != null ? username.trim() : "";
+    }
+
+    private static boolean ownerMatches(String effectiveOwner, Object rawRowOwner) {
+        if (effectiveOwner == null) {
+            return true;
+        }
+        if (effectiveOwner.isEmpty()) {
+            return false;
+        }
+        String rowOwner = rawRowOwner != null ? String.valueOf(rawRowOwner).trim() : "";
+        if (rowOwner.isEmpty()) {
+            return false;
+        }
+        return rowOwner.equalsIgnoreCase(effectiveOwner);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> filterProgHatch(Map<String, Object> raw, String effectiveOwner) {
+        if (raw == null) {
+            return emptyProgHatch();
+        }
+        Map<String, Object> out = new LinkedHashMap<String, Object>(raw);
+        out.put("ok", Boolean.TRUE);
+        if (effectiveOwner == null) {
+            return out;
+        }
+
+        List<Map<String, Object>> filteredAnchors = new ArrayList<Map<String, Object>>();
+        int warningAnchors = 0;
+        Object rawAnchors = raw.get("anchorAlerts");
+        if (rawAnchors instanceof List) {
+            for (Object item : (List<?>) rawAnchors) {
+                if (item instanceof Map) {
+                    Map<String, Object> row = (Map<String, Object>) item;
+                    if (ownerMatches(effectiveOwner, row.get("owner"))) {
+                        filteredAnchors.add(row);
+                        if (Boolean.TRUE.equals(row.get("hasWarning"))) {
+                            warningAnchors++;
+                        }
+                    }
+                }
+            }
+        }
+
+        List<Map<String, Object>> filteredDiags = new ArrayList<Map<String, Object>>();
+        int issueCount = 0;
+        Object rawDiags = raw.get("hatchDiagnostics");
+        if (rawDiags instanceof List) {
+            for (Object item : (List<?>) rawDiags) {
+                if (item instanceof Map) {
+                    Map<String, Object> row = (Map<String, Object>) item;
+                    if (ownerMatches(effectiveOwner, row.get("owner"))) {
+                        filteredDiags.add(row);
+                        if (Boolean.TRUE.equals(row.get("hasIssue"))) {
+                            issueCount++;
+                        }
+                    }
+                }
+            }
+        }
+
+        out.put("anchorAlerts", filteredAnchors);
+        out.put("hatchDiagnostics", filteredDiags);
+        out.put("anchorAlertCount", Integer.valueOf(filteredAnchors.size()));
+        out.put("warningAnchorCount", Integer.valueOf(warningAnchors));
+        out.put("diagnosticCount", Integer.valueOf(filteredDiags.size()));
+        out.put("issueCount", Integer.valueOf(issueCount));
+        return out;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> filterMessTech(Map<String, Object> raw, String effectiveOwner) {
+        if (raw == null) {
+            return emptyMessTech();
+        }
+        Map<String, Object> out = new LinkedHashMap<String, Object>(raw);
+        out.put("ok", Boolean.TRUE);
+        if (effectiveOwner == null) {
+            return out;
+        }
+
+        List<Map<String, Object>> filteredReactors = new ArrayList<Map<String, Object>>();
+        int criticalCount = 0;
+        int meltdownCount = 0;
+        double maxHeat = 0.0D;
+        Object rawReactors = raw.get("reactors");
+        if (rawReactors instanceof List) {
+            for (Object item : (List<?>) rawReactors) {
+                if (item instanceof Map) {
+                    Map<String, Object> row = (Map<String, Object>) item;
+                    if (ownerMatches(effectiveOwner, row.get("owner"))) {
+                        filteredReactors.add(row);
+                        double h = asDouble(row.get("hottestPageHeatPercent"), 0.0D);
+                        if (h > maxHeat) {
+                            maxHeat = h;
+                        }
+                        if (Boolean.TRUE.equals(row.get("critical"))) {
+                            criticalCount++;
+                        }
+                        if (Boolean.TRUE.equals(row.get("meltdownCountdownActive"))) {
+                            meltdownCount++;
+                        }
+                    }
+                }
+            }
+        }
+
+        out.put("reactors", filteredReactors);
+        out.put("reactorCount", Integer.valueOf(filteredReactors.size()));
+        out.put("criticalCount", Integer.valueOf(criticalCount));
+        out.put("meltdownCount", Integer.valueOf(meltdownCount));
+        out.put("maxHeatPercent", Double.valueOf(Math.round(maxHeat * 10.0D) / 10.0D));
+        return out;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> filterOth(Map<String, Object> raw, String effectiveOwner) {
+        if (raw == null) {
+            return emptyOth();
+        }
+        Map<String, Object> out = new LinkedHashMap<String, Object>(raw);
+        out.put("ok", Boolean.TRUE);
+        if (effectiveOwner == null) {
+            return out;
+        }
+
+        List<Map<String, Object>> filteredPoints = new ArrayList<Map<String, Object>>();
+        BigInteger totalBalanceBig = BigInteger.ZERO;
+        long totalLaunchesLong = 0L;
+        Object rawPoints = raw.get("entanglementPoints");
+        if (rawPoints instanceof List) {
+            for (Object item : (List<?>) rawPoints) {
+                if (item instanceof Map) {
+                    Map<String, Object> row = (Map<String, Object>) item;
+                    if (ownerMatches(effectiveOwner, row.get("owner"))) {
+                        filteredPoints.add(row);
+                        Object balVal = row.get("balanceText") != null ? row.get("balanceText") : row.get("balance");
+                        totalBalanceBig = totalBalanceBig.add(asBigInteger(balVal));
+                        totalLaunchesLong += Math.max(0, asInt(row.get("creditedLaunches"), 0));
+                    }
+                }
+            }
+        }
+
+        List<Map<String, Object>> filteredMatrices = new ArrayList<Map<String, Object>>();
+        Object rawMatrices = raw.get("voidNexusMatrices");
+        if (rawMatrices instanceof List) {
+            for (Object item : (List<?>) rawMatrices) {
+                if (item instanceof Map) {
+                    Map<String, Object> row = (Map<String, Object>) item;
+                    if (ownerMatches(effectiveOwner, row.get("owner"))) {
+                        filteredMatrices.add(row);
+                    }
+                }
+            }
+        }
+
+        out.put("entanglementPoints", filteredPoints);
+        out.put("voidNexusMatrices", filteredMatrices);
+        out.put("dimensionCount", Integer.valueOf(filteredPoints.size()));
+        out.put("totalEntanglementBalance", Long.valueOf(clampToLong(totalBalanceBig)));
+        out.put("totalEntanglementBalanceText", totalBalanceBig.toString());
+        out.put("totalCreditedLaunches", Integer.valueOf((int) Math.min((long) Integer.MAX_VALUE, totalLaunchesLong)));
+        out.put("matrixCount", Integer.valueOf(filteredMatrices.size()));
+        return out;
+    }
+
+    private void auditDeniedStop(String actor, String coord, String reason) {
+        if (ctx != null) {
+            ctx.recordAudit("ext", actor, "messtech.reactor.emergency_stop.denied", coord,
+                "reason=" + (reason != null ? reason : "denied"));
+            if (ctx.logger() != null) {
+                ctx.logger().warn("[ext.addons] Denied messtech.reactor.emergency_stop actor={} target={} reason={}",
+                    actor, coord, reason);
+            }
+        }
     }
 
     // ---- Empty Fallbacks & Converters ----
@@ -335,6 +655,7 @@ public final class AddonsTelemetryService {
         out.put("timestamp", Long.valueOf(clockMs.getAsLong()));
         out.put("scannedTileEntities", Integer.valueOf(0));
         out.put("truncated", Boolean.FALSE);
+        out.put("degraded", Boolean.FALSE);
         out.put("reactorCount", Integer.valueOf(0));
         out.put("criticalCount", Integer.valueOf(0));
         out.put("meltdownCount", Integer.valueOf(0));
@@ -352,6 +673,7 @@ public final class AddonsTelemetryService {
         out.put("scannedTileEntities", Integer.valueOf(0));
         out.put("truncated", Boolean.FALSE);
         out.put("totalEntanglementBalance", Long.valueOf(0L));
+        out.put("totalEntanglementBalanceText", "0");
         out.put("totalCreditedLaunches", Integer.valueOf(0));
         out.put("dimensionCount", Integer.valueOf(0));
         out.put("matrixCount", Integer.valueOf(0));
@@ -380,6 +702,51 @@ public final class AddonsTelemetryService {
             return ((Number) v).longValue();
         }
         return def;
+    }
+
+    private static BigInteger asBigInteger(Object v) {
+        if (v == null) {
+            return BigInteger.ZERO;
+        }
+        if (v instanceof BigInteger) {
+            return (BigInteger) v;
+        }
+        if (v instanceof BigDecimal) {
+            return ((BigDecimal) v).toBigInteger();
+        }
+        if (v instanceof Double || v instanceof Float) {
+            double d = ((Number) v).doubleValue();
+            return (Double.isNaN(d) || Double.isInfinite(d)) ? BigInteger.ZERO : BigDecimal.valueOf(d).toBigInteger();
+        }
+        if (v instanceof Number) {
+            return BigInteger.valueOf(((Number) v).longValue());
+        }
+        if (v instanceof String) {
+            String s = ((String) v).trim();
+            if (!s.isEmpty()) {
+                try {
+                    return new BigInteger(s);
+                } catch (NumberFormatException ignored) {
+                    try {
+                        return new BigDecimal(s).toBigInteger();
+                    } catch (NumberFormatException ignored2) {}
+                }
+            }
+        }
+        return BigInteger.ZERO;
+    }
+
+    private static long clampToLong(BigInteger bi) {
+        if (bi == null) {
+            return 0L;
+        }
+        if (bi.compareTo(BigInteger.valueOf(Long.MAX_VALUE)) > 0) {
+            return Long.MAX_VALUE;
+        }
+        if (bi.compareTo(BigInteger.valueOf(Long.MIN_VALUE)) < 0) {
+            return Long.MIN_VALUE;
+        }
+        return bi.longValue();
     }
 
     private static double asDouble(Object v, double def) {

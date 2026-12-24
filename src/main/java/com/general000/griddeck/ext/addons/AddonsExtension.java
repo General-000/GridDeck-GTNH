@@ -1,19 +1,18 @@
 package com.general000.griddeck.ext.addons;
 
-import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashSet;
-import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.LongSupplier;
 
+import com.general000.griddeck.core.spi.AccessMode;
 import com.general000.griddeck.core.spi.ContractResult;
 import com.general000.griddeck.core.spi.ExecutionMode;
 import com.general000.griddeck.core.spi.GridDeckContext;
 import com.general000.griddeck.core.spi.GridDeckExtension;
-import com.general000.griddeck.core.spi.SessionQuery;
+import com.general000.griddeck.core.util.JsonParams;
 import com.general000.griddeck.ext.addons.bridge.AddonReflectUtil;
 import com.general000.griddeck.ext.addons.bridge.MessTechBridge;
 import com.general000.griddeck.ext.addons.bridge.MessTechGateway;
@@ -22,7 +21,6 @@ import com.general000.griddeck.ext.addons.bridge.OthGateway;
 import com.general000.griddeck.ext.addons.bridge.ProgHatchesBridge;
 import com.general000.griddeck.ext.addons.bridge.ProgHatchesGateway;
 import com.general000.griddeck.ext.addons.service.AddonsTelemetryService;
-import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
 /**
@@ -85,7 +83,7 @@ public final class AddonsExtension implements GridDeckExtension {
 
     @Override
     public String version() {
-        return "1.0.0";
+        return "2.6.0";
     }
 
     @Override
@@ -155,50 +153,56 @@ public final class AddonsExtension implements GridDeckExtension {
 
         this.service = new AddonsTelemetryService(ctx, progHatches, messTech, oth, clockMs);
 
-        // Schedule 5s nuclear meltdown / overheat monitor when MessTech is loaded
+        // Schedule nuclear meltdown / overheat monitor when MessTech is loaded
         if (messTech.isModLoaded()) {
+            long periodMs = Math.max(SAFETY_MONITOR_PERIOD_MS, ctx.scanCadenceMs());
             ctx.scheduleAsync(SAFETY_MONITOR_TASK_ID, () -> {
                 AddonsTelemetryService svc = this.service;
-                if (svc != null) {
+                if (svc != null && !ctx.isScanningPaused()) {
                     svc.runSafetyMonitorCycle();
                 }
-            }, SAFETY_MONITOR_PERIOD_MS);
+            }, periodMs);
         }
 
         // Cross-extension ops.refresh contract
         ctx.contracts().provide("ops.refresh", 1, ExecutionMode.ASYNC, payload -> {
             try {
-                return CompletableFuture.completedFuture(ContractResult.ok(service.getOverview()));
+                return CompletableFuture.completedFuture(ContractResult.ok(service.getOverview(null, "OP", true)));
             } catch (Exception e) {
                 return CompletableFuture.completedFuture(ContractResult.error("REFRESH_FAILED", e.getMessage()));
             }
         });
 
         // ---- WebSocket RPC Handlers (ext.addons.*) ----
-        ctx.registerHandler("overview", (sid, user, op, payload) -> service.getOverview());
+        ctx.registerHandler("overview", AccessMode.READ_ONLY,
+            (sid, user, op, payload) -> service.getOverview(sid, user, op));
 
-        ctx.registerHandler("proghatch", (sid, user, op, payload) -> service.getProgHatch());
+        ctx.registerHandler("proghatch", AccessMode.READ_ONLY,
+            (sid, user, op, payload) -> service.getProgHatch(sid, user, op));
 
-        ctx.registerHandler("messtech.reactors", (sid, user, op, payload) -> service.getMessTechReactors());
+        ctx.registerHandler("messtech.reactors", AccessMode.READ_ONLY,
+            (sid, user, op, payload) -> service.getMessTechReactors(sid, user, op));
 
-        ctx.registerHandler("messtech.reactor.stop", (sid, user, op, payload) -> {
-            boolean isGuest = isGuestSession(ctx, sid, user, op);
-            if (isGuest) {
+        ctx.registerHandler("messtech.reactor.stop", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> {
+            if (!op && ctx.sessions() != null && sid != null && ctx.sessions().isGuest(sid)) {
+                String actor = (user != null && !user.trim().isEmpty()) ? user.trim() : "guest";
+                ctx.recordAudit("ext", actor, "messtech.reactor.emergency_stop.denied", "reactor", "reason=guest_session");
                 throw new SecurityException("访客只读会话禁止执行核反应堆紧急停堆");
             }
-            JsonObject obj = asObj(payload);
-            Integer dim = optInt(obj, "dim");
-            Integer x = optInt(obj, "x");
-            Integer y = optInt(obj, "y");
-            Integer z = optInt(obj, "z");
+            JsonObject obj = JsonParams.asObj(payload);
+            Integer dim = JsonParams.optInt(obj, "dim");
+            Integer x = JsonParams.optInt(obj, "x");
+            Integer y = JsonParams.optInt(obj, "y");
+            Integer z = JsonParams.optInt(obj, "z");
             if (dim == null || x == null || y == null || z == null) {
-                throw new IllegalArgumentException("messtech.reactor.stop 必须提供 dim、x、y、z 坐标");
+                throw new IllegalArgumentException("messtech.reactor.stop 必须提供 dim、x、y、z 合法整数坐标");
             }
             return service.emergencyStopReactor(
-                dim.intValue(), x.intValue(), y.intValue(), z.intValue(), user, op, false);
+                sid, dim.intValue(), x.intValue(), y.intValue(), z.intValue(), user, op);
         });
 
-        ctx.registerHandler("oth", (sid, user, op, payload) -> service.getOth());
+        ctx.registerHandler("oth", AccessMode.READ_ONLY,
+            (sid, user, op, payload) -> service.getOth(sid, user, op));
     }
 
     @Override
@@ -238,41 +242,5 @@ public final class AddonsExtension implements GridDeckExtension {
     private boolean isOthActive() {
         OthGateway g = this.oth;
         return g != null ? g.isModLoaded() : AddonReflectUtil.isModLoaded(MOD_OTH);
-    }
-
-    private static boolean isGuestSession(GridDeckContext ctx, String sid, String user, boolean op) {
-        if (op) {
-            return false;
-        }
-        if (ctx != null && ctx.sessions() != null && sid != null) {
-            SessionQuery sq = ctx.sessions();
-            try {
-                Method m = sq.getClass().getMethod("isGuest", String.class);
-                Object r = m.invoke(sq, sid);
-                if (r instanceof Boolean && ((Boolean) r).booleanValue()) {
-                    return true;
-                }
-            } catch (Throwable ignored) {}
-        }
-        if (user == null || user.trim().isEmpty()) {
-            return true;
-        }
-        String norm = user.trim().toLowerCase(Locale.ROOT);
-        return norm.startsWith("guest@") || "guest".equals(norm);
-    }
-
-    private static JsonObject asObj(JsonElement el) {
-        return (el != null && el.isJsonObject()) ? el.getAsJsonObject() : new JsonObject();
-    }
-
-    private static Integer optInt(JsonObject obj, String key) {
-        if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) {
-            return null;
-        }
-        try {
-            return Integer.valueOf(obj.get(key).getAsInt());
-        } catch (Exception e) {
-            throw new IllegalArgumentException("字段 " + key + " 必须为合法整数");
-        }
     }
 }

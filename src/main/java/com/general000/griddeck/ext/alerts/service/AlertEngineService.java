@@ -1,19 +1,13 @@
 package com.general000.griddeck.ext.alerts.service;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.io.Reader;
-import java.io.Writer;
 import java.math.BigDecimal;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -26,6 +20,8 @@ import java.util.function.LongSupplier;
 
 import com.general000.griddeck.core.spi.ContractResult;
 import com.general000.griddeck.core.spi.GridDeckContext;
+import com.general000.griddeck.core.util.AtomicJsonStore;
+import com.general000.griddeck.core.util.OutboundUrlGuard;
 import com.general000.griddeck.ext.alerts.model.AlertChannelConfig;
 import com.general000.griddeck.ext.alerts.model.AlertRecord;
 import com.general000.griddeck.ext.alerts.model.AlertRule;
@@ -85,6 +81,8 @@ public final class AlertEngineService {
 
     private static final long CONTRACT_TIMEOUT_MS = 1500L;
     private static final long SOCIAL_BROADCAST_TIMEOUT_MS = 3000L;
+    public static final long TEST_COOLDOWN_MS = 5_000L;
+    private static final int MAX_TEST_COOLDOWN_USERS = 256;
     private static final double EQ_EPSILON = 1.0e-6D;
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
@@ -134,22 +132,30 @@ public final class AlertEngineService {
     private final GridDeckContext ctx;
     private final WebhookDispatcher webhookDispatcher;
     private final LongSupplier clockMs;
+    private final OutboundUrlGuard.DnsResolver dnsResolver;
     private final File rulesFile;
     private final File historyFile;
     private final File channelsFile;
 
     private final Map<String, AlertRule> rules = new LinkedHashMap<String, AlertRule>();
     private final List<AlertRecord> history = new ArrayList<AlertRecord>();
+    private final Map<String, Long> lastTestByUser = new HashMap<String, Long>();
     private AlertChannelConfig channelConfig = new AlertChannelConfig();
 
     public AlertEngineService(GridDeckContext ctx) {
-        this(ctx, WebhookDispatcher.defaultHttp(), System::currentTimeMillis);
+        this(ctx, WebhookDispatcher.defaultHttp(), System::currentTimeMillis, null);
     }
 
     public AlertEngineService(GridDeckContext ctx, WebhookDispatcher webhookDispatcher, LongSupplier clockMs) {
+        this(ctx, webhookDispatcher, clockMs, null);
+    }
+
+    public AlertEngineService(GridDeckContext ctx, WebhookDispatcher webhookDispatcher, LongSupplier clockMs,
+        OutboundUrlGuard.DnsResolver dnsResolver) {
         this.ctx = ctx;
         this.webhookDispatcher = webhookDispatcher != null ? webhookDispatcher : WebhookDispatcher.defaultHttp();
         this.clockMs = clockMs != null ? clockMs : System::currentTimeMillis;
+        this.dnsResolver = dnsResolver;
         File dir = ctx != null ? ctx.dataDir() : null;
         this.rulesFile = dir != null ? new File(dir, RULES_FILE_NAME) : null;
         this.historyFile = dir != null ? new File(dir, HISTORY_FILE_NAME) : null;
@@ -278,12 +284,35 @@ public final class AlertEngineService {
     }
 
     /**
-     * Triggers an immediate test alert bypassing cooldown.
+     * Triggers an immediate test alert bypassing rule cooldown (enforcing 1 test / 5s per-user rate limit).
      * Does not mutate the target rule's {@code lastTriggeredAt} cooldown timestamp.
      */
     public Map<String, Object> testRule(String ruleId, String severityOverride, String titleOverride,
         String messageOverride, String actor) {
+        return testRule(ruleId, severityOverride, titleOverride, messageOverride, actor, true);
+    }
+
+    public Map<String, Object> testRule(String ruleId, String severityOverride, String titleOverride,
+        String messageOverride, String actor, boolean isOp) {
         String who = notBlank(actor) ? actor.trim() : "system";
+        String rateKey = who.toLowerCase(Locale.ROOT);
+        long now = clockMs.getAsLong();
+        synchronized (this) {
+            if (lastTestByUser.size() > MAX_TEST_COOLDOWN_USERS) {
+                Iterator<Map.Entry<String, Long>> it = lastTestByUser.entrySet().iterator();
+                while (it.hasNext()) {
+                    if (now - it.next().getValue().longValue() >= TEST_COOLDOWN_MS) {
+                        it.remove();
+                    }
+                }
+            }
+            Long prev = lastTestByUser.get(rateKey);
+            if (prev != null && (now - prev.longValue()) < TEST_COOLDOWN_MS) {
+                throw new IllegalArgumentException("测试告警触发过于频繁（每 5 秒最多 1 次），请稍后再试");
+            }
+            lastTestByUser.put(rateKey, Long.valueOf(now));
+        }
+
         AlertRule matched = null;
         if (notBlank(ruleId)) {
             synchronized (this) {
@@ -331,11 +360,19 @@ public final class AlertEngineService {
         }
 
         FireOutcome outcome = fireAlert(rId, rName, metric, severity, title, message, value, threshold);
+        Map<String, Object> whRes = outcome.webhookResult;
+        if (!isOp && whRes != null && !Boolean.TRUE.equals(whRes.get("ok"))
+            && !Boolean.TRUE.equals(whRes.get("skipped"))) {
+            Map<String, Object> redacted = new LinkedHashMap<String, Object>(whRes);
+            int code = whRes.get("statusCode") instanceof Number ? ((Number) whRes.get("statusCode")).intValue() : 0;
+            redacted.put("message", code > 0 ? ("HTTP " + code) : "Webhook 发送失败");
+            whRes = redacted;
+        }
 
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("alert", outcome.record.toMap());
         out.put("unackedCount", Integer.valueOf(outcome.unackedCount));
-        out.put("webhookResult", outcome.webhookResult);
+        out.put("webhookResult", whRes);
         return out;
     }
 
@@ -457,12 +494,12 @@ public final class AlertEngineService {
         Boolean inGameChatEnabled, Boolean webhookEnabled, String webhookTemplate, String minWebhookSeverity,
         String webhookUrl, Boolean clearWebhookUrl, boolean isOp) {
 
+        if (!isOp) {
+            throw new SecurityException("仅服务器 OP 可修改告警通道配置");
+        }
+
         boolean wantsClear = Boolean.TRUE.equals(clearWebhookUrl);
         boolean wantsSetUrl = webhookUrl != null && !webhookUrl.trim().isEmpty();
-
-        if ((wantsSetUrl || wantsClear) && !isOp) {
-            throw new SecurityException("仅服务器 OP 可修改或清除 Webhook URL");
-        }
 
         // Validate inputs strictly before mutating any state or secrets
         String validatedTemplate = webhookTemplate != null
@@ -471,7 +508,11 @@ public final class AlertEngineService {
         String validatedMinSev = minWebhookSeverity != null
             ? validateSeverity(minWebhookSeverity)
             : null;
-        String validatedUrl = (!wantsClear && wantsSetUrl) ? WebhookDispatcher.validateWebhookUrl(webhookUrl) : null;
+        List<String> allowedHosts = ctx != null ? ctx.outboundAllowedHosts() : Collections.<String>emptyList();
+        int serverPort = ctx != null ? ctx.serverPort() : 8090;
+        String validatedUrl = (!wantsClear && wantsSetUrl)
+            ? WebhookDispatcher.validateWebhookUrl(webhookUrl, allowedHosts, serverPort, dnsResolver)
+            : null;
 
         synchronized (this) {
             if (webPushEnabled != null) {
@@ -718,6 +759,7 @@ public final class AlertEngineService {
             try {
                 ctx.publishText("live", "alert.fired", rec.toMap());
             } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
                 if (ctx.logger() != null) {
                     ctx.logger().debug("[ext.alerts] publishText failed: {}", t.getMessage());
                 }
@@ -740,6 +782,7 @@ public final class AlertEngineService {
                         }
                     });
             } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
                 if (ctx.logger() != null) {
                     ctx.logger().debug("[ext.alerts] social.broadcast.v1 invocation error: {}", t.getMessage());
                 }
@@ -751,7 +794,9 @@ public final class AlertEngineService {
         if (doWebhook) {
             String rawUrl = ctx.getSecret(SECRET_WEBHOOK_URL);
             if (notBlank(rawUrl)) {
-                webhookResult = webhookDispatcher.dispatch(rawUrl, cfg.webhookTemplate, rec);
+                List<String> allowedHosts = ctx != null ? ctx.outboundAllowedHosts() : Collections.<String>emptyList();
+                int serverPort = ctx != null ? ctx.serverPort() : 8090;
+                webhookResult = webhookDispatcher.dispatch(rawUrl, cfg.webhookTemplate, rec, allowedHosts, serverPort);
             } else {
                 webhookResult = skippedWebhookResult("Webhook URL 密钥不可用");
             }
@@ -898,26 +943,28 @@ public final class AlertEngineService {
         if (snap == null || Boolean.FALSE.equals(snap.get("gtAvailable"))) {
             return null;
         }
-        Double direct = firstPresentDouble(snap, "machineIssues", "issueCount", "issues", "faultyMachines", "faulty");
+        Double direct = firstPresentDouble(
+            snap, "abnormalMachines", "machineIssues", "issueCount", "issues", "faultyMachines", "faulty");
         if (direct != null) {
             return direct;
         }
         Map<?, ?> counts = asMap(snap.get("counts"));
         if (counts != null) {
-            Double fromCounts = firstPresentDouble(counts, "issue", "issues", "faulty");
+            Double fromCounts = firstPresentDouble(counts, "abnormal", "issue", "issues", "faulty");
             if (fromCounts != null) {
                 return fromCounts;
             }
         }
         Map<?, ?> machines = asMap(snap.get("machines"));
         if (machines != null) {
-            Double fromMachines = firstPresentDouble(machines, "issue", "issueCount", "issues", "faulty");
+            Double fromMachines = firstPresentDouble(
+                machines, "abnormalMachines", "issue", "issueCount", "issues", "faulty");
             if (fromMachines != null) {
                 return fromMachines;
             }
             Map<?, ?> mCounts = asMap(machines.get("counts"));
             if (mCounts != null) {
-                return firstPresentDouble(mCounts, "issue", "issues", "faulty");
+                return firstPresentDouble(mCounts, "abnormal", "issue", "issues", "faulty");
             }
         }
         return null;
@@ -952,27 +999,35 @@ public final class AlertEngineService {
             cycleCache.put(CONTRACT_GT_POWER, null);
             return null;
         }
-        Map<?, ?> res = invokeContractMap(CONTRACT_GT_POWER, Collections.<String, Object>emptyMap());
+        Map<String, Object> req = new LinkedHashMap<String, Object>();
+        req.put("actor", "ext:alerts");
+        req.put("op", Boolean.TRUE);
+        req.put("role", "OP");
+        Map<?, ?> res = invokeContractMap(CONTRACT_GT_POWER, req);
         cycleCache.put(CONTRACT_GT_POWER, res);
         return res;
     }
 
     private Map<?, ?> queryGtMachinesCached(Map<String, Map<?, ?>> cycleCache) {
-        if (cycleCache.containsKey(CONTRACT_GT_MACHINES)) {
-            return cycleCache.get(CONTRACT_GT_MACHINES);
+        if (cycleCache.containsKey(CONTRACT_GT_MACHINES_V1)) {
+            return cycleCache.get(CONTRACT_GT_MACHINES_V1);
         }
         String key = null;
-        if (isContractAvailable(CONTRACT_GT_MACHINES)) {
-            key = CONTRACT_GT_MACHINES;
-        } else if (isContractAvailable(CONTRACT_GT_MACHINES_V1)) {
+        if (isContractAvailable(CONTRACT_GT_MACHINES_V1)) {
             key = CONTRACT_GT_MACHINES_V1;
+        } else if (isContractAvailable(CONTRACT_GT_MACHINES)) {
+            key = CONTRACT_GT_MACHINES;
         }
         if (key == null) {
-            cycleCache.put(CONTRACT_GT_MACHINES, null);
+            cycleCache.put(CONTRACT_GT_MACHINES_V1, null);
             return null;
         }
-        Map<?, ?> res = invokeContractMap(key, Collections.<String, Object>emptyMap());
-        cycleCache.put(CONTRACT_GT_MACHINES, res);
+        Map<String, Object> req = new LinkedHashMap<String, Object>();
+        req.put("actor", "ext:alerts");
+        req.put("op", Boolean.TRUE);
+        req.put("role", "OP");
+        Map<?, ?> res = invokeContractMap(key, req);
+        cycleCache.put(CONTRACT_GT_MACHINES_V1, res);
         return res;
     }
 
@@ -984,7 +1039,11 @@ public final class AlertEngineService {
             cycleCache.put(CONTRACT_AE_POWER, null);
             return null;
         }
-        Map<?, ?> res = invokeContractMap(CONTRACT_AE_POWER, Collections.<String, Object>emptyMap());
+        Map<String, Object> req = new LinkedHashMap<String, Object>();
+        req.put("actor", "ext:alerts");
+        req.put("op", Boolean.TRUE);
+        req.put("role", "OP");
+        Map<?, ?> res = invokeContractMap(CONTRACT_AE_POWER, req);
         cycleCache.put(CONTRACT_AE_POWER, res);
         return res;
     }
@@ -999,6 +1058,9 @@ public final class AlertEngineService {
         }
         Map<String, Object> req = new LinkedHashMap<String, Object>();
         req.put("action", "list");
+        req.put("actor", "ext:alerts");
+        req.put("op", Boolean.TRUE);
+        req.put("role", "OP");
         Map<?, ?> res = invokeContractMap(CONTRACT_VEHICLE_FLEET, req);
         cycleCache.put(CONTRACT_VEHICLE_FLEET, res);
         return res;
@@ -1011,6 +1073,7 @@ public final class AlertEngineService {
                 return (Map<?, ?>) cr.getData();
             }
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (ctx != null && ctx.logger() != null) {
                 ctx.logger().debug("[ext.alerts] Contract {} degraded: {}", contractKey, t.getMessage());
             }
@@ -1039,7 +1102,7 @@ public final class AlertEngineService {
         list.add(metricCatalogEntry(
             METRIC_GT_LSC_PCT, "GT5U LSC 储电百分比", "%", CONTRACT_GT_POWER, gtUp, "lt", 20.0D));
         list.add(metricCatalogEntry(
-            METRIC_GT_MACHINE_ISSUES, "GT5U 故障机器数", "台", CONTRACT_GT_POWER, gtMachUp, "gt", 0.0D));
+            METRIC_GT_MACHINE_ISSUES, "GT5U 故障机器数", "台", CONTRACT_GT_MACHINES_V1, gtMachUp, "gt", 0.0D));
         list.add(metricCatalogEntry(
             METRIC_AE_POWER_USAGE, "AE2 电网功耗", "AE/t", CONTRACT_AE_POWER, aeUp, "gt", 10000.0D));
         list.add(metricCatalogEntry(
@@ -1085,13 +1148,14 @@ public final class AlertEngineService {
 
     private void loadRulesLocked() {
         rules.clear();
-        if (rulesFile == null || !rulesFile.isFile()) {
+        if (rulesFile == null
+            || (!rulesFile.isFile() && !AtomicJsonStore.backupFile(rulesFile).isFile())) {
             seedDefaultRulesLocked();
             saveRulesLocked();
             return;
         }
-        try (Reader r = new InputStreamReader(new FileInputStream(rulesFile), StandardCharsets.UTF_8)) {
-            RulesFilePayload fp = GSON.fromJson(r, RulesFilePayload.class);
+        try {
+            RulesFilePayload fp = AtomicJsonStore.readJsonWithFallback(rulesFile, RulesFilePayload.class, GSON);
             if (fp != null && fp.rules != null) {
                 for (int i = 0; i < fp.rules.size() && rules.size() < MAX_RULES; i++) {
                     AlertRule rule = fp.rules.get(i);
@@ -1147,11 +1211,11 @@ public final class AlertEngineService {
 
     private void loadHistoryLocked() {
         history.clear();
-        if (historyFile == null || !historyFile.isFile()) {
+        if (historyFile == null) {
             return;
         }
-        try (Reader r = new InputStreamReader(new FileInputStream(historyFile), StandardCharsets.UTF_8)) {
-            HistoryFilePayload fp = GSON.fromJson(r, HistoryFilePayload.class);
+        try {
+            HistoryFilePayload fp = AtomicJsonStore.readJsonWithFallback(historyFile, HistoryFilePayload.class, GSON);
             if (fp != null && fp.items != null) {
                 for (int i = 0; i < fp.items.size() && history.size() < MAX_HISTORY; i++) {
                     AlertRecord rec = fp.items.get(i);
@@ -1193,11 +1257,12 @@ public final class AlertEngineService {
 
     private void loadChannelsLocked() {
         channelConfig = new AlertChannelConfig();
-        if (channelsFile == null || !channelsFile.isFile()) {
+        if (channelsFile == null) {
             return;
         }
-        try (Reader r = new InputStreamReader(new FileInputStream(channelsFile), StandardCharsets.UTF_8)) {
-            AlertChannelConfig loaded = GSON.fromJson(r, AlertChannelConfig.class);
+        try {
+            AlertChannelConfig loaded = AtomicJsonStore.readJsonWithFallback(
+                channelsFile, AlertChannelConfig.class, GSON);
             if (loaded != null) {
                 loaded.webhookTemplate = WebhookDispatcher.normalizeTemplateOrDefault(loaded.webhookTemplate);
                 loaded.minWebhookSeverity = normalizeSeverityOrDefault(loaded.minWebhookSeverity, "warn");
@@ -1219,33 +1284,8 @@ public final class AlertEngineService {
     }
 
     private void writeJsonAtomic(File target, Object payload, String label) {
-        File parent = target.getParentFile();
-        if (parent != null && !parent.exists()) {
-            parent.mkdirs();
-        }
-        File tmp = new File(parent, target.getName() + ".tmp");
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(tmp), StandardCharsets.UTF_8)) {
-            GSON.toJson(payload, w);
-        } catch (Exception e) {
-            if (ctx != null && ctx.logger() != null) {
-                ctx.logger().warn("[ext.alerts] Failed to write {} tmp file: {}", label, e.getMessage());
-            }
-            return;
-        }
-        if (target.exists() && !target.delete()) {
-            writeDirect(target, payload, label);
-            tmp.delete();
-            return;
-        }
-        if (!tmp.renameTo(target)) {
-            writeDirect(target, payload, label);
-            tmp.delete();
-        }
-    }
-
-    private void writeDirect(File target, Object payload, String label) {
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(target), StandardCharsets.UTF_8)) {
-            GSON.toJson(payload, w);
+        try {
+            AtomicJsonStore.writeJsonAtomic(target, payload, GSON);
         } catch (Exception e) {
             if (ctx != null && ctx.logger() != null) {
                 ctx.logger().warn("[ext.alerts] Failed to write {} file: {}", label, e.getMessage());

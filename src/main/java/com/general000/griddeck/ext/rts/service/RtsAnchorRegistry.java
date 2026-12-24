@@ -14,6 +14,8 @@ import java.util.regex.Pattern;
 
 import com.general000.griddeck.core.spi.ContractCallContext;
 import com.general000.griddeck.core.spi.ContractResult;
+import com.general000.griddeck.core.spi.GridDeckContext;
+import com.general000.griddeck.core.spi.SessionQuery;
 import com.general000.griddeck.ext.rts.bridge.RtsWorldBridge;
 import com.general000.griddeck.ext.rts.model.RtsAnchorInfo;
 
@@ -55,6 +57,7 @@ public final class RtsAnchorRegistry {
         final String ownerExt;
         final String leaseToken;
         final long generation;
+        String ownerPlayer = "";
         String name;
         int dim;
         int x;
@@ -71,6 +74,62 @@ public final class RtsAnchorRegistry {
             this.leaseToken = leaseToken;
             this.generation = generation;
         }
+    }
+
+    /**
+     * Permanent strict multiplayer isolation check for any RTS anchor (fixed, virtual, or mobile).
+     * <ul>
+     *   <li>OP (non-GUEST): full read/write access (including unowned / default {@code fixed:v_spawn}).</li>
+     *   <li>GUEST: strictly read-only on anchors owned by {@code guestOwner}; never write.</li>
+     *   <li>Non-OP OWNER: read/write strictly on anchors where {@code ownerPlayer.equalsIgnoreCase(username)}.</li>
+     *   <li>Unowned anchors ({@code ownerPlayer} blank) default strictly to OP-only.</li>
+     * </ul>
+     */
+    public static boolean canAccessAnchor(RtsAnchorInfo anchor, String username, boolean isOp,
+        String role, String guestOwner, boolean writeAccess) {
+        if (anchor == null) {
+            return false;
+        }
+        boolean isGuest = "GUEST".equalsIgnoreCase(role);
+        if (isGuest) {
+            if (writeAccess) {
+                return false;
+            }
+            String owner = anchor.ownerPlayer != null ? anchor.ownerPlayer.trim() : "";
+            String gOwner = guestOwner != null ? guestOwner.trim() : "";
+            return !owner.isEmpty() && !gOwner.isEmpty() && owner.equalsIgnoreCase(gOwner);
+        }
+        if (isOp) {
+            return true;
+        }
+        String owner = anchor.ownerPlayer != null ? anchor.ownerPlayer.trim() : "";
+        String actor = username != null ? username.trim() : "";
+        return !owner.isEmpty() && !actor.isEmpty() && owner.equalsIgnoreCase(actor);
+    }
+
+    public static String resolveRole(GridDeckContext ctx, String sessionId, boolean isOp) {
+        SessionQuery sq = ctx != null ? ctx.sessions() : null;
+        if (sq != null && sessionId != null) {
+            if (sq.isGuest(sessionId)) {
+                return "GUEST";
+            }
+            String role = sq.getRole(sessionId);
+            if (role != null && !role.trim().isEmpty()) {
+                return role.trim();
+            }
+        }
+        return isOp ? "OP" : "OWNER";
+    }
+
+    public static String resolveGuestOwner(GridDeckContext ctx, String sessionId) {
+        SessionQuery sq = ctx != null ? ctx.sessions() : null;
+        if (sq != null && sessionId != null) {
+            String go = sq.getGuestOwner(sessionId);
+            if (go != null) {
+                return go.trim();
+            }
+        }
+        return "";
     }
 
     private final RtsWorldBridge worldBridge;
@@ -215,6 +274,9 @@ public final class RtsAnchorRegistry {
         if (y.intValue() < RtsGeometry.MIN_Y || y.intValue() > RtsGeometry.MAX_Y) {
             return ContractResult.error("bad_request", "y 必须在 0..255 范围内");
         }
+        if (!RtsGeometry.isValidWorldCoord(x.intValue(), z.intValue())) {
+            return ContractResult.error("bad_request", "x/z 超出 Minecraft 世界边界 (±" + RtsGeometry.MAX_WORLD_COORD + ")");
+        }
 
         // Enforce quotas when creating a new anchor slot
         boolean replacing = mobileLeases.containsKey(anchorId);
@@ -241,6 +303,11 @@ public final class RtsAnchorRegistry {
         String token = generateLeaseToken();
         long gen = generationSeq.incrementAndGet();
         MobileLease lease = new MobileLease(anchorId, callerExtId, token, gen);
+        String ownerPlayer = str(p, "ownerPlayer");
+        if (ownerPlayer == null || ownerPlayer.isEmpty()) {
+            ownerPlayer = str(p, "owner");
+        }
+        lease.ownerPlayer = ownerPlayer != null ? ownerPlayer : "";
         String name = str(p, "name");
         lease.name = (name != null && !name.isEmpty()) ? truncate(name, 48) : (callerExtId + ":" + rawId);
         lease.dim = dim.intValue();
@@ -305,6 +372,11 @@ public final class RtsAnchorRegistry {
         if (y != null && (y.intValue() < RtsGeometry.MIN_Y || y.intValue() > RtsGeometry.MAX_Y)) {
             return ContractResult.error("bad_request", "y 必须在 0..255 范围内");
         }
+        int nextX = x != null ? x.intValue() : lease.x;
+        int nextZ = z != null ? z.intValue() : lease.z;
+        if (!RtsGeometry.isValidWorldCoord(nextX, nextZ)) {
+            return ContractResult.error("bad_request", "x/z 超出 Minecraft 世界边界 (±" + RtsGeometry.MAX_WORLD_COORD + ")");
+        }
 
         if (p.containsKey("radius")) {
             Double reqRadius = finiteDouble(p, "radius");
@@ -322,6 +394,13 @@ public final class RtsAnchorRegistry {
         String name = str(p, "name");
         if (name != null && !name.isEmpty()) {
             lease.name = truncate(name, 48);
+        }
+        String ownerPlayer = str(p, "ownerPlayer");
+        if (ownerPlayer == null || ownerPlayer.isEmpty()) {
+            ownerPlayer = str(p, "owner");
+        }
+        if (ownerPlayer != null && !ownerPlayer.isEmpty()) {
+            lease.ownerPlayer = ownerPlayer;
         }
 
         long ttlMs = clampTtl(longObj(p, "ttlMs"));
@@ -426,7 +505,7 @@ public final class RtsAnchorRegistry {
         a.anchorId = m.anchorId;
         a.kind = "mobile";
         a.ownerExt = m.ownerExt;
-        a.ownerPlayer = "";
+        a.ownerPlayer = m.ownerPlayer != null ? m.ownerPlayer : "";
         a.name = m.name;
         a.tier = 0;
         a.radius = Math.min(m.radius, maxRadius);

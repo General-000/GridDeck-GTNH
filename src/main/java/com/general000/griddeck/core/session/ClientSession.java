@@ -14,9 +14,12 @@ import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 
 /**
- * Represents a single WebSocket client connection, its auth identity, subscriptions, binary channels, and byte budget.
+ * Represents a single WebSocket client connection, its auth identity, subscriptions, binary channels,
+ * accurate UTF-8 byte budget, and slow-reader backpressure disconnection.
  */
 public final class ClientSession {
+
+    private static final int MAX_CONSECUTIVE_UNWRITABLE = 64;
 
     public final String sessionId;
     public final Channel nettyChannel;
@@ -37,6 +40,7 @@ public final class ClientSession {
     private final AtomicLong windowSecond = new AtomicLong(0L);
     private final AtomicInteger bytesInSecond = new AtomicInteger(0);
     private final AtomicLong droppedFrames = new AtomicLong(0L);
+    private final AtomicInteger consecutiveUnwritable = new AtomicInteger(0);
 
     public ClientSession(String sessionId, Channel nettyChannel, String remoteIp, int maxSubscriptions) {
         this.sessionId = sessionId;
@@ -60,6 +64,17 @@ public final class ClientSession {
         this.guestOwner = isGuest && guestOwner != null ? guestOwner : "";
         this.authToken = authToken;
         this.authenticated = true;
+    }
+
+    /** Refreshes cached OP status after live OpResolver re-verification (e.g. post-/deop). */
+    public void refreshOpStatus(boolean liveOp, String liveSource) {
+        if ("GUEST".equals(this.role)) {
+            this.op = false;
+            return;
+        }
+        this.op = liveOp;
+        this.opSource = liveSource == null ? "none" : liveSource;
+        this.role = liveOp ? "OP" : "OWNER";
     }
 
     public String getRole() {
@@ -124,15 +139,30 @@ public final class ClientSession {
     }
 
     /**
-     * Sends a text frame. If {@code coalescable} is true and either the channel is unwritable or the session's
-     * per-second byte budget is exhausted, the frame is dropped gracefully instead of exhausting server memory.
+     * Sends a text frame using accurate UTF-8 byte counting.
+     * Drops coalescable frames when backpressured or over budget, and disconnects persistent slow readers
+     * when {@code !nettyChannel.isWritable()} accumulates beyond {@value #MAX_CONSECUTIVE_UNWRITABLE} frames.
      */
     public boolean sendText(String json, boolean coalescable, int maxBytesPerSec) {
         if (!isOpen() || json == null) {
             return false;
         }
-        int approxBytes = json.length();
-        if (coalescable && (!nettyChannel.isWritable() || !consumeBandwidth(approxBytes, maxBytesPerSec))) {
+        int utf8Bytes = utf8ByteLength(json);
+        boolean writable = nettyChannel.isWritable();
+        if (!writable) {
+            if (consecutiveUnwritable.incrementAndGet() >= MAX_CONSECUTIVE_UNWRITABLE) {
+                droppedFrames.incrementAndGet();
+                close();
+                return false;
+            }
+            if (coalescable) {
+                droppedFrames.incrementAndGet();
+                return false;
+            }
+        } else {
+            consecutiveUnwritable.set(0);
+        }
+        if (coalescable && !consumeBandwidth(utf8Bytes, maxBytesPerSec)) {
             droppedFrames.incrementAndGet();
             return false;
         }
@@ -148,13 +178,51 @@ public final class ClientSession {
             return false;
         }
         int len = frameBytes.readableBytes();
-        if (coalescable && (!nettyChannel.isWritable() || !consumeBandwidth(len, maxBytesPerSec))) {
+        boolean writable = nettyChannel.isWritable();
+        if (!writable) {
+            if (consecutiveUnwritable.incrementAndGet() >= MAX_CONSECUTIVE_UNWRITABLE) {
+                frameBytes.release();
+                droppedFrames.incrementAndGet();
+                close();
+                return false;
+            }
+            if (coalescable) {
+                frameBytes.release();
+                droppedFrames.incrementAndGet();
+                return false;
+            }
+        } else {
+            consecutiveUnwritable.set(0);
+        }
+        if (coalescable && !consumeBandwidth(len, maxBytesPerSec)) {
             frameBytes.release();
             droppedFrames.incrementAndGet();
             return false;
         }
         nettyChannel.writeAndFlush(new BinaryWebSocketFrame(frameBytes));
         return true;
+    }
+
+    public static int utf8ByteLength(String s) {
+        if (s == null || s.isEmpty()) {
+            return 0;
+        }
+        int len = s.length();
+        int bytes = 0;
+        for (int i = 0; i < len; i++) {
+            char c = s.charAt(i);
+            if (c <= 0x7F) {
+                bytes++;
+            } else if (c <= 0x7FF) {
+                bytes += 2;
+            } else if (Character.isHighSurrogate(c) && (i + 1) < len && Character.isLowSurrogate(s.charAt(i + 1))) {
+                bytes += 4;
+                i++;
+            } else {
+                bytes += 3;
+            }
+        }
+        return bytes;
     }
 
     private boolean consumeBandwidth(int bytes, int limitPerSec) {

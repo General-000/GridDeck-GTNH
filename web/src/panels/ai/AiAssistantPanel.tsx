@@ -1,8 +1,22 @@
-import { ComponentChildren, VNode } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { formatCompact, formatTime } from '../../core/format';
 import { socket } from '../../core/GridDeckSocket';
+import {
+  clearPersonalAiKey,
+  hasSessionPersonalAiKey,
+  loadPersonalAiKey,
+  savePersonalAiKey
+} from '../../core/notify';
 import { PanelProps } from '../../core/panelRegistry';
+import { asArr, asBool, asNum, asRec, asStr } from '../../core/parse';
 import { Icon } from '../../shell/icons';
+import {
+  asOptionalNum,
+  extractBriefingKpis,
+  formatCountdown,
+  MarkdownView,
+  TpsHealthGauge
+} from './AiMarkdownView';
 
 type AiMode = 'server' | 'personal' | 'local';
 type AiTab = 'chat' | 'briefing' | 'config';
@@ -52,7 +66,7 @@ interface ChatMessageItem {
   confirmation?: ConfirmationPayload;
   briefing?: BriefingData;
   isError?: boolean;
-  corsHint?: boolean;
+  proxyHint?: boolean;
 }
 
 interface AiProfile {
@@ -85,11 +99,19 @@ interface AiServerConfig {
   profiles: AiProfile[];
 }
 
-interface PersonalLlmConfig {
+interface PersonalNonSecretConfig {
   protocol: LlmProtocol;
   baseUrl: string;
   model: string;
-  apiKey: string;
+  rememberKeyInSession: boolean;
+}
+
+interface PersonalTestResult {
+  ok: boolean;
+  protocol: string;
+  model: string;
+  latencyMs: number;
+  message: string;
 }
 
 interface ProfileTestResult {
@@ -104,15 +126,6 @@ interface ProfileTestResult {
 interface AeNetOption {
   bridgeId: string;
   name: string;
-}
-
-interface BriefingKpiItem {
-  key: string;
-  label: string;
-  value: string;
-  unit?: string;
-  tone: 'ok' | 'warn' | 'err' | 'cyan' | 'neutral';
-  sub?: string;
 }
 
 const SESSION_PROMPT_KEY = 'griddeck_ai_prompt';
@@ -144,40 +157,6 @@ const PROTOCOL_DEFAULTS: Record<LlmProtocol, { baseUrl: string; model: string; l
   }
 };
 
-function asRec(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
-}
-
-function asArr(v: unknown): unknown[] {
-  return Array.isArray(v) ? v : [];
-}
-
-function asStr(v: unknown, def = ''): string {
-  return v === null || v === undefined ? def : String(v);
-}
-
-function asNum(v: unknown, def = 0): number {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (typeof v === 'string' && v.trim() !== '') {
-    const n = Number(v);
-    if (Number.isFinite(n)) return n;
-  }
-  return def;
-}
-
-function asOptionalNum(v: unknown): number | undefined {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (typeof v === 'string' && v.trim() !== '') {
-    const n = Number(v);
-    if (Number.isFinite(n)) return n;
-  }
-  return undefined;
-}
-
-function asBool(v: unknown, def = false): boolean {
-  return typeof v === 'boolean' ? v : def;
-}
-
 function normalizeProtocol(raw: unknown): LlmProtocol {
   const s = asStr(raw, 'openai').toLowerCase().trim();
   if (s === 'gemini' || s === 'google') return 'gemini';
@@ -187,34 +166,6 @@ function normalizeProtocol(raw: unknown): LlmProtocol {
 
 function makeUid(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
-function formatClock(ts: number): string {
-  if (!ts) return '';
-  try {
-    const d = new Date(ts);
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-  } catch {
-    return '';
-  }
-}
-
-function formatCountdown(ms: number): string {
-  const totalSec = Math.max(0, Math.ceil(ms / 1000));
-  const m = Math.floor(totalSec / 60);
-  const s = totalSec % 60;
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-}
-
-function formatCompactNumber(n: number): string {
-  const abs = Math.abs(n);
-  if (abs >= 1e15) return `${(n / 1e15).toFixed(2)}P`;
-  if (abs >= 1e12) return `${(n / 1e12).toFixed(2)}T`;
-  if (abs >= 1e9) return `${(n / 1e9).toFixed(2)}G`;
-  if (abs >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
-  if (abs >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
-  return Number.isInteger(n) ? String(n) : n.toFixed(1);
 }
 
 function isLoopbackHost(hostname: string): boolean {
@@ -296,7 +247,7 @@ function formatConfirmationItem(raw: unknown): string {
   const dim = asOptionalNum(r.dim);
   const parts: string[] = [];
   if (name) parts.push(name);
-  if (amt !== undefined) parts.push(`× ${formatCompactNumber(amt)}${unit ? ` ${unit}` : ''}`);
+  if (amt !== undefined) parts.push(`× ${formatCompact(amt)}${unit ? ` ${unit}` : ''}`);
   if (x !== undefined && y !== undefined && z !== undefined) {
     parts.push(`(${Math.round(x)}, ${Math.round(y)}, ${Math.round(z)}${dim !== undefined ? `, DIM ${Math.round(dim)}` : ''})`);
   }
@@ -414,18 +365,24 @@ function parseHistoryEntries(rawHistory: unknown): ChatMessageItem[] {
   return list;
 }
 
-function loadPersonalConfig(): PersonalLlmConfig {
+function loadPersonalNonSecretConfig(): PersonalNonSecretConfig {
+  const sessionHasKey = hasSessionPersonalAiKey();
   try {
     const raw = localStorage.getItem(PERSONAL_CFG_KEY);
     if (raw) {
       const r = asRec(JSON.parse(raw));
       const protocol = normalizeProtocol(r.protocol);
-      return {
+      const parsed: PersonalNonSecretConfig = {
         protocol,
         baseUrl: asStr(r.baseUrl, PROTOCOL_DEFAULTS[protocol].baseUrl),
         model: asStr(r.model, PROTOCOL_DEFAULTS[protocol].model),
-        apiKey: asStr(r.apiKey, '')
+        rememberKeyInSession: asBool(r.rememberKeyInSession, sessionHasKey)
       };
+      // Ensure any legacy apiKey field is never retained in localStorage
+      if (Object.prototype.hasOwnProperty.call(r, 'apiKey')) {
+        savePersonalNonSecretConfig(parsed);
+      }
+      return parsed;
     }
   } catch {
     // ignore storage errors
@@ -434,13 +391,20 @@ function loadPersonalConfig(): PersonalLlmConfig {
     protocol: 'openai',
     baseUrl: PROTOCOL_DEFAULTS.openai.baseUrl,
     model: PROTOCOL_DEFAULTS.openai.model,
-    apiKey: ''
+    rememberKeyInSession: sessionHasKey
   };
 }
 
-function savePersonalConfig(cfg: PersonalLlmConfig): void {
+function savePersonalNonSecretConfig(cfg: PersonalNonSecretConfig): void {
   try {
-    localStorage.setItem(PERSONAL_CFG_KEY, JSON.stringify(cfg));
+    // Option A security policy: strictly persist non-secret fields only (NEVER apiKey!)
+    const nonSecret = {
+      protocol: cfg.protocol,
+      baseUrl: cfg.baseUrl,
+      model: cfg.model,
+      rememberKeyInSession: cfg.rememberKeyInSession
+    };
+    localStorage.setItem(PERSONAL_CFG_KEY, JSON.stringify(nonSecret));
   } catch {
     // ignore storage quota errors
   }
@@ -480,577 +444,6 @@ function actionTypeLabel(actionType: string, isEn: boolean): string {
     default:
       return actionType || (isEn ? 'Pending Action' : '待确认操作');
   }
-}
-
-function extractBriefingKpis(metrics: Record<string, unknown>, isEn: boolean): BriefingKpiItem[] {
-  const perf = asRec(metrics.perf ?? metrics.vitals ?? metrics.server);
-  const gt = asRec(metrics.gt ?? metrics.power ?? metrics.gtPower);
-  const ae = asRec(metrics.ae ?? metrics.storage ?? metrics.aePower);
-  const planner = asRec(metrics.planner ?? metrics.plans);
-  const vehicle = asRec(metrics.vehicle ?? metrics.vehicles ?? metrics.fleet);
-
-  const items: BriefingKpiItem[] = [];
-
-  const tps = asOptionalNum(metrics.tps ?? perf.tps ?? metrics.serverTps);
-  const mspt = asOptionalNum(metrics.mspt ?? perf.mspt ?? metrics.serverMspt);
-  if (tps !== undefined) {
-    items.push({
-      key: 'tps',
-      label: isEn ? 'Server TPS' : '服务器 TPS',
-      value: tps.toFixed(1),
-      unit: '/ 20',
-      tone: tps >= 19 ? 'ok' : tps >= 16 ? 'warn' : 'err',
-      sub: mspt !== undefined ? `MSPT ${mspt.toFixed(1)} ms` : undefined
-    });
-  } else if (mspt !== undefined) {
-    items.push({
-      key: 'mspt',
-      label: isEn ? 'Main Thread MSPT' : '主线程 MSPT',
-      value: mspt.toFixed(1),
-      unit: 'ms',
-      tone: mspt <= 35 ? 'ok' : mspt <= 50 ? 'warn' : 'err'
-    });
-  }
-
-  const heapUsed = asOptionalNum(metrics.heapUsedMb ?? perf.heapUsedMb);
-  const heapMax = asOptionalNum(metrics.heapMaxMb ?? perf.heapMaxMb);
-  const heapPct = asOptionalNum(metrics.heapPct ?? perf.heapPct) ?? (heapUsed !== undefined && heapMax && heapMax > 0 ? (heapUsed / heapMax) * 100 : undefined);
-  if (heapUsed !== undefined || heapPct !== undefined) {
-    const pct = heapPct ?? 0;
-    items.push({
-      key: 'heap',
-      label: isEn ? 'JVM Heap' : 'JVM 堆内存',
-      value: heapPct !== undefined ? `${Math.round(pct)}` : `${Math.round(heapUsed ?? 0)}`,
-      unit: heapPct !== undefined ? '%' : 'MB',
-      tone: pct >= 88 ? 'err' : pct >= 75 ? 'warn' : 'cyan',
-      sub: heapUsed !== undefined && heapMax !== undefined ? `${Math.round(heapUsed)} / ${Math.round(heapMax)} MB` : undefined
-    });
-  }
-
-  const lscPct = asOptionalNum(metrics.lscFillPct ?? metrics.gtLscPct ?? metrics.lscPct ?? gt.lscFillPct ?? gt.lscPct ?? gt.fillPct);
-  const wirelessEu = metrics.gtWirelessEu ?? metrics.wirelessEu ?? metrics.wirelessEuFormatted ?? gt.wirelessEu ?? gt.wirelessEU;
-  if (lscPct !== undefined) {
-    items.push({
-      key: 'lsc',
-      label: isEn ? 'GT5U LSC Fill' : 'GT5U LSC 储电',
-      value: lscPct.toFixed(1),
-      unit: '%',
-      tone: lscPct < 15 ? 'err' : lscPct < 35 ? 'warn' : 'ok',
-      sub: wirelessEu !== undefined && String(wirelessEu) !== '' ? `${isEn ? 'Wireless' : '无线电网'}: ${String(wirelessEu)}` : undefined
-    });
-  } else if (wirelessEu !== undefined && String(wirelessEu) !== '') {
-    items.push({
-      key: 'wirelessEu',
-      label: isEn ? 'Wireless EU' : '无线 EU 储量',
-      value: typeof wirelessEu === 'number' ? formatCompactNumber(wirelessEu) : String(wirelessEu),
-      unit: 'EU',
-      tone: 'cyan'
-    });
-  }
-
-  const gtIssues = asOptionalNum(
-    metrics.gtIssueCount ??
-      metrics.gtIssues ??
-      metrics.gtMachineIssues ??
-      metrics.machineIssues ??
-      metrics.faultyMachines ??
-      gt.issueCount ??
-      gt.issuesCount ??
-      gt.faultyMachines ??
-      gt.issues
-  );
-  if (gtIssues !== undefined) {
-    items.push({
-      key: 'gtIssues',
-      label: isEn ? 'GT Machine Issues' : 'GT 故障机器',
-      value: String(Math.round(gtIssues)),
-      unit: isEn ? '' : '台',
-      tone: gtIssues > 0 ? 'err' : 'ok'
-    });
-  }
-
-  const aePower = asOptionalNum(metrics.aePowerUsage ?? metrics.aeDrainPerTick ?? ae.powerUsage ?? ae.energyUsage ?? ae.drainPerTick);
-  const aeTypes = asOptionalNum(
-    metrics.aeItemTypes ??
-      metrics.aeStoredTypes ??
-      metrics.aeItemCount ??
-      metrics.aeTotalItems ??
-      ae.itemTypes ??
-      ae.totalTypes ??
-      ae.itemCount
-  );
-  if (aePower !== undefined || aeTypes !== undefined) {
-    items.push({
-      key: 'ae',
-      label: aePower !== undefined ? (isEn ? 'AE2 Power Usage' : 'AE2 电网功耗') : isEn ? 'AE2 Stored Types' : 'AE2 库存种数',
-      value: formatCompactNumber(aePower !== undefined ? aePower : (aeTypes ?? 0)),
-      unit: aePower !== undefined ? 'AE/t' : '',
-      tone: 'cyan',
-      sub: aePower !== undefined && aeTypes !== undefined ? `${formatCompactNumber(aeTypes)} ${isEn ? 'types' : '种物资'}` : undefined
-    });
-  }
-
-  const activePlans = asOptionalNum(metrics.activePlans ?? metrics.openPlans ?? planner.active ?? planner.openCount ?? planner.total);
-  const shortages = asOptionalNum(metrics.planShortages ?? planner.shortageTargets ?? planner.shortages);
-  if (activePlans !== undefined) {
-    items.push({
-      key: 'plans',
-      label: isEn ? 'Active Plans' : '进行中计划',
-      value: String(Math.round(activePlans)),
-      tone: shortages && shortages > 0 ? 'warn' : 'cyan',
-      sub: shortages !== undefined ? `${Math.round(shortages)} ${isEn ? 'shortages' : '项缺口'}` : undefined
-    });
-  }
-
-  const vehiclesOnline = asOptionalNum(metrics.vehiclesOnline ?? metrics.vehicleCount ?? vehicle.online ?? vehicle.total ?? vehicle.count);
-  const vehiclesTotal = asOptionalNum(metrics.vehiclesTotal ?? vehicle.total);
-  if (vehiclesOnline !== undefined) {
-    items.push({
-      key: 'vehicles',
-      label: isEn ? 'Fleet Vehicles' : '载具编队',
-      value: String(Math.round(vehiclesOnline)),
-      unit: vehiclesTotal !== undefined && vehiclesTotal !== vehiclesOnline ? `/ ${Math.round(vehiclesTotal)}` : '',
-      tone: 'ok'
-    });
-  }
-
-  const sessions = asOptionalNum(metrics.onlineSessions ?? metrics.onlinePlayers ?? perf.onlineSessions ?? perf.onlinePlayers);
-  if (sessions !== undefined && items.length < 8) {
-    items.push({
-      key: 'sessions',
-      label: isEn ? 'Online Sessions' : '在线会话',
-      value: String(Math.round(sessions)),
-      tone: 'neutral'
-    });
-  }
-
-  // Fallback generic scalar metrics if backend returned custom flat keys
-  if (items.length === 0) {
-    for (const [k, v] of Object.entries(metrics)) {
-      if (items.length >= 6) break;
-      if (typeof v === 'number' && Number.isFinite(v)) {
-        items.push({ key: k, label: k, value: formatCompactNumber(v), tone: 'cyan' });
-      } else if (typeof v === 'string' && v.trim() && v.length <= 24) {
-        items.push({ key: k, label: k, value: v, tone: 'neutral' });
-      }
-    }
-  }
-
-  return items;
-}
-
-function renderInlineMarkdown(text: string): ComponentChildren[] {
-  const tokens: ComponentChildren[] = [];
-  const regex = /(`[^`]+`|\*\*[^*]+\*\*)/g;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  let keyIdx = 0;
-
-  while ((match = regex.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      tokens.push(text.slice(lastIndex, match.index));
-    }
-    const seg = match[0];
-    if (seg.startsWith('`') && seg.endsWith('`')) {
-      tokens.push(
-        <code
-          key={`ic-${keyIdx++}`}
-          style="background:#08101e;border:1px solid var(--border);border-radius:4px;padding:1px 5px;font-size:0.88rem;color:var(--cyan)"
-        >
-          {seg.slice(1, -1)}
-        </code>
-      );
-    } else if (seg.startsWith('**') && seg.endsWith('**')) {
-      tokens.push(
-        <strong key={`ib-${keyIdx++}`} style="color:var(--text);font-weight:700">
-          {seg.slice(2, -2)}
-        </strong>
-      );
-    }
-    lastIndex = regex.lastIndex;
-  }
-  if (lastIndex < text.length) {
-    tokens.push(text.slice(lastIndex));
-  }
-  return tokens;
-}
-
-function MarkdownView({ text }: { text: string }): VNode {
-  const lines = (text || '').replace(/\r\n/g, '\n').split('\n');
-  const blocks: VNode[] = [];
-  let i = 0;
-  let bk = 0;
-
-  while (i < lines.length) {
-    const line = lines[i];
-
-    // Fenced code block
-    if (line.trim().startsWith('```')) {
-      const codeLines: string[] = [];
-      i++;
-      while (i < lines.length && !lines[i].trim().startsWith('```')) {
-        codeLines.push(lines[i]);
-        i++;
-      }
-      if (i < lines.length) i++;
-      blocks.push(
-        <pre key={`b-${bk++}`} style="margin:6px 0;white-space:pre-wrap;word-break:break-word">
-          {codeLines.join('\n')}
-        </pre>
-      );
-      continue;
-    }
-
-    // Blank line
-    if (!line.trim()) {
-      i++;
-      continue;
-    }
-
-    // Horizontal rule
-    if (/^\s*[-*_]{3,}\s*$/.test(line)) {
-      blocks.push(<hr key={`b-${bk++}`} style="border:none;border-top:1px solid var(--border);margin:8px 0" />);
-      i++;
-      continue;
-    }
-
-    // Headings
-    const headingMatch = line.match(/^(#{1,3})\s+(.+)$/);
-    if (headingMatch) {
-      const level = headingMatch[1].length;
-      const size = level === 1 ? '15.5px' : level === 2 ? '14.5px' : '13.5px';
-      blocks.push(
-        <div
-          key={`b-${bk++}`}
-          style={`font-size:${size};font-weight:700;color:var(--cyan);margin:8px 0 4px;line-height:1.4`}
-        >
-          {renderInlineMarkdown(headingMatch[2])}
-        </div>
-      );
-      i++;
-      continue;
-    }
-
-    // Unordered list
-    if (/^\s*[-*•]\s+/.test(line)) {
-      const listItems: string[] = [];
-      while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
-        listItems.push(lines[i].replace(/^\s*[-*•]\s+/, ''));
-        i++;
-      }
-      blocks.push(
-        <ul key={`b-${bk++}`} style="margin:4px 0 6px;padding-left:18px;display:flex;flex-direction:column;gap:3px">
-          {listItems.map((it, idx) => (
-            <li key={idx} style="line-height:1.5">
-              {renderInlineMarkdown(it)}
-            </li>
-          ))}
-        </ul>
-      );
-      continue;
-    }
-
-    // Ordered list
-    if (/^\s*\d+[.)]\s+/.test(line)) {
-      const listItems: string[] = [];
-      while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
-        listItems.push(lines[i].replace(/^\s*\d+[.)]\s+/, ''));
-        i++;
-      }
-      blocks.push(
-        <ol key={`b-${bk++}`} style="margin:4px 0 6px;padding-left:20px;display:flex;flex-direction:column;gap:3px">
-          {listItems.map((it, idx) => (
-            <li key={idx} style="line-height:1.5">
-              {renderInlineMarkdown(it)}
-            </li>
-          ))}
-        </ol>
-      );
-      continue;
-    }
-
-    // Blockquote
-    if (line.trim().startsWith('>')) {
-      const qLines: string[] = [];
-      while (i < lines.length && lines[i].trim().startsWith('>')) {
-        qLines.push(lines[i].replace(/^\s*>\s?/, ''));
-        i++;
-      }
-      blocks.push(
-        <div
-          key={`b-${bk++}`}
-          style="border-left:3px solid var(--cyan);padding:4px 10px;margin:5px 0;background:rgba(24,224,232,0.06);border-radius:0 6px 6px 0;color:var(--muted)"
-        >
-          {qLines.map((ql, qi) => (
-            <div key={qi}>{renderInlineMarkdown(ql)}</div>
-          ))}
-        </div>
-      );
-      continue;
-    }
-
-    // Regular paragraph (group contiguous plain lines)
-    const pLines: string[] = [];
-    while (
-      i < lines.length &&
-      lines[i].trim() !== '' &&
-      !lines[i].trim().startsWith('```') &&
-      !lines[i].trim().startsWith('>') &&
-      !/^(#{1,3})\s+/.test(lines[i]) &&
-      !/^\s*[-*•]\s+/.test(lines[i]) &&
-      !/^\s*\d+[.)]\s+/.test(lines[i]) &&
-      !/^\s*[-*_]{3,}\s*$/.test(lines[i])
-    ) {
-      pLines.push(lines[i]);
-      i++;
-    }
-    blocks.push(
-      <div key={`b-${bk++}`} style="margin:4px 0;line-height:1.58;white-space:pre-wrap;word-break:break-word">
-        {pLines.map((pl, pi) => (
-          <div key={pi}>{renderInlineMarkdown(pl)}</div>
-        ))}
-      </div>
-    );
-  }
-
-  return <div style="font-size:1rem">{blocks}</div>;
-}
-
-function TpsHealthGauge({ tps, mspt, isEn }: { tps: number; mspt?: number; isEn: boolean }) {
-  const clamped = Math.max(0, Math.min(20, tps));
-  const ratio = clamped / 20;
-  const r = 34;
-  const cx = 46;
-  const cy = 44;
-  const arcLen = Math.PI * r;
-  const dashOffset = arcLen * (1 - ratio);
-  const strokeColor = clamped >= 19 ? 'var(--green)' : clamped >= 16 ? 'var(--amber)' : 'var(--red)';
-
-  return (
-    <div style="display:flex;align-items:center;gap:12px;padding:8px 12px;background:#0a1220;border:1px solid var(--border);border-radius:9px">
-      <svg width="92" height="54" viewBox="0 0 92 54" style="flex-shrink:0">
-        <path
-          d={`M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${cx + r} ${cy}`}
-          fill="none"
-          stroke="#193047"
-          stroke-width="7"
-          stroke-linecap="round"
-        />
-        <path
-          d={`M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${cx + r} ${cy}`}
-          fill="none"
-          stroke={strokeColor}
-          stroke-width="7"
-          stroke-linecap="round"
-          stroke-dasharray={`${arcLen}`}
-          stroke-dashoffset={`${dashOffset}`}
-        />
-        <text
-          x={cx}
-          y={cy - 6}
-          text-anchor="middle"
-          fill="var(--text)"
-          font-family="var(--mono)"
-          font-size="14"
-          font-weight="700"
-        >
-          {clamped.toFixed(1)}
-        </text>
-        <text x={cx} y={cy + 7} text-anchor="middle" fill="var(--muted)" font-size="9">
-          TPS
-        </text>
-      </svg>
-      <div>
-        <div style="font-size:0.88rem;font-weight:700;color:var(--text)">
-          {clamped >= 19
-            ? isEn
-              ? 'Server Tick Nominal'
-              : '主线程运行平稳'
-            : clamped >= 16
-              ? isEn
-                ? 'Moderate Tick Load'
-                : '主线程存在轻微负载'
-              : isEn
-                ? 'Severe Tick Bottleneck'
-                : '主线程出现明显卡顿'}
-        </div>
-        <div class="muted" style="font-size:0.85rem;margin-top:2px;font-family:var(--mono)">
-          {mspt !== undefined ? `MSPT ${mspt.toFixed(2)} ms / 50.0 ms` : `${(ratio * 100).toFixed(0)}% tick budget`}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-class PersonalLlmError extends Error {
-  public readonly corsOrNetwork: boolean;
-  constructor(message: string, corsOrNetwork = false) {
-    super(message);
-    this.name = 'PersonalLlmError';
-    this.corsOrNetwork = corsOrNetwork;
-  }
-}
-
-async function invokeBrowserDirectLlm(
-  cfg: PersonalLlmConfig,
-  systemPrompt: string,
-  turns: Array<{ role: 'user' | 'assistant'; content: string }>,
-  isEn: boolean
-): Promise<{ reply: string; modelUsed: string }> {
-  const urlCheck = validateLlmEndpointUrl(cfg.baseUrl);
-  if (!urlCheck.ok) {
-    throw new PersonalLlmError(isEn ? urlCheck.reasonEn : urlCheck.reasonZh, false);
-  }
-  const model = cfg.model.trim();
-  if (!model) {
-    throw new PersonalLlmError(isEn ? 'Please specify a model name.' : '请填写模型名称（Model）。', false);
-  }
-  const apiKey = cfg.apiKey.trim();
-  if (!apiKey && !urlCheck.loopback) {
-    throw new PersonalLlmError(
-      isEn
-        ? 'API Key is required for remote HTTPS endpoints (loopback Ollama/vLLM may omit it).'
-        : '远程 HTTPS 接口需填写个人 API Key（仅本机回环地址可留空）。',
-      false
-    );
-  }
-
-  const base = cfg.baseUrl.trim().replace(/\/+$/, '');
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 35000);
-
-  let endpoint = base;
-  let headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  let bodyObj: Record<string, unknown> = {};
-
-  if (cfg.protocol === 'openai') {
-    endpoint = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
-    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-    bodyObj = {
-      model,
-      temperature: 0.3,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        ...turns.map((t) => ({ role: t.role, content: t.content }))
-      ]
-    };
-  } else if (cfg.protocol === 'gemini') {
-    if (base.includes(':generateContent')) {
-      endpoint = base;
-    } else if (/\/v1(beta)?$/i.test(base)) {
-      endpoint = `${base}/models/${encodeURIComponent(model)}:generateContent`;
-    } else {
-      endpoint = `${base}/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-    }
-    if (apiKey) headers['x-goog-api-key'] = apiKey;
-    bodyObj = {
-      system_instruction: { parts: [{ text: systemPrompt }] },
-      contents: turns.map((t) => ({
-        role: t.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: t.content }]
-      })),
-      generationConfig: { temperature: 0.3 }
-    };
-  } else {
-    if (base.endsWith('/messages')) {
-      endpoint = base;
-    } else if (base.endsWith('/v1')) {
-      endpoint = `${base}/messages`;
-    } else {
-      endpoint = `${base}/v1/messages`;
-    }
-    if (apiKey) headers['x-api-key'] = apiKey;
-    headers['anthropic-version'] = '2023-06-01';
-    headers['anthropic-dangerous-direct-browser-access'] = 'true';
-    bodyObj = {
-      model,
-      max_tokens: 1536,
-      system: systemPrompt,
-      messages: turns.map((t) => ({ role: t.role, content: t.content }))
-    };
-  }
-
-  let resp: Response;
-  try {
-    resp = await fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(bodyObj),
-      signal: controller.signal
-    });
-  } catch (err) {
-    window.clearTimeout(timer);
-    if ((err as Error).name === 'AbortError') {
-      throw new PersonalLlmError(
-        isEn ? 'Browser direct LLM request timed out (35s).' : '浏览器直连模型请求超时（35 秒）。',
-        true
-      );
-    }
-    throw new PersonalLlmError(
-      isEn
-        ? `Browser direct fetch failed (likely CORS blocked by provider or unreachable local endpoint): ${(err as Error).message}`
-        : `浏览器直连请求失败（常见原因：模型商未开放浏览器 CORS 跨域，或本机端口不可达）：${(err as Error).message}`,
-      true
-    );
-  } finally {
-    window.clearTimeout(timer);
-  }
-
-  let data: Record<string, unknown> = {};
-  let rawText = '';
-  try {
-    rawText = await resp.text();
-    data = rawText ? asRec(JSON.parse(rawText)) : {};
-  } catch {
-    data = {};
-  }
-
-  if (!resp.ok) {
-    const errRec = asRec(data.error);
-    const detail = asStr(errRec.message ?? data.message ?? rawText.slice(0, 240), `HTTP ${resp.status}`);
-    throw new PersonalLlmError(
-      isEn ? `Provider returned HTTP ${resp.status}: ${detail}` : `上游模型返回 HTTP ${resp.status}：${detail}`,
-      resp.status === 0
-    );
-  }
-
-  let reply = '';
-  if (cfg.protocol === 'openai') {
-    const first = asRec(asArr(data.choices)[0]);
-    const msg = asRec(first.message);
-    if (typeof msg.content === 'string') {
-      reply = msg.content;
-    } else if (Array.isArray(msg.content)) {
-      reply = msg.content
-        .map((p) => asStr(asRec(p).text, ''))
-        .filter(Boolean)
-        .join('\n');
-    }
-  } else if (cfg.protocol === 'gemini') {
-    const first = asRec(asArr(data.candidates)[0]);
-    const content = asRec(first.content);
-    reply = asArr(content.parts)
-      .map((p) => asStr(asRec(p).text, ''))
-      .filter(Boolean)
-      .join('');
-  } else {
-    reply = asArr(data.content)
-      .map((b) => {
-        const br = asRec(b);
-        return br.type === 'text' ? asStr(br.text, '') : '';
-      })
-      .filter(Boolean)
-      .join('\n');
-  }
-
-  if (!reply.trim()) {
-    throw new PersonalLlmError(
-      isEn ? 'Provider returned an empty response body.' : '上游模型返回了空内容，请检查模型名称与接口协议。',
-      false
-    );
-  }
-
-  return { reply: reply.trim(), modelUsed: asStr(data.model, model) || model };
 }
 
 export default function AiAssistantPanel({
@@ -1097,10 +490,13 @@ export default function AiAssistantPanel({
   const [testingProfileId, setTestingProfileId] = useState<string | null>(null);
   const [profileTestResults, setProfileTestResults] = useState<Record<string, ProfileTestResult>>({});
 
-  // Personal Browser Direct config
-  const [personalCfg, setPersonalCfg] = useState<PersonalLlmConfig>(() => loadPersonalConfig());
+  // Personal Ephemeral Proxy config (non-secret in localStorage; apiKey strictly in memory / optional sessionStorage)
+  const [personalCfg, setPersonalCfg] = useState<PersonalNonSecretConfig>(() => loadPersonalNonSecretConfig());
+  const [personalApiKey, setPersonalApiKey] = useState<string>(() => loadPersonalAiKey());
   const [personalCfgOpen, setPersonalCfgOpen] = useState(false);
   const [showPersonalKey, setShowPersonalKey] = useState(false);
+  const [testingPersonal, setTestingPersonal] = useState(false);
+  const [personalTestResult, setPersonalTestResult] = useState<PersonalTestResult | null>(null);
 
   // Chat workspace state
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
@@ -1346,71 +742,84 @@ export default function AiAssistantPanel({
     if (targetMode === 'personal') {
       try {
         if (!serverConfig.allowBrowserDirect) {
-          throw new PersonalLlmError(
+          throw new Error(
             isEn
-              ? 'Server OP has disabled Browser Personal Direct mode. Switch to Server Shared AI or Offline Lexicon.'
-              : '服务器管理员已关闭「浏览器个人直连」模式，请切换至服务端共享 AI 或离线工业词典。',
-            false
+              ? 'Server OP has disabled Personal Ephemeral Proxy mode. Switch to Server Shared AI or Offline Lexicon.'
+              : '服务器管理员已关闭「个人临时代理」模式，请切换至服务端共享 AI 或离线工业词典。'
           );
         }
 
-        const trace: string[] = [];
-        let liveBriefing: BriefingData | null = null;
-        try {
-          const bRes = await socket.request(
-            'ext.ai.briefing',
-            { payload: { lang: isEn ? 'en' : 'zh', bridgeId: bridgeIdRef.current || '' } },
-            12000
+        const urlCheck = validateLlmEndpointUrl(personalCfg.baseUrl);
+        if (!urlCheck.ok) {
+          throw new Error(isEn ? urlCheck.reasonEn : urlCheck.reasonZh);
+        }
+        const modelId = personalCfg.model.trim();
+        if (!modelId) {
+          throw new Error(isEn ? 'Please specify a model name.' : '请填写模型名称（Model）。');
+        }
+        const keyTrimmed = personalApiKey.trim();
+        if (!keyTrimmed && !urlCheck.loopback) {
+          throw new Error(
+            isEn
+              ? 'Personal ephemeral API Key is required for remote HTTPS endpoints (loopback Ollama/vLLM may omit it).'
+              : '远程 HTTPS 接口需填写个人临时 API Key（仅本机回环地址可留空）。'
           );
-          liveBriefing = parseBriefing(bRes.payload);
-          setBriefing(liveBriefing);
-          trace.push('ext.ai.briefing (live telemetry)');
-        } catch {
-          trace.push('ext.ai.briefing (unavailable)');
         }
 
-        const briefingSnippet = liveBriefing
-          ? `\n\n[Live GTNH 2.9.0 Base Briefing]\n${liveBriefing.summaryMarkdown.slice(0, 2600)}\nMetrics: ${JSON.stringify(liveBriefing.metrics).slice(0, 1200)}`
-          : '';
-        const extraSys = serverConfig.systemPromptExtra.trim() ? `\n\n[Server Instructions]\n${serverConfig.systemPromptExtra.trim()}` : '';
-        const noteSnippet = contextNote.trim() ? `\n\n[User Context Note]\n${contextNote.trim()}` : '';
-
-        const systemPrompt =
-          (isEn
-            ? 'You are GridDeck AI Base Commander for strictly vanilla GTNH 2.9.0 (GregTech 5 Unofficial, AE2, LSC, EBF, Vehicles, Production Planner). Respond concisely and accurately using the live base telemetry below. Never mention non-vanilla extra mods. Note: Write actions (AE crafting/withdrawal, planner edits, vehicle dispatch) require Server Shared or Offline Lexicon mode confirmation.'
-            : '你是 GridDeck AI 工业指挥官，服务于纯原版 GTNH 2.9.0 基地（GT5U、AE2、LSC、EBF、载具编队、生产计划器）。请结合下方基地实时简报给出简洁、精准的中文工程建议，不要提及非 GTNH 原版模组。注意：涉及 AE 下单、取货、修改计划或载具调度等写操作时，可提醒用户切换至「服务端共享 AI」或「离线工业词典」走服务端二次确认执行。') +
-          extraSys +
-          briefingSnippet +
-          noteSnippet;
-
-        const recentTurns: Array<{ role: 'user' | 'assistant'; content: string }> = priorMessages
+        const historyTurns: Array<{ role: 'user' | 'assistant'; content: string }> = priorMessages
           .filter((m) => (m.role === 'user' || m.role === 'assistant') && !m.isError && m.content.trim())
           .slice(-8)
           .map((m) => ({
             role: m.role === 'user' ? 'user' : 'assistant',
             content: m.content.slice(0, 1600)
           }));
-        recentTurns.push({ role: 'user', content: trimmed });
 
-        trace.push(`browser-direct:${personalCfg.protocol}`);
-        const llmRes = await invokeBrowserDirectLlm(personalCfg, systemPrompt, recentTurns, isEn);
+        const payload: Record<string, unknown> = {
+          mode: 'personal_proxy',
+          message: trimmed,
+          history: historyTurns,
+          lang: isEn ? 'en' : 'zh',
+          bridgeId: bridgeIdRef.current || '',
+          ephemeralConfig: {
+            protocol: personalCfg.protocol,
+            baseUrl: personalCfg.baseUrl.trim() || PROTOCOL_DEFAULTS[personalCfg.protocol].baseUrl,
+            model: modelId,
+            apiKey: keyTrimmed
+          }
+        };
+        if (contextNote.trim()) {
+          payload.contextNote = contextNote.trim();
+        }
+
+        const res = await socket.request('ext.ai.chat', { payload }, 70000);
+        const p = asRec(res.payload);
+        const replyRaw = p.reply ?? p.text ?? (typeof p.message === 'string' ? p.message : asRec(p.message).text);
+        const reply = asStr(replyRaw, '').trim() || (isEn ? '(Empty reply)' : '（服务端返回空内容）');
+        const providerUsed = asStr(p.providerUsed, `personal-proxy (${personalCfg.protocol})`);
+        const modelUsed = asStr(p.modelUsed, modelId);
+        const usedFallback = asBool(p.usedFallback, false);
+        const toolTrace = asArr(p.toolTrace)
+          .map((x) => asStr(x, '').trim())
+          .filter(Boolean);
+        const focusTargets = parseFocusTargets(p.focusTargets);
+        const confirmation = parseConfirmation(p.confirmation);
 
         setMessages((prev) => [
           ...prev,
           {
             id: makeUid('a'),
             role: 'assistant',
-            content: llmRes.reply,
+            content: reply,
             ts: Date.now(),
-            providerUsed: `browser-direct (${personalCfg.protocol})`,
-            modelUsed: llmRes.modelUsed,
-            usedFallback: false,
-            toolTrace: trace,
-            focusTargets: liveBriefing?.focusTargets?.length ? liveBriefing.focusTargets : undefined
+            providerUsed,
+            modelUsed: modelUsed || undefined,
+            usedFallback,
+            toolTrace: toolTrace.length > 0 ? toolTrace : undefined,
+            focusTargets: focusTargets.length > 0 ? focusTargets : undefined,
+            confirmation
           }
         ]);
       } catch (ex) {
-        const isCors = ex instanceof PersonalLlmError ? ex.corsOrNetwork : false;
         setMessages((prev) => [
           ...prev,
           {
@@ -1418,10 +827,10 @@ export default function AiAssistantPanel({
             role: 'assistant',
             content: (ex as Error).message,
             ts: Date.now(),
-            providerUsed: 'browser-direct',
+            providerUsed: `personal-proxy (${personalCfg.protocol})`,
             modelUsed: personalCfg.model || personalCfg.protocol,
             isError: true,
-            corsHint: isCors
+            proxyHint: true
           }
         ]);
       } finally {
@@ -1613,8 +1022,8 @@ export default function AiAssistantPanel({
     if (next === 'personal' && !serverConfig.allowBrowserDirect) {
       setErr(
         isEn
-          ? 'Browser Personal Direct mode is currently disabled by server OP.'
-          : '服务器管理员当前未启用「浏览器个人直连」模式。'
+          ? 'Personal Ephemeral Proxy mode is currently disabled by server OP.'
+          : '服务器管理员当前未启用「个人临时代理」模式。'
       );
       return;
     }
@@ -1624,18 +1033,87 @@ export default function AiAssistantPanel({
     setErr('');
     if (next === 'personal') {
       const check = validateLlmEndpointUrl(personalCfg.baseUrl);
-      if (!check.ok || (!personalCfg.apiKey.trim() && !check.loopback)) {
+      if (!check.ok || (!personalApiKey.trim() && !check.loopback)) {
         setPersonalCfgOpen(true);
       }
     }
   }
 
-  function updatePersonalCfg(patch: Partial<PersonalLlmConfig>) {
+  function updatePersonalCfg(patch: Partial<PersonalNonSecretConfig>) {
     setPersonalCfg((prev) => {
       const next = { ...prev, ...patch };
-      savePersonalConfig(next);
+      savePersonalNonSecretConfig(next);
+      if (patch.rememberKeyInSession !== undefined) {
+        savePersonalAiKey(personalApiKey, next.rememberKeyInSession);
+      }
       return next;
     });
+  }
+
+  function updatePersonalApiKey(nextKey: string) {
+    setPersonalApiKey(nextKey);
+    savePersonalAiKey(nextKey, personalCfg.rememberKeyInSession);
+  }
+
+  async function handleTestPersonalConnection() {
+    if (testingPersonal) return;
+    const urlCheck = validateLlmEndpointUrl(personalCfg.baseUrl);
+    if (!urlCheck.ok) {
+      setErr(isEn ? urlCheck.reasonEn : urlCheck.reasonZh);
+      return;
+    }
+    const modelId = personalCfg.model.trim();
+    if (!modelId) {
+      setErr(isEn ? 'Please specify a model name.' : '请填写模型名称（Model）。');
+      return;
+    }
+    const keyTrimmed = personalApiKey.trim();
+    if (!keyTrimmed && !urlCheck.loopback) {
+      setErr(
+        isEn
+          ? 'Personal ephemeral API Key is required for remote HTTPS endpoints.'
+          : '远程 HTTPS 接口需填写个人临时 API Key。'
+      );
+      return;
+    }
+
+    setTestingPersonal(true);
+    setErr('');
+    setPersonalTestResult(null);
+    try {
+      const res = await socket.request(
+        'ext.ai.personal.test',
+        {
+          payload: {
+            ephemeralConfig: {
+              protocol: personalCfg.protocol,
+              baseUrl: personalCfg.baseUrl.trim() || PROTOCOL_DEFAULTS[personalCfg.protocol].baseUrl,
+              model: modelId,
+              apiKey: keyTrimmed
+            }
+          }
+        },
+        30000
+      );
+      const p = asRec(res.payload);
+      setPersonalTestResult({
+        ok: asBool(p.ok, true),
+        protocol: asStr(p.protocol, personalCfg.protocol),
+        model: asStr(p.model, modelId),
+        latencyMs: Math.max(0, Math.round(asNum(p.latencyMs, 0))),
+        message: asStr(p.message, '')
+      });
+    } catch (ex) {
+      setPersonalTestResult({
+        ok: false,
+        protocol: personalCfg.protocol,
+        model: modelId,
+        latencyMs: 0,
+        message: (ex as Error).message
+      });
+    } finally {
+      setTestingPersonal(false);
+    }
   }
 
   function handlePersonalProtocolChange(nextProto: LlmProtocol) {
@@ -1848,15 +1326,15 @@ export default function AiAssistantPanel({
     }
     if (mode === 'personal') {
       const check = validateLlmEndpointUrl(personalCfg.baseUrl);
-      const ready = check.ok && (Boolean(personalCfg.apiKey.trim()) || check.loopback) && Boolean(personalCfg.model.trim());
+      const ready = check.ok && (Boolean(personalApiKey.trim()) || check.loopback) && Boolean(personalCfg.model.trim());
       return {
-        label: isEn ? 'Browser Personal Direct' : '浏览器个人直连',
+        label: isEn ? 'Personal Ephemeral Proxy' : '个人临时代理',
         pillCls: ready ? 'pill-ok' : 'pill-warn',
         sub: ready
           ? `${personalCfg.protocol} · ${personalCfg.model}`
           : isEn
-            ? 'Configure personal endpoint & key in browser localStorage'
-            : '请先在浏览器本地配置个人 Endpoint 与密钥'
+            ? 'Configure personal endpoint & session-only ephemeral key'
+            : '请先配置个人模型 Endpoint 与仅当前会话有效的临时密钥'
       };
     }
     return {
@@ -1864,7 +1342,7 @@ export default function AiAssistantPanel({
       pillCls: 'pill-ok',
       sub: isEn ? 'Zero-key deterministic GTNH 2.9.0 tools' : '零密钥本地 GTNH 2.9.0 工业词典与工具编排'
     };
-  }, [mode, serverConfig, personalCfg, isEn]);
+  }, [mode, serverConfig, personalCfg, personalApiKey, isEn]);
 
   function renderFocusTargets(targets?: FocusTarget[]) {
     if (!targets || targets.length === 0) return null;
@@ -1907,7 +1385,7 @@ export default function AiAssistantPanel({
       res?.status === 'confirmed'
         ? 'rgba(34,211,155,0.08)'
         : res?.status === 'cancelled'
-          ? 'rgba(15,23,42,0.6)'
+          ? 'var(--slot-bg)'
           : 'linear-gradient(135deg, rgba(245,185,66,0.11), rgba(24,224,232,0.07))';
 
     return (
@@ -1957,7 +1435,7 @@ export default function AiAssistantPanel({
                 : res.status === 'error'
                   ? 'rgba(248,113,113,0.45)'
                   : 'var(--border)'
-            };background:#09111d;color:${
+            };background:var(--slot-bg);color:${
               res.status === 'confirmed' ? 'var(--green)' : res.status === 'error' ? 'var(--red)' : 'var(--muted)'
             }`}
           >
@@ -2108,14 +1586,14 @@ export default function AiAssistantPanel({
               title={
                 serverConfig.allowBrowserDirect
                   ? isEn
-                    ? 'Call your own LLM endpoint directly from browser localStorage'
-                    : '由浏览器直连个人模型 API（密钥仅存本机浏览器，不经服务端）'
+                    ? 'Personal ephemeral key (session-only, passed through server memory without disk persistence)'
+                    : '个人临时密钥（仅当前会话有效，经服务端无落盘透传代理，不写入磁盘与日志）'
                   : isEn
                     ? 'Disabled by server Admin'
                     : '已被服务器管理员禁用'
               }
             >
-              {isEn ? 'Personal' : '个人直连'}
+              {isEn ? 'Personal' : '个人代理'}
             </button>
             <button
               type="button"
@@ -2283,17 +1761,17 @@ export default function AiAssistantPanel({
             </div>
           </div>
 
-          {/* Browser Personal Direct Collapsible Config Card */}
+          {/* Personal Ephemeral Proxy Collapsible Config Card */}
           {mode === 'personal' && (
             <div
               class="card"
-              style="margin-bottom:0;border-color:rgba(96,165,250,0.48);background:linear-gradient(180deg, rgba(96,165,250,0.08), rgba(13,22,36,0.95));padding:12px 14px"
+              style="margin-bottom:0;border-color:rgba(96,165,250,0.48);background:var(--panel-alt);padding:12px 14px"
             >
               <div class="row" style="justify-content:space-between">
                 <div class="row" style="gap:8px">
-                  <span class="badge b-info">{isEn ? 'BROWSER LOCAL ONLY' : '仅存浏览器本地'}</span>
+                  <span class="badge b-info">{isEn ? 'EPHEMERAL PROXY' : '无落盘透传代理'}</span>
                   <strong style="font-size:1rem">
-                    {isEn ? 'Browser Personal Direct LLM Config' : '浏览器个人直连模型配置'}
+                    {isEn ? 'Personal Ephemeral LLM Config' : '个人临时代理模型配置'}
                   </strong>
                   <span class="muted mono-sm">
                     {PROTOCOL_DEFAULTS[personalCfg.protocol].shortName} · {personalCfg.model || '—'}
@@ -2351,7 +1829,9 @@ export default function AiAssistantPanel({
 
                     <div class="field" style="margin-bottom:0">
                       <label class="muted" style="font-size:0.88rem">
-                        {isEn ? 'Personal API Key (localStorage only)' : '个人 API Key（仅存本机，不上传服务端）'}
+                        {isEn
+                          ? 'Personal ephemeral key (session-only, passed through server memory without disk persistence)'
+                          : '个人临时密钥（仅当前会话有效，经服务端无落盘透传代理，不写入磁盘与日志）'}
                       </label>
                       <div class="row" style="gap:4px;flex-wrap:nowrap">
                         <input
@@ -2365,8 +1845,8 @@ export default function AiAssistantPanel({
                                 : '本机回环可留空'
                               : 'sk-...'
                           }
-                          value={personalCfg.apiKey}
-                          onInput={(e) => updatePersonalCfg({ apiKey: (e.target as HTMLInputElement).value })}
+                          value={personalApiKey}
+                          onInput={(e) => updatePersonalApiKey((e.target as HTMLInputElement).value)}
                         />
                         <button
                           type="button"
@@ -2379,28 +1859,84 @@ export default function AiAssistantPanel({
                     </div>
                   </div>
 
+                  <label class="row" style="gap:7px;cursor:pointer;font-size:0.88rem;color:var(--muted)">
+                    <input
+                      type="checkbox"
+                      checked={personalCfg.rememberKeyInSession}
+                      onChange={(e) =>
+                        updatePersonalCfg({ rememberKeyInSession: (e.target as HTMLInputElement).checked })
+                      }
+                    />
+                    <span>
+                      {isEn
+                        ? 'Remember key in current tab session (sessionStorage only — never localStorage, cleared when tab closes or on logout)'
+                        : '在当前标签页会话中记住密钥（仅写入 sessionStorage，绝不写入 localStorage，关闭标签页或退出登录自动清除）'}
+                    </span>
+                  </label>
+
                   {!personalUrlValidation.ok && (
                     <div style="font-size:0.88rem;color:var(--red)">
                       ⚠ {isEn ? personalUrlValidation.reasonEn : personalUrlValidation.reasonZh}
                     </div>
                   )}
 
-                  <div class="row" style="justify-content:space-between">
+                  {personalTestResult && (
+                    <div class="row" style="gap:8px">
+                      <span
+                        class={`gd-pill ${personalTestResult.ok ? 'pill-ok' : 'pill-err'}`}
+                        style="font-size:0.85rem"
+                      >
+                        {personalTestResult.ok
+                          ? isEn
+                            ? '✅ Connection OK'
+                            : '✅ 个人代理连通正常'
+                          : isEn
+                            ? '✕ Connection Failed'
+                            : '✕ 个人代理测试失败'}
+                        {personalTestResult.latencyMs > 0 ? ` · ${personalTestResult.latencyMs}ms` : ''}
+                        {personalTestResult.message ? ` · ${personalTestResult.message}` : ''}
+                      </span>
+                    </div>
+                  )}
+
+                  <div class="row" style="justify-content:space-between;gap:8px">
                     <span class="muted" style="font-size:0.85rem">
                       {isEn
-                        ? 'Auto-saved to browser localStorage. Each prompt first fetches read-only live base context via ext.ai.briefing, then queries your endpoint directly.'
-                        : '修改已自动保存在当前浏览器本地存储。每次提问前会自动获取只读基地实时简报作为上下文，随后由浏览器直接请求你填写的端点。'}
+                        ? 'Personal ephemeral key (session-only, passed through server memory without disk persistence). Zero browser CORS issues, full CSP compliance, and full server tool integration.'
+                        : '个人临时密钥（仅当前会话有效，经服务端无落盘透传代理，不写入磁盘与日志）。无需突破浏览器 CORS/CSP，同时支持完整基地遥测与确认制工具编排。'}
                     </span>
-                    <button
-                      type="button"
-                      class="btn btn-xs danger"
-                      onClick={() => {
-                        updatePersonalCfg({ apiKey: '' });
-                        setNotice(isEn ? 'Cleared browser personal API key.' : '已清除浏览器本地保存的个人 API Key。');
-                      }}
-                    >
-                      {isEn ? 'Clear Local Key' : '清除本地密钥'}
-                    </button>
+                    <div class="row" style="gap:6px">
+                      <button
+                        type="button"
+                        class="btn btn-xs primary"
+                        disabled={testingPersonal || !personalUrlValidation.ok}
+                        onClick={() => void handleTestPersonalConnection()}
+                      >
+                        {testingPersonal
+                          ? isEn
+                            ? 'Testing…'
+                            : '测试中…'
+                          : isEn
+                            ? 'Test Personal Connection'
+                            : '测试个人连接'}
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-xs danger"
+                        onClick={() => {
+                          clearPersonalAiKey();
+                          setPersonalApiKey('');
+                          setPersonalTestResult(null);
+                          setNotice(
+                            isEn
+                              ? 'Cleared session personal API key from memory & sessionStorage.'
+                              : '已清除内存与当前会话中的个人临时 API Key。'
+                          );
+                        }}
+                      >
+                        {isEn ? 'Clear Session Key' : '清除会话密钥'}
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}
@@ -2486,8 +2022,8 @@ export default function AiAssistantPanel({
                             : isUser
                               ? 'rgba(24,224,232,0.12)'
                               : isBrief
-                                ? 'linear-gradient(180deg, rgba(34,211,155,0.07), #0a1220)'
-                                : '#0a1220'
+                                ? 'var(--panel-alt)'
+                                : 'var(--panel-alt)'
                         }`}
                       >
                         {/* Message Meta Header */}
@@ -2521,7 +2057,7 @@ export default function AiAssistantPanel({
                             )}
                           </div>
                           <span class="muted" style="font-size:0.85rem;font-family:var(--mono)">
-                            {formatClock(msg.ts)}
+                            {formatTime(msg.ts)}
                           </span>
                         </div>
 
@@ -2570,8 +2106,8 @@ export default function AiAssistantPanel({
                           <MarkdownView text={msg.content} />
                         )}
 
-                        {/* CORS / Network recovery helper for Personal Direct Mode */}
-                        {msg.corsHint && (
+                        {/* Recovery helper for Personal Proxy Mode */}
+                        {msg.proxyHint && (
                           <div class="row" style="gap:6px;margin-top:9px;padding-top:8px;border-top:1px dashed var(--border)">
                             <span class="muted" style="font-size:0.88rem">
                               {isEn ? 'Quick Recovery:' : '快速切换：'}
@@ -2615,13 +2151,13 @@ export default function AiAssistantPanel({
               )}
 
               {sending && (
-                <div style="display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:9px;background:#0a1220;border:1px solid var(--border);width:fit-content">
+                <div style="display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:9px;background:var(--panel-alt);border:1px solid var(--border);width:fit-content">
                   <span class="gd-live-dot" style="background:var(--cyan);box-shadow:0 0 8px var(--cyan)" />
                   <span class="muted" style="font-size:0.92rem">
                     {mode === 'personal'
                       ? isEn
-                        ? 'Fetching live briefing & calling browser direct LLM…'
-                        : '正在汇总基地态势并直连个人模型…'
+                        ? 'Forwarding prompt via ephemeral server proxy & base telemetry…'
+                        : '正在经由服务端无落盘代理请求个人模型并汇总基地数据…'
                       : isEn
                         ? 'AI Commander is querying base telemetry & reasoning…'
                         : 'AI 指挥官正在检索基地数据并生成响应…'}
@@ -2752,7 +2288,7 @@ export default function AiAssistantPanel({
                 {renderBriefingMetricsCard(briefing)}
 
                 {briefing.focusTargets.length > 0 && (
-                  <div style="background:#0a1220;border:1px solid rgba(24,224,232,0.35);border-radius:9px;padding:10px 12px">
+                  <div style="background:var(--panel-alt);border:1px solid rgba(24,224,232,0.35);border-radius:9px;padding:10px 12px">
                     <div class="gd-section-sub" style="margin-bottom:4px;color:var(--cyan)">
                       🎯 {isEn ? '3D RTS Quick Focus Targets' : '异常与关键节点 · 一键 3D 沙盘定位'}
                     </div>
@@ -2760,7 +2296,7 @@ export default function AiAssistantPanel({
                   </div>
                 )}
 
-                <div style="background:#09111d;border:1px solid var(--border);border-radius:10px;padding:14px 16px">
+                <div style="background:var(--slot-bg);border:1px solid var(--border);border-radius:10px;padding:14px 16px">
                   <MarkdownView
                     text={
                       briefing.summaryMarkdown ||
@@ -2843,10 +2379,12 @@ export default function AiAssistantPanel({
                 />
                 <div>
                   <div style="font-size:0.95rem;font-weight:600">
-                    {isEn ? 'Allow Browser Personal Direct' : '允许玩家浏览器个人直连'}
+                    {isEn ? 'Allow Personal Ephemeral Proxy' : '允许玩家使用个人无落盘透传代理'}
                   </div>
                   <div class="muted" style="font-size:0.85rem">
-                    {isEn ? 'Keys remain strictly in player browser localStorage' : '玩家自带 Key 仅存浏览器本地，不经过 MC 服务端'}
+                    {isEn
+                      ? 'Personal ephemeral key (session-only, passed through server memory without disk persistence)'
+                      : '个人临时密钥仅当前会话有效，经服务端无落盘透传代理，不写入磁盘与日志'}
                   </div>
                 </div>
               </label>
@@ -2924,7 +2462,7 @@ export default function AiAssistantPanel({
                   return (
                     <div
                       key={prof.localKey}
-                      style={`background:#0a1220;border:1px solid ${prof.enabled ? 'var(--border)' : 'rgba(127,155,184,0.22)'};border-radius:10px;padding:12px 14px;opacity:${prof.enabled ? 1 : 0.72}`}
+                      style={`background:var(--panel-alt);border:1px solid ${prof.enabled ? 'var(--border)' : 'rgba(127,155,184,0.22)'};border-radius:10px;padding:12px 14px;opacity:${prof.enabled ? 1 : 0.72}`}
                     >
                       <div class="row" style="justify-content:space-between;margin-bottom:10px">
                         <div class="row" style="gap:7px">

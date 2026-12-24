@@ -6,12 +6,13 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
+import com.general000.griddeck.core.spi.AccessMode;
 import com.general000.griddeck.core.spi.ContractResult;
 import com.general000.griddeck.core.spi.ExecutionMode;
 import com.general000.griddeck.core.spi.GridDeckContext;
 import com.general000.griddeck.core.spi.GridDeckExtension;
+import com.general000.griddeck.core.util.JsonParams;
 import com.general000.griddeck.ext.monitor.service.MonitorBindingService;
-import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
 /**
@@ -40,7 +41,7 @@ public final class MonitorExtension implements GridDeckExtension {
 
     @Override
     public String version() {
-        return "2.0.0-alpha.3";
+        return "2.6.0";
     }
 
     @Override
@@ -51,7 +52,10 @@ public final class MonitorExtension implements GridDeckExtension {
     @Override
     public Set<String> optional() {
         return Collections.unmodifiableSet(new LinkedHashSet<String>(
-            Arrays.asList(MonitorBindingService.CONTRACT_AE_STORAGE, MonitorBindingService.CONTRACT_GT_POWER)));
+            Arrays.asList(
+                MonitorBindingService.CONTRACT_AE_STORAGE,
+                MonitorBindingService.CONTRACT_AE_STORAGE_BATCH,
+                MonitorBindingService.CONTRACT_GT_POWER)));
     }
 
     @Override
@@ -72,12 +76,19 @@ public final class MonitorExtension implements GridDeckExtension {
         this.ctx = ctx;
         this.bindingService = new MonitorBindingService(ctx);
 
-        // Background telemetry sampler (only samples when bindings exist)
+        // Background telemetry sampler (pauses on zero sessions or scanningPaused)
         ctx.scheduleAsync(SAMPLE_TASK_ID, () -> {
             MonitorBindingService svc = this.bindingService;
-            if (svc != null) {
-                svc.sampleAllBindings();
+            if (svc == null) {
+                return;
             }
+            if (ctx.isScanningPaused()) {
+                return;
+            }
+            if (ctx.sessions() != null && ctx.sessions().activeSessionCount() == 0) {
+                return;
+            }
+            svc.sampleAllBindings();
         }, SAMPLE_PERIOD_MS);
 
         // ---- Cross-Extension Contract: monitor.ops.refresh.v1 ----
@@ -90,34 +101,49 @@ public final class MonitorExtension implements GridDeckExtension {
         });
 
         // ---- WebSocket RPC Handlers (ext.monitor.*) ----
-        ctx.registerHandler("list", (sid, user, op, payload) -> bindingService.listBindings());
+        ctx.registerHandler("list", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            String role = resolveRole(ctx, sid, op);
+            String guestOwner = resolveGuestOwner(ctx, sid);
+            return bindingService.listBindings(user, op, role, guestOwner);
+        });
 
-        ctx.registerHandler("save", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String id = str(obj, "id");
-            String name = str(obj, "name");
-            if (name == null) name = str(obj, "label");
-            String sourceType = str(obj, "sourceType");
-            String bridgeId = str(obj, "bridgeId");
-            String targetKey = str(obj, "targetKey");
-            String chartType = str(obj, "chartType");
-            String unit = str(obj, "unit");
-            double targetValue = doubleVal(obj, "targetValue", 0.0D);
+        ctx.registerHandler("save", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> {
+            if (ctx.sessions() != null && sid != null && ctx.sessions().isGuest(sid)) {
+                throw new SecurityException("访客会话不允许创建或修改监控绑定");
+            }
+            JsonObject obj = JsonParams.asObj(payload);
+            String id = JsonParams.str(obj, "id");
+            String name = JsonParams.str(obj, "name");
+            if (name == null) name = JsonParams.str(obj, "label");
+            String sourceType = JsonParams.str(obj, "sourceType");
+            String bridgeId = JsonParams.str(obj, "bridgeId");
+            if (bridgeId != null && !bridgeId.trim().isEmpty() && !ctx.canAccessNetwork(sid, bridgeId.trim(), false)) {
+                throw new SecurityException("无权访问指定的 AE 网络: " + bridgeId);
+            }
+            String targetKey = JsonParams.str(obj, "targetKey");
+            String chartType = JsonParams.str(obj, "chartType");
+            String unit = JsonParams.str(obj, "unit");
+            double targetValue = JsonParams.doubleVal(obj, "targetValue", 0.0D);
             return bindingService.saveBinding(
                 id, name, sourceType, bridgeId, targetKey, chartType, unit, targetValue, user, op);
         });
 
-        ctx.registerHandler("delete", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String id = str(obj, "id");
+        ctx.registerHandler("delete", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> {
+            if (ctx.sessions() != null && sid != null && ctx.sessions().isGuest(sid)) {
+                throw new SecurityException("访客会话不允许删除监控绑定");
+            }
+            JsonObject obj = JsonParams.asObj(payload);
+            String id = JsonParams.str(obj, "id");
             return bindingService.deleteBinding(id, user, op);
         });
 
-        ctx.registerHandler("preview", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String id = str(obj, "id");
-            boolean forceSample = boolVal(obj, "refresh", false);
-            return bindingService.previewBinding(id, forceSample);
+        ctx.registerHandler("preview", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            String id = JsonParams.str(obj, "id");
+            boolean forceSample = JsonParams.boolVal(obj, "refresh", false);
+            String role = resolveRole(ctx, sid, op);
+            String guestOwner = resolveGuestOwner(ctx, sid);
+            return bindingService.previewBinding(id, forceSample, user, op, role, guestOwner);
         });
     }
 
@@ -140,32 +166,22 @@ public final class MonitorExtension implements GridDeckExtension {
         }
     }
 
-    // ---- JSON helpers ----
+    // ---- Session helpers ----
 
-    private static JsonObject asObj(JsonElement el) {
-        return (el != null && el.isJsonObject()) ? el.getAsJsonObject() : new JsonObject();
-    }
-
-    private static String str(JsonObject obj, String key) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) return null;
-        return obj.get(key).getAsString();
-    }
-
-    private static double doubleVal(JsonObject obj, String key, double def) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) return def;
-        try {
-            return obj.get(key).getAsDouble();
-        } catch (Exception e) {
-            return def;
+    private static String resolveRole(GridDeckContext ctx, String sid, boolean op) {
+        if (ctx != null && ctx.sessions() != null && sid != null) {
+            if (ctx.sessions().isGuest(sid)) return "GUEST";
+            String r = ctx.sessions().getRole(sid);
+            if (r != null && !r.trim().isEmpty()) return r.trim();
         }
+        return op ? "OP" : "OWNER";
     }
 
-    private static boolean boolVal(JsonObject obj, String key, boolean def) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) return def;
-        try {
-            return obj.get(key).getAsBoolean();
-        } catch (Exception e) {
-            return def;
+    private static String resolveGuestOwner(GridDeckContext ctx, String sid) {
+        if (ctx != null && ctx.sessions() != null && sid != null) {
+            String go = ctx.sessions().getGuestOwner(sid);
+            if (go != null) return go.trim();
         }
+        return "";
     }
 }

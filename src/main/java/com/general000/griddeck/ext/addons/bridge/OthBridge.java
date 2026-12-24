@@ -3,6 +3,7 @@ package com.general000.griddeck.ext.addons.bridge;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -10,13 +11,17 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldSavedData;
 import net.minecraft.world.WorldServer;
 
 import org.apache.logging.log4j.Logger;
+
+import com.general000.griddeck.core.util.LoadedChunkTeScanner;
 
 /**
  * Pure-reflection telemetry bridge for 123Technology / OTH ({@code com.newmaa.othtech.*}).
@@ -174,6 +179,7 @@ public final class OthBridge implements OthGateway {
             out.put("scannedTileEntities", Integer.valueOf(0));
             out.put("truncated", Boolean.FALSE);
             out.put("totalEntanglementBalance", Long.valueOf(0L));
+            out.put("totalEntanglementBalanceText", "0");
             out.put("totalCreditedLaunches", Integer.valueOf(0));
             out.put("dimensionCount", Integer.valueOf(0));
             out.put("matrixCount", Integer.valueOf(0));
@@ -184,15 +190,15 @@ public final class OthBridge implements OthGateway {
 
         List<Map<String, Object>> entanglementPoints = new ArrayList<Map<String, Object>>();
         List<Map<String, Object>> matrices = new ArrayList<Map<String, Object>>();
-        long totalBalance = 0L;
-        int totalLaunches = 0;
+        BigInteger totalBalanceBig = BigInteger.ZERO;
+        long totalLaunchesLong = 0L;
 
-        AddonReflectUtil.GtTileReflect gt = AddonReflectUtil.gt();
+        final AddonReflectUtil.GtTileReflect gt = AddonReflectUtil.gt();
         WorldServer[] worlds = AddonReflectUtil.getLoadedWorlds();
         int scanned = 0;
         boolean truncated = false;
 
-        // 1. Per-dimension EntanglementPointData
+        // 1. Per-dimension EntanglementPointData (BigInteger accumulation to prevent long overflow)
         if (clsEntanglementData != null) {
             for (int wi = 0; wi < worlds.length; wi++) {
                 WorldServer ws = worlds[wi];
@@ -207,20 +213,23 @@ public final class OthBridge implements OthGateway {
                 Object balObj = mEntanglementGetBalance != null
                     ? AddonReflectUtil.invoke(mEntanglementGetBalance, data)
                     : AddonReflectUtil.getField(fEntanglementBalance, data);
-                long balance = AddonReflectUtil.asLong(balObj, 0L);
-                String balanceText = balObj != null ? String.valueOf(balObj) : "0";
+                BigInteger balBig = AddonReflectUtil.asBigInteger(balObj);
+                long balance = clampBalanceToLong(balBig);
+                String balanceText = balBig.toString();
 
                 Object launchesObj = fCreditedLaunches != null
                     ? AddonReflectUtil.getField(fCreditedLaunches, data)
                     : AddonReflectUtil.invoke(mCreditedLaunches, data);
                 int launches = countLaunches(launchesObj);
 
-                totalBalance += balance;
-                totalLaunches += launches;
+                totalBalanceBig = totalBalanceBig.add(balBig);
+                totalLaunchesLong += Math.max(0, launches);
 
+                String owner = AddonReflectUtil.readObjectOwner(data);
                 Map<String, Object> dimEntry = new LinkedHashMap<String, Object>();
                 dimEntry.put("dim", Integer.valueOf(dim));
                 dimEntry.put("dimName", AddonReflectUtil.getWorldDimName(ws, dim));
+                dimEntry.put("owner", owner);
                 dimEntry.put("balance", Long.valueOf(balance));
                 dimEntry.put("balanceText", balanceText);
                 dimEntry.put("creditedLaunches", Integer.valueOf(launches));
@@ -228,52 +237,67 @@ public final class OthBridge implements OthGateway {
             }
         }
 
-        // 2. Loaded OTEVoidNexusMatrix machines
+        // 2. Loaded OTEVoidNexusMatrix machines via fair LoadedChunkTeScanner
         if (gt.isAvailable()) {
-            outer:
-            for (int wi = 0; wi < worlds.length; wi++) {
-                WorldServer ws = worlds[wi];
-                if (ws == null || ws.loadedTileEntityList == null) {
+            MinecraftServer server = AddonReflectUtil.getServerSafe();
+            LoadedChunkTeScanner.ScanResult scan = LoadedChunkTeScanner.scan(
+                server,
+                AddonReflectUtil.MAX_SCAN_TES,
+                new Predicate<TileEntity>() {
+                    @Override
+                    public boolean test(TileEntity te) {
+                        return te != null && !te.isInvalid() && gt.clsIGregTechTE.isInstance(te);
+                    }
+                });
+            scanned = scan.scannedCount;
+            truncated = scan.truncated;
+
+            for (int i = 0; i < scan.tiles.size(); i++) {
+                TileEntity te = scan.tiles.get(i);
+                if (te == null || te.isInvalid()) {
                     continue;
                 }
-                int dim = ws.provider != null ? ws.provider.dimensionId : 0;
-                List<Object> snapshot = new ArrayList<Object>(ws.loadedTileEntityList);
-                for (int i = 0; i < snapshot.size(); i++) {
-                    if (scanned >= AddonReflectUtil.MAX_SCAN_TES) {
-                        truncated = true;
-                        break outer;
-                    }
-                    scanned++;
-                    Object obj = snapshot.get(i);
-                    if (!(obj instanceof TileEntity)) {
-                        continue;
-                    }
-                    TileEntity te = (TileEntity) obj;
-                    if (te.isInvalid() || !gt.clsIGregTechTE.isInstance(te)) {
-                        continue;
-                    }
-                    Object mte = AddonReflectUtil.invoke(gt.mGetMetaTileEntity, te);
-                    if (mte == null || !isVoidNexusMatrix(mte)) {
-                        continue;
-                    }
-                    if (matrices.size() >= MAX_MATRICES) {
-                        truncated = true;
-                        break outer;
-                    }
-                    matrices.add(readVoidNexusMatrix(dim, te, mte, gt));
+                Object mte = AddonReflectUtil.invoke(gt.mGetMetaTileEntity, te);
+                if (mte == null || !isVoidNexusMatrix(mte)) {
+                    continue;
                 }
+                if (matrices.size() >= MAX_MATRICES) {
+                    truncated = true;
+                    break;
+                }
+                int dim = AddonReflectUtil.getTileDim(te);
+                matrices.add(readVoidNexusMatrix(dim, te, mte, gt));
             }
         }
 
+        int totalLaunches = (int) Math.min((long) Integer.MAX_VALUE, totalLaunchesLong);
         out.put("scannedTileEntities", Integer.valueOf(scanned));
         out.put("truncated", Boolean.valueOf(truncated));
-        out.put("totalEntanglementBalance", Long.valueOf(totalBalance));
+        out.put("totalEntanglementBalance", Long.valueOf(clampBalanceToLong(totalBalanceBig)));
+        out.put("totalEntanglementBalanceText", totalBalanceBig.toString());
         out.put("totalCreditedLaunches", Integer.valueOf(totalLaunches));
         out.put("dimensionCount", Integer.valueOf(entanglementPoints.size()));
         out.put("matrixCount", Integer.valueOf(matrices.size()));
         out.put("entanglementPoints", entanglementPoints);
         out.put("voidNexusMatrices", matrices);
         return out;
+    }
+
+    /** Overflow-safe BigInteger balance aggregation exposed for direct unit testing. */
+    public static BigInteger sumEntanglementBalances(Collection<?> rawBalances) {
+        BigInteger total = BigInteger.ZERO;
+        if (rawBalances == null) {
+            return total;
+        }
+        for (Object raw : rawBalances) {
+            total = total.add(AddonReflectUtil.asBigInteger(raw));
+        }
+        return total;
+    }
+
+    /** Clamps an arbitrary-precision balance into signed 64-bit long range without wrap-around overflow. */
+    public static long clampBalanceToLong(BigInteger total) {
+        return AddonReflectUtil.clampToLong(total);
     }
 
     // ---- Helpers ----

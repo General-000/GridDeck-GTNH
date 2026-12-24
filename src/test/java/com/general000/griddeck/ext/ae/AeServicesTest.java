@@ -2,6 +2,7 @@ package com.general000.griddeck.ext.ae;
 
 import static org.junit.Assert.*;
 
+import java.io.File;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -11,7 +12,9 @@ import java.util.Set;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 import com.general000.griddeck.core.asset.AssetCacheService;
 import com.general000.griddeck.core.config.CoreConfig;
@@ -37,6 +40,9 @@ import com.general000.griddeck.ext.ae.service.AeQueryService;
 import com.general000.griddeck.ext.ae.service.AeScaleProfiler;
 
 public class AeServicesTest {
+
+    @Rule
+    public TemporaryFolder tmp = new TemporaryFolder();
 
     @Test
     public void scaleProfilerRespectsTopDownOrder() {
@@ -86,7 +92,7 @@ public class AeServicesTest {
     }
 
     @Test
-    public void storageQueryContractPassesAllThreeE8Assertions() {
+    public void storageQueryContractPassesAllThreeE8Assertions() throws Exception {
         AeBridge mockBridge = new AeBridge() {
             @Override public boolean isAvailable() { return true; }
             @Override public Set<String> probedCapabilities() { return Collections.singleton("ext.ae.storage.read"); }
@@ -115,6 +121,8 @@ public class AeServicesTest {
 
         Logger log = LogManager.getLogger("AeTest");
         CoreConfig cfg = new CoreConfig();
+        File cfgDir = tmp.newFolder("griddeck-cfg");
+        cfg.setConfigDirForTest(cfgDir);
         CoreScheduler sched = new CoreScheduler(log, cfg);
         ExtensionContainer c = new ExtensionContainer("ae", new GridDeckExtension() {
             @Override public String id() { return "ae"; }

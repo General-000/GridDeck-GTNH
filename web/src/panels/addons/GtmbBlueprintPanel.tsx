@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import * as THREE from 'three';
+import type * as ThreeNS from 'three';
 import { GameIcon } from '../../components/GameIcon';
+import { formatBytes, formatDateTime } from '../../core/format';
 import { socket } from '../../core/GridDeckSocket';
 import { PanelProps } from '../../core/panelRegistry';
+import { asArr, asBool, asNum, asRec, asStr } from '../../core/parse';
+import { usePolling } from '../../core/usePolling';
 import { Icon } from '../../shell/icons';
 import { formatCompactCount, formatExactCount } from '../ae/format';
 import { matchesSearch } from '../ae/pinyin';
@@ -187,47 +190,6 @@ interface RecoveryReceiptRow {
   lastModifiedMs: number;
 }
 
-function asRec(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
-}
-
-function asArr(v: unknown): unknown[] {
-  return Array.isArray(v) ? v : [];
-}
-
-function asStr(v: unknown, def = ''): string {
-  return v === null || v === undefined ? def : String(v);
-}
-
-function asNum(v: unknown, def = 0): number {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (typeof v === 'string' && v.trim() !== '') {
-    const n = Number(v);
-    if (Number.isFinite(n)) return n;
-  }
-  return def;
-}
-
-function asBool(v: unknown, def = false): boolean {
-  return typeof v === 'boolean' ? v : def;
-}
-
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  if (bytes >= 1_048_576) return `${(bytes / 1_048_576).toFixed(2)} MiB`;
-  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  return `${Math.round(bytes)} B`;
-}
-
-function formatTime(ts: number): string {
-  if (!ts || ts <= 0) return '—';
-  try {
-    return new Date(ts).toLocaleString('zh-CN', { hour12: false });
-  } catch {
-    return String(ts);
-  }
-}
-
 function parseCard(raw: unknown): BlueprintCard {
   const r = asRec(raw);
   const thumb = asStr(r.thumbnailDataUrl);
@@ -379,9 +341,31 @@ function BlueprintPlaceholderSvg({ sizeX, sizeY, sizeZ }: { sizeX: number; sizeY
   );
 }
 
+interface ThreeViewportHandle {
+  THREE: typeof ThreeNS;
+  renderer: ThreeNS.WebGLRenderer;
+  scene: ThreeNS.Scene;
+  camera: ThreeNS.PerspectiveCamera;
+  grid: ThreeNS.GridHelper | null;
+  wire: ThreeNS.LineSegments | null;
+  wireBoxGeo: ThreeNS.BoxGeometry | null;
+  wireEdgesGeo: ThreeNS.EdgesGeometry | null;
+  wireMat: ThreeNS.LineBasicMaterial | null;
+  instMesh: ThreeNS.InstancedMesh | null;
+  voxelGeo: ThreeNS.BoxGeometry;
+  voxelMat: ThreeNS.MeshLambertMaterial;
+  yaw: number;
+  pitch: number;
+  dist: number;
+  maxSpan: number;
+  lastResetTick: number;
+  lastFrameKey: string;
+  scheduleRender: () => void;
+}
+
 /**
- * Lightweight interactive Three.js 3D (single-draw-call InstancedMesh) + 2D Canvas top-down
- * layer slice previewer for GTMB blueprints (capped at <= 4000 points).
+ * Lightweight interactive Three.js 3D (lazy-loaded, persistent WebGL context, single-draw-call InstancedMesh)
+ * + 2D Canvas top-down layer slice previewer for GTMB blueprints (capped at <= 4000 points).
  */
 function GtmbVoxelViewport({
   voxels,
@@ -397,7 +381,12 @@ function GtmbVoxelViewport({
   onFallback2d: () => void;
 }) {
   const threeHostRef = useRef<HTMLDivElement | null>(null);
+  const threeStateRef = useRef<ThreeViewportHandle | null>(null);
   const canvas2dRef = useRef<HTMLCanvasElement | null>(null);
+  const onFallback2dRef = useRef(onFallback2d);
+  onFallback2dRef.current = onFallback2d;
+
+  const [threeReady, setThreeReady] = useState(false);
   const [hoverInfo, setHoverInfo] = useState<string>('');
   const [resetTick, setResetTick] = useState(0);
 
@@ -431,39 +420,237 @@ function GtmbVoxelViewport({
     return { minX, maxX, minY, maxY, minZ, maxZ };
   }, [voxels, frame]);
 
-  // Three.js 3D InstancedMesh renderer
+  // Persistent WebGLRenderer / Scene / Camera lifecycle (lazy-loads Three.js ONLY when mode === '3d')
   useEffect(() => {
-    if (mode !== '3d') return;
+    if (mode !== '3d') {
+      setThreeReady(false);
+      return;
+    }
     const host = threeHostRef.current;
     if (!host) return;
 
-    let renderer: THREE.WebGLRenderer;
-    try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'low-power' });
-    } catch {
-      onFallback2d();
-      return;
+    let cancelled = false;
+    let cleanupFn: (() => void) | null = null;
+
+    void import('three')
+      .then((THREE) => {
+        if (cancelled) return;
+        const currentHost = threeHostRef.current;
+        if (!currentHost) return;
+
+        let renderer: ThreeNS.WebGLRenderer;
+        try {
+          renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'low-power' });
+        } catch {
+          onFallback2dRef.current();
+          return;
+        }
+
+        const width = Math.max(260, currentHost.clientWidth || 420);
+        const height = Math.max(240, currentHost.clientHeight || 310);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+        renderer.setSize(width, height);
+        currentHost.innerHTML = '';
+        currentHost.appendChild(renderer.domElement);
+
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 2000);
+
+        const ambient = new THREE.AmbientLight(0xffffff, 0.72);
+        scene.add(ambient);
+        const dir1 = new THREE.DirectionalLight(0xffffff, 0.65);
+        dir1.position.set(40, 80, 50);
+        scene.add(dir1);
+        const dir2 = new THREE.DirectionalLight(0x93c5fd, 0.35);
+        dir2.position.set(-50, 30, -40);
+        scene.add(dir2);
+
+        const voxelGeo = new THREE.BoxGeometry(0.92, 0.92, 0.92);
+        const voxelMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+
+        let dragging = false;
+        let lastX = 0;
+        let lastY = 0;
+        let rafId = 0;
+
+        const handle: ThreeViewportHandle = {
+          THREE,
+          renderer,
+          scene,
+          camera,
+          grid: null,
+          wire: null,
+          wireBoxGeo: null,
+          wireEdgesGeo: null,
+          wireMat: null,
+          instMesh: null,
+          voxelGeo,
+          voxelMat,
+          yaw: Math.PI * 0.25,
+          pitch: 0.55,
+          dist: 12,
+          maxSpan: 8,
+          lastResetTick: -1,
+          lastFrameKey: '',
+          scheduleRender: () => {
+            if (!rafId) {
+              rafId = window.requestAnimationFrame(renderFrame);
+            }
+          }
+        };
+
+        const renderFrame = () => {
+          rafId = 0;
+          const cosP = Math.cos(handle.pitch);
+          camera.position.set(
+            Math.sin(handle.yaw) * cosP * handle.dist,
+            Math.sin(handle.pitch) * handle.dist,
+            Math.cos(handle.yaw) * cosP * handle.dist
+          );
+          camera.lookAt(0, 0, 0);
+          renderer.render(scene, camera);
+        };
+
+        const dom = renderer.domElement;
+        dom.style.cursor = 'grab';
+        dom.style.display = 'block';
+        dom.style.width = '100%';
+        dom.style.height = '100%';
+
+        const onDown = (e: PointerEvent) => {
+          dragging = true;
+          lastX = e.clientX;
+          lastY = e.clientY;
+          dom.style.cursor = 'grabbing';
+          try {
+            dom.setPointerCapture(e.pointerId);
+          } catch {
+            /* ignore */
+          }
+        };
+        const onMove = (e: PointerEvent) => {
+          if (!dragging) return;
+          const dx = e.clientX - lastX;
+          const dy = e.clientY - lastY;
+          lastX = e.clientX;
+          lastY = e.clientY;
+          handle.yaw -= dx * 0.009;
+          handle.pitch = Math.max(-1.38, Math.min(1.38, handle.pitch + dy * 0.008));
+          handle.scheduleRender();
+        };
+        const onUp = () => {
+          dragging = false;
+          dom.style.cursor = 'grab';
+        };
+        const onWheel = (e: WheelEvent) => {
+          e.preventDefault();
+          const factor = e.deltaY > 0 ? 1.12 : 0.89;
+          handle.dist = Math.max(3, Math.min(handle.maxSpan * 6, handle.dist * factor));
+          handle.scheduleRender();
+        };
+
+        dom.addEventListener('pointerdown', onDown);
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+        dom.addEventListener('wheel', onWheel, { passive: false });
+
+        const ro = new ResizeObserver(() => {
+          const w = Math.max(240, currentHost.clientWidth || 420);
+          const h = Math.max(220, currentHost.clientHeight || 310);
+          camera.aspect = w / h;
+          camera.updateProjectionMatrix();
+          renderer.setSize(w, h);
+          handle.scheduleRender();
+        });
+        ro.observe(currentHost);
+
+        threeStateRef.current = handle;
+        setThreeReady(true);
+
+        cleanupFn = () => {
+          if (rafId) window.cancelAnimationFrame(rafId);
+          ro.disconnect();
+          dom.removeEventListener('pointerdown', onDown);
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          dom.removeEventListener('wheel', onWheel);
+
+          if (handle.grid) {
+            scene.remove(handle.grid);
+            handle.grid.dispose();
+            handle.grid = null;
+          }
+          if (handle.wire) {
+            scene.remove(handle.wire);
+            handle.wire = null;
+          }
+          handle.wireBoxGeo?.dispose();
+          handle.wireEdgesGeo?.dispose();
+          handle.wireMat?.dispose();
+          if (handle.instMesh) {
+            scene.remove(handle.instMesh);
+            handle.instMesh.dispose();
+            handle.instMesh = null;
+          }
+          voxelGeo.dispose();
+          voxelMat.dispose();
+          renderer.dispose();
+          currentHost.innerHTML = '';
+          if (threeStateRef.current === handle) {
+            threeStateRef.current = null;
+          }
+        };
+      })
+      .catch(() => {
+        if (!cancelled) {
+          onFallback2dRef.current();
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      setThreeReady(false);
+      if (cleanupFn) {
+        cleanupFn();
+      }
+    };
+  }, [mode]);
+
+  // Swap voxel InstancedMesh / wireframe / grid inside the persistent scene without recreating WebGL context
+  useEffect(() => {
+    if (mode !== '3d' || !threeReady) return;
+    const handle = threeStateRef.current;
+    if (!handle) return;
+
+    const { THREE, scene, voxelGeo, voxelMat } = handle;
+
+    // Dispose previous dynamic meshes
+    if (handle.grid) {
+      scene.remove(handle.grid);
+      handle.grid.dispose();
+      handle.grid = null;
     }
-
-    const width = Math.max(260, host.clientWidth || 420);
-    const height = Math.max(240, host.clientHeight || 310);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(width, height);
-    host.innerHTML = '';
-    host.appendChild(renderer.domElement);
-
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 2000);
-
-    // Lighting
-    const ambient = new THREE.AmbientLight(0xffffff, 0.72);
-    scene.add(ambient);
-    const dir1 = new THREE.DirectionalLight(0xffffff, 0.65);
-    dir1.position.set(40, 80, 50);
-    scene.add(dir1);
-    const dir2 = new THREE.DirectionalLight(0x93c5fd, 0.35);
-    dir2.position.set(-50, 30, -40);
-    scene.add(dir2);
+    if (handle.wire) {
+      scene.remove(handle.wire);
+      handle.wire = null;
+    }
+    if (handle.wireBoxGeo) {
+      handle.wireBoxGeo.dispose();
+      handle.wireBoxGeo = null;
+    }
+    if (handle.wireEdgesGeo) {
+      handle.wireEdgesGeo.dispose();
+      handle.wireEdgesGeo = null;
+    }
+    if (handle.wireMat) {
+      handle.wireMat.dispose();
+      handle.wireMat = null;
+    }
+    if (handle.instMesh) {
+      scene.remove(handle.instMesh);
+      handle.instMesh.dispose();
+      handle.instMesh = null;
+    }
 
     const cx = (bounds.minX + bounds.maxX) * 0.5;
     const cy = (bounds.minY + bounds.maxY) * 0.5;
@@ -472,13 +659,24 @@ function GtmbVoxelViewport({
     const spanY = Math.max(1, frame.sizeY || bounds.maxY - bounds.minY + 1);
     const spanZ = Math.max(1, frame.sizeZ || bounds.maxZ - bounds.minZ + 1);
     const maxSpan = Math.max(spanX, spanY, spanZ, 4);
+    handle.maxSpan = maxSpan;
 
-    // Subtle ground grid
+    const frameKey = `${frame.minX}:${frame.minY}:${frame.minZ}:${spanX}:${spanY}:${spanZ}`;
+    if (handle.lastResetTick !== resetTick || handle.lastFrameKey !== frameKey) {
+      handle.yaw = Math.PI * 0.25;
+      handle.pitch = 0.55;
+      handle.dist = Math.max(6, maxSpan * 1.65);
+      handle.lastResetTick = resetTick;
+      handle.lastFrameKey = frameKey;
+    }
+
+    // Ground grid
     const gridSize = Math.min(256, Math.max(8, Math.ceil(Math.max(spanX, spanZ) * 1.4)));
     const gridDiv = Math.min(32, Math.max(4, Math.round(gridSize / 2)));
     const grid = new THREE.GridHelper(gridSize, gridDiv, 0x38bdf8, 0x334155);
     grid.position.set(0, -spanY * 0.5 - 0.52, 0);
     scene.add(grid);
+    handle.grid = grid;
 
     // Blueprint wireframe bounding box
     const boxGeo = new THREE.BoxGeometry(spanX, spanY, spanZ);
@@ -486,13 +684,14 @@ function GtmbVoxelViewport({
     const edgesMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.45 });
     const wire = new THREE.LineSegments(edgesGeo, edgesMat);
     scene.add(wire);
+    handle.wireBoxGeo = boxGeo;
+    handle.wireEdgesGeo = edgesGeo;
+    handle.wireMat = edgesMat;
+    handle.wire = wire;
 
     // Single InstancedMesh for all voxels (<= 4000)
-    const voxelGeo = new THREE.BoxGeometry(0.92, 0.92, 0.92);
-    const voxelMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
-    let instMesh: THREE.InstancedMesh | null = null;
     if (voxels.length > 0) {
-      instMesh = new THREE.InstancedMesh(voxelGeo, voxelMat, voxels.length);
+      const instMesh = new THREE.InstancedMesh(voxelGeo, voxelMat, voxels.length);
       const dummy = new THREE.Object3D();
       const color = new THREE.Color();
       for (let i = 0; i < voxels.length; i++) {
@@ -506,104 +705,11 @@ function GtmbVoxelViewport({
       instMesh.instanceMatrix.needsUpdate = true;
       if (instMesh.instanceColor) instMesh.instanceColor.needsUpdate = true;
       scene.add(instMesh);
+      handle.instMesh = instMesh;
     }
 
-    // Orbit camera state
-    let yaw = Math.PI * 0.25;
-    let pitch = 0.55;
-    let dist = Math.max(6, maxSpan * 1.65);
-    let dragging = false;
-    let lastX = 0;
-    let lastY = 0;
-    let rafId = 0;
-
-    const renderFrame = () => {
-      rafId = 0;
-      const cosP = Math.cos(pitch);
-      camera.position.set(
-        Math.sin(yaw) * cosP * dist,
-        Math.sin(pitch) * dist,
-        Math.cos(yaw) * cosP * dist
-      );
-      camera.lookAt(0, 0, 0);
-      renderer.render(scene, camera);
-    };
-
-    const scheduleRender = () => {
-      if (!rafId) rafId = window.requestAnimationFrame(renderFrame);
-    };
-
-    const dom = renderer.domElement;
-    dom.style.cursor = 'grab';
-    dom.style.display = 'block';
-    dom.style.width = '100%';
-    dom.style.height = '100%';
-
-    const onDown = (e: PointerEvent) => {
-      dragging = true;
-      lastX = e.clientX;
-      lastY = e.clientY;
-      dom.style.cursor = 'grabbing';
-      try {
-        dom.setPointerCapture(e.pointerId);
-      } catch {
-        /* ignore */
-      }
-    };
-    const onMove = (e: PointerEvent) => {
-      if (!dragging) return;
-      const dx = e.clientX - lastX;
-      const dy = e.clientY - lastY;
-      lastX = e.clientX;
-      lastY = e.clientY;
-      yaw -= dx * 0.009;
-      pitch = Math.max(-1.38, Math.min(1.38, pitch + dy * 0.008));
-      scheduleRender();
-    };
-    const onUp = () => {
-      dragging = false;
-      dom.style.cursor = 'grab';
-    };
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      const factor = e.deltaY > 0 ? 1.12 : 0.89;
-      dist = Math.max(3, Math.min(maxSpan * 6, dist * factor));
-      scheduleRender();
-    };
-
-    dom.addEventListener('pointerdown', onDown);
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    dom.addEventListener('wheel', onWheel, { passive: false });
-
-    const ro = new ResizeObserver(() => {
-      const w = Math.max(240, host.clientWidth || 420);
-      const h = Math.max(220, host.clientHeight || 310);
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, h);
-      scheduleRender();
-    });
-    ro.observe(host);
-    renderFrame();
-
-    return () => {
-      if (rafId) window.cancelAnimationFrame(rafId);
-      ro.disconnect();
-      dom.removeEventListener('pointerdown', onDown);
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      dom.removeEventListener('wheel', onWheel);
-      if (instMesh) instMesh.dispose();
-      voxelGeo.dispose();
-      voxelMat.dispose();
-      boxGeo.dispose();
-      edgesGeo.dispose();
-      edgesMat.dispose();
-      renderer.dispose();
-      host.innerHTML = '';
-    };
-  }, [mode, voxels, bounds, frame, resetTick]);
+    handle.scheduleRender();
+  }, [threeReady, mode, voxels, bounds, frame, resetTick]);
 
   // 2D Top-Down Canvas slice renderer
   useEffect(() => {
@@ -715,6 +821,14 @@ function GtmbVoxelViewport({
           onMouseMove={handleCanvasMove}
           onMouseLeave={() => setHoverInfo('')}
         />
+      )}
+      {mode === '3d' && !threeReady && (
+        <div
+          class="muted"
+          style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:0.9rem;pointer-events:none"
+        >
+          {isEn ? 'Loading 3D WebGL viewport…' : '正在按需加载 3D WebGL 预览引擎…'}
+        </div>
       )}
       {voxels.length === 0 && (
         <div
@@ -1035,7 +1149,7 @@ export default function GtmbBlueprintPanel({
     }
   }
 
-  // Initial load & tab-scoped polling
+  // Initial load & tab-scoped visibility-aware polling
   useEffect(() => {
     void fetchLibrary(false);
   }, []);
@@ -1043,15 +1157,17 @@ export default function GtmbBlueprintPanel({
   useEffect(() => {
     if (tab === 'jobs') {
       void fetchJobs(false);
-      const timer = window.setInterval(() => void fetchJobs(true), 4000);
-      return () => window.clearInterval(timer);
-    }
-    if (tab === 'config') {
+    } else if (tab === 'config') {
       void fetchLibrary(true);
       if (isOp && !isGuest) void fetchRecovery();
     }
-    return undefined;
   }, [tab, isOp, isGuest]);
+
+  usePolling(() => fetchJobs(true), 4000, {
+    enabled: tab === 'jobs',
+    immediate: false,
+    socket
+  });
 
   // Reload detail when AE network selector changes
   useEffect(() => {
@@ -1345,11 +1461,19 @@ export default function GtmbBlueprintPanel({
                 return (
                   <div
                     key={bp.id}
+                    role="button"
+                    tabIndex={0}
                     class="card"
                     style={`padding:0;overflow:hidden;cursor:pointer;display:flex;flex-direction:column;border-color:${
                       isSelected ? 'var(--accent)' : 'var(--border)'
                     };box-shadow:${isSelected ? '0 0 0 1px var(--accent)' : 'none'}`}
                     onClick={() => openBlueprint(bp.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        openBlueprint(bp.id);
+                      }
+                    }}
                   >
                     <div style="height:126px;background:var(--slot-bg);border-bottom:1px solid var(--border);position:relative;overflow:hidden">
                       {bp.thumbnailDataUrl ? (
@@ -2146,7 +2270,7 @@ export default function GtmbBlueprintPanel({
                               {r.itemCount} {isEn ? 'stacks' : '组'}
                               {r.fileSizeBytes > 0 && (
                                 <div class="muted" style="font-size:0.85rem">
-                                  {formatBytes(r.fileSizeBytes)} · {formatTime(r.lastModifiedMs)}
+                                  {formatBytes(r.fileSizeBytes)} · {formatDateTime(r.lastModifiedMs)}
                                 </div>
                               )}
                             </td>

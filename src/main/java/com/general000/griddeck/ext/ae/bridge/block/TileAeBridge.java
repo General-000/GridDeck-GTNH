@@ -29,12 +29,14 @@ public class TileAeBridge extends TileEntity implements IGridHost, IActionHost, 
 
     private static final String NBT_BRIDGE_ID = "GridDeckBridgeId";
     private static final String NBT_CUSTOM_NAME = "GridDeckCustomName";
+    private static final String NBT_OWNER_PLAYER = "GridDeckOwnerPlayer";
     private static final String NBT_AE_NODE = "GridDeckAENode";
 
     private static volatile Block registeredBlockRef;
 
     private String bridgeId;
     private String customName = "";
+    private String ownerPlayer = "";
     private IGridNode gridNode;
     private NBTTagCompound pendingNodeNbt;
     private boolean registered;
@@ -117,6 +119,16 @@ public class TileAeBridge extends TileEntity implements IGridHost, IActionHost, 
 
     public void setCustomName(String name) {
         this.customName = name != null ? name.trim() : "";
+        markDirty();
+    }
+
+    @Override
+    public String getOwnerPlayer() {
+        return ownerPlayer != null ? ownerPlayer : "";
+    }
+
+    public void setOwnerPlayer(String owner) {
+        this.ownerPlayer = owner != null ? owner.trim() : "";
         markDirty();
     }
 
@@ -221,6 +233,9 @@ public class TileAeBridge extends TileEntity implements IGridHost, IActionHost, 
         if (nbt.hasKey(NBT_CUSTOM_NAME)) {
             this.customName = nbt.getString(NBT_CUSTOM_NAME);
         }
+        if (nbt.hasKey(NBT_OWNER_PLAYER)) {
+            this.ownerPlayer = nbt.getString(NBT_OWNER_PLAYER);
+        }
         if (nbt.hasKey(NBT_AE_NODE)) {
             this.pendingNodeNbt = (NBTTagCompound) nbt.copy();
         }
@@ -232,6 +247,9 @@ public class TileAeBridge extends TileEntity implements IGridHost, IActionHost, 
         nbt.setString(NBT_BRIDGE_ID, getBridgeId());
         if (customName != null && !customName.isEmpty()) {
             nbt.setString(NBT_CUSTOM_NAME, customName);
+        }
+        if (ownerPlayer != null && !ownerPlayer.isEmpty()) {
+            nbt.setString(NBT_OWNER_PLAYER, ownerPlayer);
         }
         if (gridNode != null) {
             gridNode.saveToNBT(NBT_AE_NODE, nbt);

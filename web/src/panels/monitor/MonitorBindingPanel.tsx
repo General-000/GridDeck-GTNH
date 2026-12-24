@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { formatCompact, formatTime } from '../../core/format';
 import { socket } from '../../core/GridDeckSocket';
 import { PanelProps } from '../../core/panelRegistry';
+import { asArr, asNum, asRec, asStr } from '../../core/parse';
+import { usePolling } from '../../core/usePolling';
 import { Icon } from '../../shell/icons';
 import { formatCompactCount } from '../ae/format';
 
@@ -101,28 +104,6 @@ const CHART_OPTIONS: Array<{ value: ChartType; zh: string; en: string }> = [
 ];
 
 const PIE_PALETTE = ['#18e0e8', '#22d39b', '#f5b942', '#60a5fa', '#c084fc', '#fb7185', '#34d399', '#fb923c'];
-const SUFFIXES = ['', 'K', 'M', 'G', 'T', 'P', 'E', 'Z', 'Y'];
-
-function asRec(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
-}
-
-function asArr(v: unknown): unknown[] {
-  return Array.isArray(v) ? v : [];
-}
-
-function asStr(v: unknown, def = ''): string {
-  return v === null || v === undefined ? def : String(v);
-}
-
-function asNum(v: unknown, def = 0): number {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (typeof v === 'string' && v.trim() !== '') {
-    const n = Number(v);
-    if (Number.isFinite(n)) return n;
-  }
-  return def;
-}
 
 function normalizeSourceType(raw: unknown): SourceType {
   const s = asStr(raw, 'ae_item').toLowerCase().trim();
@@ -154,23 +135,8 @@ function formatMetric(val: number, unit = '', signed = false): string {
     return `${sign}${abs.toFixed(1)}%`;
   }
   if (abs === 0) return `0${unit ? ` ${unit}` : ''}`;
-  if (abs < 1000) {
-    const txt = abs >= 100 || Number.isInteger(abs) ? Math.round(abs).toString() : abs.toFixed(2).replace(/\.?0+$/, '');
-    return `${sign}${txt}${unit ? ` ${unit}` : ''}`;
-  }
-  const group = Math.min(SUFFIXES.length - 1, Math.floor(Math.log10(abs) / 3));
-  const scaled = abs / Math.pow(1000, group);
-  const txt = scaled >= 100 ? scaled.toFixed(0) : scaled >= 10 ? scaled.toFixed(1) : scaled.toFixed(2);
-  return `${sign}${txt} ${SUFFIXES[group]}${unit}`;
-}
-
-function formatClock(ts: number): string {
-  if (!ts) return '--:--:--';
-  try {
-    return new Date(ts).toTimeString().slice(0, 8);
-  } catch {
-    return '--:--:--';
-  }
+  const compact = formatCompact(abs);
+  return `${sign}${compact}${unit ? ` ${unit}` : ''}`;
 }
 
 function parseBindings(payload: unknown): MonitorBinding[] {
@@ -329,6 +295,8 @@ export default function MonitorBindingPanel({
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const previewReqSeqRef = useRef(0);
+  const catReqSeqRef = useRef(0);
 
   const [notice, setNotice] = useState('');
   const [err, setErr] = useState('');
@@ -381,6 +349,7 @@ export default function MonitorBindingPanel({
 
   async function loadPreviewFor(binding: Partial<MonitorBinding>, targetBridge = bridgeId, forceRefresh = false) {
     if (!binding.id) return;
+    const seq = ++previewReqSeqRef.current;
     setLoadingPreview(true);
     try {
       const res = await socket.request(
@@ -397,18 +366,23 @@ export default function MonitorBindingPanel({
         },
         8000
       );
+      if (seq !== previewReqSeqRef.current) return;
       setPreview(parsePreview(res.payload, binding));
       setErr('');
     } catch (e) {
-      setErr((e as Error).message);
+      if (seq === previewReqSeqRef.current) {
+        setErr((e as Error).message);
+      }
     } finally {
-      setLoadingPreview(false);
+      if (seq === previewReqSeqRef.current) {
+        setLoadingPreview(false);
+      }
     }
   }
 
   useEffect(() => {
-    loadNetworks();
-    loadBindings();
+    void loadNetworks();
+    void loadBindings();
   }, []);
 
   useEffect(() => {
@@ -423,27 +397,35 @@ export default function MonitorBindingPanel({
     if (!selectedBinding) return;
     setPreviewChartOverride(null);
     setHoverIdx(null);
-    loadPreviewFor(selectedBinding, bridgeId);
+    void loadPreviewFor(selectedBinding, bridgeId);
   }, [selectedBinding?.id, bridgeId]);
 
-  // Auto-refresh active preview every 5s
-  useEffect(() => {
-    if (!autoRefresh || !selectedBinding) return;
-    const t = window.setInterval(() => {
-      loadPreviewFor(selectedBinding, bridgeId);
-    }, 5000);
-    return () => window.clearInterval(t);
-  }, [autoRefresh, selectedBinding?.id, bridgeId]);
+  // Visibility-aware, socket-aware auto-refresh active preview every 5s
+  usePolling(
+    () => {
+      if (selectedBinding) {
+        return loadPreviewFor(selectedBinding, bridgeId);
+      }
+    },
+    5000,
+    {
+      enabled: autoRefresh && Boolean(selectedBinding),
+      immediate: false,
+      socket
+    }
+  );
 
-  // Inline AE catalog search for ae_item / ae_fluid
+  // Inline AE catalog search for ae_item / ae_fluid (with sequence guard)
   const formSourceMeta = SOURCE_OPTIONS.find((s) => s.value === formSourceType) || SOURCE_OPTIONS[0];
   useEffect(() => {
     if (!formSourceMeta.needsKey || !bridgeId || !catQuery.trim()) {
+      catReqSeqRef.current++;
       setCatResults([]);
       return;
     }
     const stackType = formSourceType === 'ae_fluid' ? 'fluid' : 'item';
     const timer = window.setTimeout(async () => {
+      const seq = ++catReqSeqRef.current;
       setSearchingCat(true);
       try {
         const res = await socket.request(
@@ -451,6 +433,7 @@ export default function MonitorBindingPanel({
           { payload: { bridgeId, query: catQuery.trim(), stackType, limit: 14 } },
           6000
         );
+        if (seq !== catReqSeqRef.current) return;
         const p = asRec(res.payload);
         setCatResults(
           asArr(p.entries).map((it) => {
@@ -466,9 +449,13 @@ export default function MonitorBindingPanel({
           })
         );
       } catch {
-        setCatResults([]);
+        if (seq === catReqSeqRef.current) {
+          setCatResults([]);
+        }
       } finally {
-        setSearchingCat(false);
+        if (seq === catReqSeqRef.current) {
+          setSearchingCat(false);
+        }
       }
     }, 220);
     return () => window.clearTimeout(timer);
@@ -660,7 +647,7 @@ export default function MonitorBindingPanel({
       if (rem > 0) {
         return [
           { label: isEn ? 'Current' : '当前值', value: cur, color: '#18e0e8' },
-          { label: isEn ? 'Remaining to Target' : '距目标差额', value: rem, color: '#1e293b' }
+          { label: isEn ? 'Remaining to Target' : '距目标差额', value: rem, color: 'var(--border-strong)' }
         ];
       }
       return [
@@ -791,9 +778,17 @@ export default function MonitorBindingPanel({
                   return (
                     <div
                       key={b.id}
+                      role="button"
+                      tabIndex={0}
                       class={`gd-list-row ${selected ? 'selected' : ''}`}
                       style="cursor:pointer;align-items:flex-start"
                       onClick={() => setSelectedId(b.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSelectedId(b.id);
+                        }
+                      }}
                     >
                       <div style="min-width:0;flex:1">
                         <div style="font-weight:700;font-size:0.95rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
@@ -1003,7 +998,7 @@ export default function MonitorBindingPanel({
                 <div class="muted" style="font-size:0.88rem;margin-top:3px">
                   {sourceLabel(preview.sourceType, isEn)}
                   {selectedBinding?.targetKey ? ` · ${selectedBinding.targetKey}` : ''}
-                  {` · ${isEn ? 'Updated' : '更新于'} ${formatClock(preview.updatedAt)}`}
+                  {` · ${isEn ? 'Updated' : '更新于'} ${formatTime(preview.updatedAt)}`}
                 </div>
               )}
             </div>
@@ -1025,7 +1020,7 @@ export default function MonitorBindingPanel({
           {!preview ? (
             <div
               class="muted"
-              style="text-align:center;padding:72px 18px;background:#080e1a;border:1px solid var(--border);border-radius:10px"
+              style="text-align:center;padding:72px 18px;background:var(--slot-bg);border:1px solid var(--border);border-radius:10px"
             >
               {loadingPreview
                 ? isEn
@@ -1046,7 +1041,7 @@ export default function MonitorBindingPanel({
               {/* 1. VALUE KPI CHART */}
               {activeChartType === 'value' && (
                 <div
-                  style="background:#080e1a;border:1px solid var(--border);border-radius:10px;padding:22px 20px;display:flex;flex-direction:column;gap:14px"
+                  style="background:var(--slot-bg);border:1px solid var(--border);border-radius:10px;padding:22px 20px;display:flex;flex-direction:column;gap:14px"
                 >
                   <div class="row" style="justify-content:space-between;align-items:baseline">
                     <div>
@@ -1123,10 +1118,10 @@ export default function MonitorBindingPanel({
 
                 return (
                   <div
-                    style="background:#080e1a;border:1px solid var(--border);border-radius:10px;padding:20px;display:grid;grid-template-columns:180px minmax(0,1fr);gap:18px;align-items:center"
+                    style="background:var(--slot-bg);border:1px solid var(--border);border-radius:10px;padding:20px;display:grid;grid-template-columns:180px minmax(0,1fr);gap:18px;align-items:center"
                   >
                     <svg viewBox="0 0 160 160" style="width:160px;height:160px;margin:0 auto;display:block">
-                      <circle cx="80" cy="80" r={radius} fill="none" stroke="#1b2842" stroke-width="13" />
+                      <circle cx="80" cy="80" r={radius} fill="none" stroke="var(--border)" stroke-width="13" />
                       <circle
                         cx="80"
                         cy="80"
@@ -1142,7 +1137,7 @@ export default function MonitorBindingPanel({
                       <text x="80" y="76" text-anchor="middle" fill={color} font-size="24" font-weight="800" font-family="ui-monospace, Consolas, monospace">
                         {rawPct.toFixed(1)}%
                       </text>
-                      <text x="80" y="96" text-anchor="middle" fill="#7f9bb8" font-size="11">
+                      <text x="80" y="96" text-anchor="middle" fill="var(--muted)" font-size="11">
                         {isEn ? 'Target Fill' : '目标达成率'}
                       </text>
                     </svg>
@@ -1182,7 +1177,7 @@ export default function MonitorBindingPanel({
                     </span>
                     {hoverIdx !== null && cappedPoints[hoverIdx] ? (
                       <span class="mono-sm">
-                        <span class="muted">{formatClock(cappedPoints[hoverIdx].ts)} · </span>
+                        <span class="muted">{formatTime(cappedPoints[hoverIdx].ts)} · </span>
                         <strong class="c-cyan">{formatMetric(cappedPoints[hoverIdx].value, preview.unit)}</strong>
                         <span
                           style={`margin-left:6px;color:${(cappedPoints[hoverIdx].delta || 0) >= 0 ? 'var(--green)' : 'var(--red)'}`}
@@ -1196,14 +1191,14 @@ export default function MonitorBindingPanel({
                   </div>
 
                   {!lineGeom || lineGeom.n < 2 ? (
-                    <div class="muted" style="text-align:center;padding:56px 0;background:#080e1a;border:1px solid var(--border);border-radius:8px">
+                    <div class="muted" style="text-align:center;padding:56px 0;background:var(--slot-bg);border:1px solid var(--border);border-radius:8px">
                       {isEn ? 'Waiting for ≥ 2 telemetry samples…' : '正在采集历史样本（至少需要 2 个点绘制折线）…'}
                     </div>
                   ) : (
                     <svg
                       ref={svgRef}
                       viewBox={`0 0 ${W} ${H}`}
-                      style="width:100%;height:auto;max-height:270px;display:block;background:#080e1a;border:1px solid var(--border);border-radius:8px;cursor:crosshair"
+                      style="width:100%;height:auto;max-height:270px;display:block;background:var(--slot-bg);border:1px solid var(--border);border-radius:8px;cursor:crosshair"
                       onMouseMove={handleChartHover}
                       onMouseLeave={() => setHoverIdx(null)}
                     >
@@ -1221,7 +1216,7 @@ export default function MonitorBindingPanel({
                             y1={tk.y}
                             x2={W - PAD.r}
                             y2={tk.y}
-                            stroke="#193047"
+                            stroke="var(--border)"
                             stroke-dasharray={i === 0 ? undefined : '3 3'}
                             stroke-width="1"
                           />
@@ -1229,7 +1224,7 @@ export default function MonitorBindingPanel({
                             x={PAD.l - 6}
                             y={tk.y + 4}
                             text-anchor="end"
-                            fill="#7f9bb8"
+                            fill="var(--muted)"
                             font-size="10.5"
                             font-family="ui-monospace, Consolas, monospace"
                           >
@@ -1244,11 +1239,11 @@ export default function MonitorBindingPanel({
                           x={lineGeom.xAt(idx)}
                           y={H - 8}
                           text-anchor="middle"
-                          fill="#7f9bb8"
+                          fill="var(--muted)"
                           font-size="10"
                           font-family="ui-monospace, Consolas, monospace"
                         >
-                          {formatClock(cappedPoints[idx]?.ts || 0)}
+                          {formatTime(cappedPoints[idx]?.ts || 0)}
                         </text>
                       ))}
 
@@ -1301,7 +1296,7 @@ export default function MonitorBindingPanel({
                             cy={lineGeom.yAt(cappedPoints[hoverIdx].value)}
                             r="4.2"
                             fill="#18e0e8"
-                            stroke="#070d16"
+                            stroke="var(--panel)"
                             stroke-width="1.5"
                           />
                         </g>
@@ -1321,7 +1316,7 @@ export default function MonitorBindingPanel({
                     </span>
                     {hoverIdx !== null && cappedPoints[hoverIdx] ? (
                       <span class="mono-sm">
-                        <span class="muted">{formatClock(cappedPoints[hoverIdx].ts)} · </span>
+                        <span class="muted">{formatTime(cappedPoints[hoverIdx].ts)} · </span>
                         <strong class="c-cyan">{formatMetric(cappedPoints[hoverIdx].value, preview.unit)}</strong>
                       </span>
                     ) : (
@@ -1330,14 +1325,14 @@ export default function MonitorBindingPanel({
                   </div>
 
                   {!lineGeom || lineGeom.n === 0 ? (
-                    <div class="muted" style="text-align:center;padding:56px 0;background:#080e1a;border:1px solid var(--border);border-radius:8px">
+                    <div class="muted" style="text-align:center;padding:56px 0;background:var(--slot-bg);border:1px solid var(--border);border-radius:8px">
                       {isEn ? 'No samples collected yet.' : '暂无采样数据。'}
                     </div>
                   ) : (
                     <svg
                       ref={svgRef}
                       viewBox={`0 0 ${W} ${H}`}
-                      style="width:100%;height:auto;max-height:270px;display:block;background:#080e1a;border:1px solid var(--border);border-radius:8px;cursor:crosshair"
+                      style="width:100%;height:auto;max-height:270px;display:block;background:var(--slot-bg);border:1px solid var(--border);border-radius:8px;cursor:crosshair"
                       onMouseMove={handleChartHover}
                       onMouseLeave={() => setHoverIdx(null)}
                     >
@@ -1348,7 +1343,7 @@ export default function MonitorBindingPanel({
                             y1={tk.y}
                             x2={W - PAD.r}
                             y2={tk.y}
-                            stroke="#193047"
+                            stroke="var(--border)"
                             stroke-dasharray={i === 0 ? undefined : '3 3'}
                             stroke-width="1"
                           />
@@ -1356,7 +1351,7 @@ export default function MonitorBindingPanel({
                             x={PAD.l - 6}
                             y={tk.y + 4}
                             text-anchor="end"
-                            fill="#7f9bb8"
+                            fill="var(--muted)"
                             font-size="10.5"
                             font-family="ui-monospace, Consolas, monospace"
                           >
@@ -1406,11 +1401,11 @@ export default function MonitorBindingPanel({
                           x={PAD.l + ((idx + 0.5) / Math.max(1, lineGeom.n)) * plotW}
                           y={H - 8}
                           text-anchor="middle"
-                          fill="#7f9bb8"
+                          fill="var(--muted)"
                           font-size="10"
                           font-family="ui-monospace, Consolas, monospace"
                         >
-                          {formatClock(cappedPoints[idx]?.ts || 0)}
+                          {formatTime(cappedPoints[idx]?.ts || 0)}
                         </text>
                       ))}
                     </svg>
@@ -1423,7 +1418,7 @@ export default function MonitorBindingPanel({
                 const total = pieSlices.reduce((acc, s) => acc + s.value, 0);
                 if (pieSlices.length === 0 || total <= 0) {
                   return (
-                    <div class="muted" style="text-align:center;padding:56px 0;background:#080e1a;border:1px solid var(--border);border-radius:8px">
+                    <div class="muted" style="text-align:center;padding:56px 0;background:var(--slot-bg);border:1px solid var(--border);border-radius:8px">
                       {isEn ? 'No distribution data available for Pie chart.' : '暂无可用于饼图分布的数据。'}
                     </div>
                   );
@@ -1439,16 +1434,16 @@ export default function MonitorBindingPanel({
 
                 return (
                   <div
-                    style="background:#080e1a;border:1px solid var(--border);border-radius:10px;padding:18px;display:grid;grid-template-columns:200px minmax(0,1fr);gap:18px;align-items:center"
+                    style="background:var(--slot-bg);border:1px solid var(--border);border-radius:10px;padding:18px;display:grid;grid-template-columns:200px minmax(0,1fr);gap:18px;align-items:center"
                   >
                     <svg viewBox="0 0 190 190" style="width:190px;height:190px;margin:0 auto;display:block">
                       {arcs.map((a, idx) => (
-                        <path key={idx} d={a.path} fill={a.color} stroke="#080e1a" stroke-width="2" />
+                        <path key={idx} d={a.path} fill={a.color} stroke="var(--slot-bg)" stroke-width="2" />
                       ))}
-                      <text x="95" y="92" text-anchor="middle" fill="#e6f1fa" font-size="20" font-weight="800" font-family="ui-monospace, Consolas, monospace">
+                      <text x="95" y="92" text-anchor="middle" fill="var(--text)" font-size="20" font-weight="800" font-family="ui-monospace, Consolas, monospace">
                         {lead.pct.toFixed(1)}%
                       </text>
-                      <text x="95" y="110" text-anchor="middle" fill="#7f9bb8" font-size="10.5">
+                      <text x="95" y="110" text-anchor="middle" fill="var(--muted)" font-size="10.5">
                         {lead.label.length > 12 ? `${lead.label.slice(0, 11)}…` : lead.label}
                       </text>
                     </svg>
@@ -1503,7 +1498,7 @@ export default function MonitorBindingPanel({
                             return (
                               <tr key={`${pt.ts}:${idx}`}>
                                 <td class="muted mono-sm">{cappedPoints.length - idx}</td>
-                                <td class="mono-sm">{formatClock(pt.ts)}</td>
+                                <td class="mono-sm">{formatTime(pt.ts)}</td>
                                 <td class="mono-sm c-cyan">{formatMetric(pt.value, preview.unit)}</td>
                                 <td
                                   class="mono-sm"

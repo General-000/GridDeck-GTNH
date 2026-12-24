@@ -57,6 +57,7 @@ public final class McSocialChatBridge implements SocialChatBridge {
                 FMLCommonHandler.instance().bus().register(fmlListener);
                 registered = true;
             } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
                 safeUnregister();
                 if (log != null) {
                     log.warn("[ext.social] Failed to register Forge/FML chat event listeners: {}", t.getMessage());
@@ -77,10 +78,16 @@ public final class McSocialChatBridge implements SocialChatBridge {
     private void safeUnregister() {
         try {
             MinecraftForge.EVENT_BUS.unregister(forgeListener);
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            if (log != null) log.debug("[ext.social] Forge EVENT_BUS unregister warning: {}", t.getMessage());
+        }
         try {
             FMLCommonHandler.instance().bus().unregister(fmlListener);
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            if (log != null) log.debug("[ext.social] FML bus unregister warning: {}", t.getMessage());
+        }
     }
 
     @Override
@@ -96,6 +103,7 @@ public final class McSocialChatBridge implements SocialChatBridge {
             String colored = applyVanillaFormatting(formattedText);
             server.getConfigurationManager().sendChatMsg(new ChatComponentText(colored));
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (log != null) {
                 log.warn("[ext.social] Failed to broadcast chat message to game: {}", t.getMessage());
             }
@@ -149,6 +157,7 @@ public final class McSocialChatBridge implements SocialChatBridge {
             });
             return out;
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (log != null) {
                 log.debug("[ext.social] Failed to enumerate online players: {}", t.getMessage());
             }
@@ -163,7 +172,10 @@ public final class McSocialChatBridge implements SocialChatBridge {
             if (server != null && server.getConfigurationManager() != null) {
                 return Math.max(1, server.getConfigurationManager().getMaxPlayers());
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            if (log != null) log.debug("[ext.social] getMaxPlayers fallback: {}", t.getMessage());
+        }
         return 20;
     }
 
@@ -171,7 +183,8 @@ public final class McSocialChatBridge implements SocialChatBridge {
     public boolean isLiveMinecraft() {
         try {
             return MinecraftServer.getServer() != null;
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return false;
         }
     }
@@ -200,6 +213,7 @@ public final class McSocialChatBridge implements SocialChatBridge {
             }
             l.onGameChat(sender, event.message != null ? event.message : "", op);
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (log != null) {
                 log.debug("[ext.social] Error forwarding ServerChatEvent: {}", t.getMessage());
             }
@@ -217,6 +231,7 @@ public final class McSocialChatBridge implements SocialChatBridge {
                 l.onPlayerJoin(name);
             }
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (log != null) {
                 log.debug("[ext.social] Error forwarding PlayerLoggedInEvent: {}", t.getMessage());
             }
@@ -234,6 +249,7 @@ public final class McSocialChatBridge implements SocialChatBridge {
                 l.onPlayerLeave(name);
             }
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (log != null) {
                 log.debug("[ext.social] Error forwarding PlayerLoggedOutEvent: {}", t.getMessage());
             }
@@ -250,7 +266,9 @@ public final class McSocialChatBridge implements SocialChatBridge {
                 && player != null && server.getServerOwner().equalsIgnoreCase(player.getCommandSenderName())) {
                 return true;
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
         return false;
     }
 

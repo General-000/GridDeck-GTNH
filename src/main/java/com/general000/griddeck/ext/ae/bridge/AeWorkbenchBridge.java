@@ -21,6 +21,8 @@ import com.general000.griddeck.ext.ae.model.AeWorkbenchPreview;
 public interface AeWorkbenchBridge {
 
     final class SlotInput {
+        public static final long MAX_PATTERN_SLOT_COUNT = 1_000_000_000L;
+
         public final int slot;
         public final String key;
         public final long count;
@@ -28,7 +30,19 @@ public interface AeWorkbenchBridge {
         public SlotInput(int slot, String key, long count) {
             this.slot = slot;
             this.key = key;
-            this.count = Math.max(1L, count);
+            this.count = Math.max(1L, Math.min(MAX_PATTERN_SLOT_COUNT, count));
+        }
+    }
+
+    final class MeStockBrief {
+        public final String key;
+        public final String iconKey;
+        public final long count;
+
+        public MeStockBrief(String key, String iconKey, long count) {
+            this.key = key;
+            this.iconKey = iconKey;
+            this.count = Math.max(0L, count);
         }
     }
 
@@ -125,6 +139,44 @@ public interface AeWorkbenchBridge {
         AssetRegistry assets);
 
     void invalidateCatalogCache();
+
+    /** True if this bridge supports cooperative sliced catalog indexing and off-main-thread search. */
+    default boolean supportsOffThreadCatalogSearch() {
+        return false;
+    }
+
+    /** True once the immutable recipe/catalog snapshot is built and ready for off-main-thread queries. */
+    default boolean isCatalogReady() {
+        return true;
+    }
+
+    /**
+     * Advances lazy cooperative catalog/recipe indexing on the main thread by at most {@code maxSteps} entries.
+     *
+     * @return {@code true} when indexing is complete and the immutable snapshot has been published.
+     */
+    default boolean buildCatalogSlice(int maxSteps) {
+        return true;
+    }
+
+    default java.util.Map<String, MeStockBrief> snapshotMeStockForRecipesOnMainThread(String bridgeId) {
+        return java.util.Collections.emptyMap();
+    }
+
+    default List<AeCatalogEntry> readMeCatalogEntriesOnMainThread(String bridgeId, String query, String stackType,
+        int limit, AssetRegistry assets) {
+        return java.util.Collections.emptyList();
+    }
+
+    default List<AeRecipeSummary> searchRecipesOffThread(java.util.Map<String, MeStockBrief> meStock, String query,
+        int limit, AssetRegistry assets) {
+        return java.util.Collections.emptyList();
+    }
+
+    default List<AeCatalogEntry> searchCatalogOffThread(List<AeCatalogEntry> meEntries, String query, String stackType,
+        int limit, AssetRegistry assets) {
+        return meEntries != null ? meEntries : java.util.Collections.<AeCatalogEntry>emptyList();
+    }
 
     AePatternEncodeResult encodePatternOnMainThread(String bridgeId, String mode, List<SlotInput> inputs,
         List<SlotInput> outputs, boolean substitute, boolean beSubstitute, String destination, String interfaceId,

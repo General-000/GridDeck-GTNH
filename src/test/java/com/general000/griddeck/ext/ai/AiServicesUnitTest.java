@@ -31,6 +31,7 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import com.general000.griddeck.core.security.SecretVault;
+import com.general000.griddeck.core.spi.AccessMode;
 import com.general000.griddeck.core.spi.AssetRegistry;
 import com.general000.griddeck.core.spi.BinaryMessageHandler;
 import com.general000.griddeck.core.spi.ContractHandler;
@@ -46,6 +47,7 @@ import com.general000.griddeck.core.spi.TickSliceJob;
 import com.general000.griddeck.core.spi.TierLevel;
 import com.general000.griddeck.core.spi.TierRegistry;
 import com.general000.griddeck.core.spi.TopicActivityListener;
+import com.general000.griddeck.core.util.OutboundUrlGuard;
 import com.general000.griddeck.ext.ai.bridge.FallbackAiPlayerInventoryBridge;
 import com.general000.griddeck.ext.ai.model.AiProfile;
 import com.general000.griddeck.ext.ai.model.PendingConfirmation;
@@ -89,7 +91,11 @@ public final class AiServicesUnitTest {
 
         MockContext ctx = new MockContext(dataDir, vault);
         FallbackAiPlayerInventoryBridge inv = new FallbackAiPlayerInventoryBridge();
-        AiAssistantService svc = new AiAssistantService(ctx, inv, new StubLlmClient(), System::currentTimeMillis);
+        AiAssistantService svc = new AiAssistantService(ctx, inv, new StubLlmClient(), System::currentTimeMillis,
+            deterministicDns());
+
+        // Default allowBrowserDirect must be false in v2.6.0
+        Assert.assertEquals(Boolean.FALSE, svc.getConfig(true).get("allowBrowserDirect"));
 
         // Non-OP save must throw SecurityException
         try {
@@ -107,7 +113,7 @@ public final class AiServicesUnitTest {
             // ok
         }
 
-        // Reject external plaintext http:// URL
+        // Reject external plaintext http:// URL via OutboundUrlGuard
         JsonObject badPayload = new JsonObject();
         JsonArray badProfiles = new JsonArray();
         JsonObject badP = new JsonObject();
@@ -119,8 +125,8 @@ public final class AiServicesUnitTest {
         badPayload.add("profiles", badProfiles);
         try {
             svc.saveConfig(true, badPayload);
-            Assert.fail("Expected IllegalArgumentException for external plaintext HTTP URL");
-        } catch (IllegalArgumentException expected) {
+            Assert.fail("Expected SecurityException for external plaintext HTTP URL");
+        } catch (SecurityException expected) {
             // ok
         }
 
@@ -227,7 +233,8 @@ public final class AiServicesUnitTest {
         MockContext ctx = new MockContext(dir, null);
         FallbackAiPlayerInventoryBridge inv = new FallbackAiPlayerInventoryBridge();
         StubLlmClient stub = new StubLlmClient();
-        AiAssistantService svc = new AiAssistantService(ctx, inv, stub, System::currentTimeMillis);
+        AiAssistantService svc = new AiAssistantService(ctx, inv, stub, System::currentTimeMillis,
+            deterministicDns());
 
         // Save 2 profiles: p2 has priority 1 (higher priority), p1 has priority 2
         JsonObject payload = new JsonObject();
@@ -302,7 +309,8 @@ public final class AiServicesUnitTest {
 
     @Test
     public void testHttpLlmProviderClientOpenAiGeminiAnthropicLoopback() throws Exception {
-        LlmProviderClient client = new LlmProviderClient.HttpLlmProviderClient(3000, 3000);
+        LlmProviderClient client = new LlmProviderClient.HttpLlmProviderClient(3000, 3000, true);
+        LlmProviderClient strictClient = new LlmProviderClient.HttpLlmProviderClient(3000, 3000, false);
         List<LlmProviderClient.LlmMessage> msgs = Collections.singletonList(
             new LlmProviderClient.LlmMessage("user", "Reply OK"));
 
@@ -312,6 +320,11 @@ public final class AiServicesUnitTest {
         try {
             AiProfile p = new AiProfile("o1", "Local OpenAI", "openai",
                 "http://127.0.0.1:" + openaiSrv.port + "/v1", "gpt-4o-mini", true, 1, 10);
+            // Strict production client MUST reject non-allowlisted loopback URL via OutboundUrlGuard!
+            LlmProviderClient.LlmResult blocked = strictClient.complete(p, "sk-test-openai", "Be brief.", msgs);
+            Assert.assertFalse("Non-allowlisted loopback must be blocked by SSRF guard", blocked.ok);
+            Assert.assertEquals(0, blocked.statusCode);
+
             LlmProviderClient.LlmResult res = client.complete(p, "sk-test-openai", "Be brief.", msgs);
             Assert.assertTrue("OpenAI failed: " + res.errorMessage, res.ok);
             Assert.assertEquals("OPENAI_OK_42", res.content);
@@ -701,11 +714,13 @@ public final class AiServicesUnitTest {
         AiAssistantService svc = new AiAssistantService(
             ctx, new FallbackAiPlayerInventoryBridge(), new StubLlmClient(), clock::get);
 
-        // 1. GUEST write attempt must be blocked with NO confirmation card!
-        Map<String, Object> guestChat = svc.chat("guest@Alice", false, true,
-            "合成 16 个 minecraft:diamond", "local", "zh", null, null);
-        Assert.assertNull(guestChat.get("confirmation"));
-        Assert.assertTrue(String.valueOf(guestChat.get("text")).contains("访客"));
+        // 1. GUEST write/chat attempt must be strictly rejected with SecurityException!
+        try {
+            svc.chat("guest@Alice", false, true, "合成 16 个 minecraft:diamond", "local", "zh", null, null);
+            Assert.fail("Expected SecurityException for GUEST chat");
+        } catch (SecurityException expected) {
+            // ok
+        }
         Assert.assertTrue(craftCalls.isEmpty());
 
         // 2. AE Craft: chat creates confirmation -> cross-user rejected -> owner confirms -> single-use rejects replay!
@@ -808,10 +823,11 @@ public final class AiServicesUnitTest {
     public void testAiExtensionSpiWiringRpcsHistoryAndOpsRefreshContract() throws Exception {
         File dir = tmp.newFolder("ai-ext-spi");
         MockContext ctx = new MockContext(dir, null);
-        AiExtension ext = new AiExtension(new FallbackAiPlayerInventoryBridge(), new StubLlmClient());
+        AiExtension ext = new AiExtension(new FallbackAiPlayerInventoryBridge(), new StubLlmClient(),
+            deterministicDns());
 
         Assert.assertEquals("ai", ext.id());
-        Assert.assertEquals("2.0.0", ext.version());
+        Assert.assertEquals("2.6.0", ext.version());
         Assert.assertEquals(3, ext.minCoreApi());
         Assert.assertEquals(Collections.singleton("ai.assistant"), ext.providedPanels());
         Set<String> caps = ext.capabilities();
@@ -819,17 +835,28 @@ public final class AiServicesUnitTest {
         Assert.assertTrue(caps.contains("ai.briefing"));
         Assert.assertTrue(caps.contains("ai.tools"));
         Assert.assertTrue(caps.contains("ai.multi_provider"));
+        Assert.assertTrue(caps.contains("ai.personal_proxy"));
 
         ext.onEnable(ctx);
 
-        // Verify all 9 RPC handlers are registered
+        // Verify all 10 RPC handlers are registered with explicit AccessMode
         List<String> expectedRpcs = Arrays.asList(
-            "config.get", "config.save", "profile.test",
+            "config.get", "config.save", "profile.test", "personal.test",
             "briefing", "chat", "confirm", "cancel",
             "history.list", "history.clear");
         for (String rpc : expectedRpcs) {
             Assert.assertNotNull("Missing RPC handler: " + rpc, ctx.handlers.get(rpc));
         }
+        Assert.assertEquals(AccessMode.READ_ONLY, ctx.handlerModes.get("config.get"));
+        Assert.assertEquals(AccessMode.ADMIN_OP, ctx.handlerModes.get("config.save"));
+        Assert.assertEquals(AccessMode.ADMIN_OP, ctx.handlerModes.get("profile.test"));
+        Assert.assertEquals(AccessMode.WRITE_OWNER, ctx.handlerModes.get("personal.test"));
+        Assert.assertEquals(AccessMode.READ_ONLY, ctx.handlerModes.get("briefing"));
+        Assert.assertEquals(AccessMode.WRITE_OWNER, ctx.handlerModes.get("chat"));
+        Assert.assertEquals(AccessMode.WRITE_OWNER, ctx.handlerModes.get("confirm"));
+        Assert.assertEquals(AccessMode.WRITE_OWNER, ctx.handlerModes.get("cancel"));
+        Assert.assertEquals(AccessMode.READ_ONLY, ctx.handlerModes.get("history.list"));
+        Assert.assertEquals(AccessMode.WRITE_OWNER, ctx.handlerModes.get("history.clear"));
 
         // Verify ai.ops.refresh.v1 contract is registered as ASYNC and works
         Assert.assertTrue(ctx.providedContracts.containsKey("ai.ops.refresh.v1"));
@@ -868,6 +895,266 @@ public final class AiServicesUnitTest {
     }
 
     // =========================================================================
+    // 7. Option-A Ephemeral Personal Proxy, personal.test & Zero Persistence
+    // =========================================================================
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testOptionAPersonalProxyEphemeralZeroPersistenceAndPersonalTest() throws Exception {
+        File root = tmp.newFolder("ai-personal-proxy");
+        File dataDir = new File(root, "ext-ai");
+        dataDir.mkdirs();
+        SecretVault vault = new SecretVault(LogManager.getLogger("TestVaultPersonal"));
+        vault.init(root);
+
+        MockContext ctx = new MockContext(dataDir, vault);
+        StubLlmClient stub = new StubLlmClient();
+        stub.setOutcome("__ephemeral__", LlmProviderClient.LlmResult.ok("openai", "gpt-4o-mini", "EPHEMERAL_OK", 200, 15));
+
+        AiAssistantService svc = new AiAssistantService(
+            ctx, new FallbackAiPlayerInventoryBridge(), stub, System::currentTimeMillis, deterministicDns());
+
+        String ephemeralKey = "sk-ephemeral-never-persist-998877";
+        JsonObject ephCfg = new JsonObject();
+        ephCfg.addProperty("protocol", "openai");
+        ephCfg.addProperty("baseUrl", "https://api.openai.com/v1");
+        ephCfg.addProperty("model", "gpt-4o-mini");
+        ephCfg.addProperty("apiKey", ephemeralKey);
+
+        // 1. Chat with mode="personal_proxy" executes strictly in memory
+        Map<String, Object> res = svc.chat("sid-a", "Alice", false, false, "OWNER", "",
+            "检查基地状态", "personal_proxy", "zh", null, null, ephCfg);
+        Assert.assertEquals(Boolean.TRUE, res.get("ok"));
+        Assert.assertEquals("openai", res.get("providerUsed"));
+        Assert.assertEquals("gpt-4o-mini", res.get("modelUsed"));
+        Assert.assertEquals(Boolean.FALSE, res.get("usedFallback"));
+        Assert.assertEquals("EPHEMERAL_OK", res.get("text"));
+        Assert.assertEquals(ephemeralKey, stub.lastApiKey.get());
+
+        // 2. personal.test succeeds strictly in memory
+        Map<String, Object> testRes = svc.testPersonalProxy("Alice", false, false, ephCfg);
+        Assert.assertEquals(Boolean.TRUE, testRes.get("ok"));
+        Assert.assertEquals("openai", testRes.get("protocol"));
+        Assert.assertEquals("gpt-4o-mini", testRes.get("model"));
+
+        // 3. ZERO persistence of ephemeral apiKey anywhere on disk, SecretVault, history, or audit!
+        svc.flush();
+        File cfgFile = new File(dataDir, AiAssistantService.CONFIG_FILE_NAME);
+        if (cfgFile.isFile()) {
+            Assert.assertFalse("config.json must never contain ephemeral key",
+                readFileUtf8(cfgFile).contains(ephemeralKey));
+        }
+        File vaultFile = new File(new File(root, "griddeck"), "secrets.vault.json");
+        if (vaultFile.isFile()) {
+            Assert.assertFalse("SecretVault must never persist ephemeral key",
+                readFileUtf8(vaultFile).contains(ephemeralKey));
+        }
+        Map<String, Object> hist = svc.listHistory("Alice");
+        Assert.assertFalse("History must never contain ephemeral key", String.valueOf(hist).contains(ephemeralKey));
+        Assert.assertFalse("Audit log must never contain ephemeral key",
+            String.valueOf(ctx.auditRecords).contains(ephemeralKey));
+
+        // 4. SSRF blocked on both personal_proxy chat & personal.test (metadata IP & self port)
+        JsonObject ssrfMeta = new JsonObject();
+        ssrfMeta.addProperty("protocol", "openai");
+        ssrfMeta.addProperty("baseUrl", "https://169.254.169.254/latest/meta-data");
+        ssrfMeta.addProperty("model", "gpt-4o");
+        ssrfMeta.addProperty("apiKey", "sk-ssrf");
+        try {
+            svc.testPersonalProxy("Alice", false, false, ssrfMeta);
+            Assert.fail("Metadata SSRF URL must be blocked in personal.test");
+        } catch (SecurityException expected) {}
+
+        JsonObject ssrfSelf = new JsonObject();
+        ssrfSelf.addProperty("protocol", "openai");
+        ssrfSelf.addProperty("baseUrl", "http://127.0.0.1:8090/v1");
+        ssrfSelf.addProperty("model", "gpt-4o");
+        ssrfSelf.addProperty("apiKey", "sk-ssrf");
+        try {
+            svc.chat("sid-a", "Alice", false, false, "OWNER", "", "hi", "personal_proxy", "zh", null, null, ssrfSelf);
+            Assert.fail("Self-port SSRF URL must be blocked in personal_proxy chat");
+        } catch (SecurityException expected) {}
+
+        // 5. GUEST rejected on personal.test
+        try {
+            svc.testPersonalProxy("guest@Alice", false, true, ephCfg);
+            Assert.fail("GUEST must be rejected on personal.test");
+        } catch (SecurityException expected) {}
+    }
+
+    // =========================================================================
+    // 8. Rate Limits, Non-OP toolTrace Redaction & Network ACL Isolation
+    // =========================================================================
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testRateLimitsNonOpToolTraceRedactionAndNetworkIsolation() throws Exception {
+        File dir = tmp.newFolder("ai-security");
+        MockContext ctx = new MockContext(dir, null);
+        AtomicLong clock = new AtomicLong(1_700_000_000_000L);
+        StubLlmClient stub = new StubLlmClient();
+
+        AiAssistantService svc = new AiAssistantService(
+            ctx, new FallbackAiPlayerInventoryBridge(), stub, clock::get, deterministicDns());
+
+        // Configure a server-shared profile with internal id & model
+        JsonObject savePayload = new JsonObject();
+        savePayload.addProperty("sharedEnabled", true);
+        JsonArray arr = new JsonArray();
+        JsonObject p1 = new JsonObject();
+        p1.addProperty("id", "secret_internal_prof_42");
+        p1.addProperty("name", "Internal Corp LLM");
+        p1.addProperty("protocol", "openai");
+        p1.addProperty("baseUrl", "https://api.openai.com/v1");
+        p1.addProperty("model", "internal-corp-model-v9");
+        p1.addProperty("enabled", true);
+        p1.addProperty("priority", 1);
+        p1.addProperty("apiKey", "sk-corp-key-123456");
+        arr.add(p1);
+        savePayload.add("profiles", arr);
+        svc.saveConfig(true, savePayload);
+
+        // 1. Non-OP toolTrace redaction on upstream failure (must hide profile ID, model name, and raw HTTP body!)
+        stub.setOutcome("secret_internal_prof_42", LlmProviderClient.LlmResult.fail(
+            "openai", "internal-corp-model-v9", "HTTP 500 upstream db 10.0.0.5 failed", 500, 22));
+        Map<String, Object> failRes = svc.chat("sid-p", "Player1", false, false, "OWNER", "",
+            "分析 TPS", "server", "zh", null, null, null);
+        List<String> failTrace = (List<String>) failRes.get("toolTrace");
+        String failTraceStr = String.valueOf(failTrace);
+        Assert.assertFalse("Non-OP toolTrace must redact profile ID", failTraceStr.contains("secret_internal_prof_42"));
+        Assert.assertFalse("Non-OP toolTrace must redact internal model name", failTraceStr.contains("internal-corp-model-v9"));
+        Assert.assertFalse("Non-OP toolTrace must redact upstream HTTP error details", failTraceStr.contains("10.0.0.5"));
+        Assert.assertTrue(failTraceStr.contains("llm:server -> failed"));
+
+        // Non-OP toolTrace redaction on success as well
+        stub.setOutcome("secret_internal_prof_42", LlmProviderClient.LlmResult.ok(
+            "openai", "internal-corp-model-v9", "All clear", 200, 14));
+        Map<String, Object> okRes = svc.chat("sid-p", "Player1", false, false, "OWNER", "",
+            "分析 TPS", "server", "zh", null, null, null);
+        String okTraceStr = String.valueOf(okRes.get("toolTrace"));
+        Assert.assertFalse("Non-OP toolTrace must redact profile ID on success", okTraceStr.contains("secret_internal_prof_42"));
+        Assert.assertFalse("Non-OP toolTrace must redact internal model on success", okTraceStr.contains("internal-corp-model-v9"));
+        Assert.assertTrue(okTraceStr.contains("llm:server -> ok"));
+
+        // 2. Network ACL check blocks drafting & confirming AE craft/withdraw on another player's bridgeId
+        ctx.deniedNetworks.add("br-bob");
+        try {
+            svc.chat("sid-a", "Alice", false, false, "OWNER", "",
+                "合成 8 个 minecraft:iron_ingot", "local", "zh", "br-bob", null, null);
+            Assert.fail("Drafting AE craft on unauthorized bridgeId must throw SecurityException");
+        } catch (SecurityException expected) {}
+
+        try {
+            svc.chat("sid-a", "Alice", false, false, "OWNER", "",
+                "从AE取出 8 个 minecraft:iron_ingot", "local", "zh", "br-bob", null, null);
+            Assert.fail("Drafting AE withdraw on unauthorized bridgeId must throw SecurityException");
+        } catch (SecurityException expected) {}
+
+        // Draft on allowed bridge, then revoke access before confirm -> confirm MUST reject!
+        Map<String, Object> allowedDraft = svc.chat("sid-a", "Alice", false, false, "OWNER", "",
+            "合成 8 个 minecraft:iron_ingot", "local", "zh", "br-alice", null, null);
+        String tok = String.valueOf(((Map<String, Object>) allowedDraft.get("confirmation")).get("confirmToken"));
+        ctx.deniedNetworks.add("br-alice");
+        try {
+            svc.confirmAction("sid-a", "Alice", false, "OWNER", "", tok);
+            Assert.fail("Confirming AE craft after bridge access revoked must throw SecurityException");
+        } catch (SecurityException expected) {}
+
+        // 3. Per-user sliding-window rate limit on chat (15 req / 60s)
+        for (int i = 0; i < AiAssistantService.CHAT_RATE_LIMIT; i++) {
+            svc.chat("sid-r", "RateUser", false, false, "OWNER", "", "你好 " + i, "local", "zh", null, null, null);
+        }
+        try {
+            svc.chat("sid-r", "RateUser", false, false, "OWNER", "", "overflow", "local", "zh", null, null, null);
+            Assert.fail("16th chat within 60s must be rate-limited");
+        } catch (IllegalStateException expected) {}
+        clock.addAndGet(AiAssistantService.RATE_WINDOW_MS + 100L);
+        Assert.assertEquals(Boolean.TRUE,
+            svc.chat("sid-r", "RateUser", false, false, "OWNER", "", "recovered", "local", "zh", null, null, null).get("ok"));
+
+        // 4. Per-user sliding-window rate limit on personal.test (5 req / 60s)
+        stub.setOutcome("__ephemeral__", LlmProviderClient.LlmResult.ok("openai", "gpt-4o-mini", "OK", 200, 5));
+        JsonObject eph = new JsonObject();
+        eph.addProperty("protocol", "openai");
+        eph.addProperty("baseUrl", "https://api.openai.com/v1");
+        eph.addProperty("model", "gpt-4o-mini");
+        eph.addProperty("apiKey", "sk-rate");
+        for (int i = 0; i < AiAssistantService.PERSONAL_TEST_RATE_LIMIT; i++) {
+            Assert.assertEquals(Boolean.TRUE, svc.testPersonalProxy("RateUser", false, false, eph).get("ok"));
+        }
+        try {
+            svc.testPersonalProxy("RateUser", false, false, eph);
+            Assert.fail("6th personal.test within 60s must be rate-limited");
+        } catch (IllegalStateException expected) {}
+        clock.addAndGet(AiAssistantService.RATE_WINDOW_MS + 100L);
+        Assert.assertEquals(Boolean.TRUE, svc.testPersonalProxy("RateUser", false, false, eph).get("ok"));
+    }
+
+    // =========================================================================
+    // 9. P0-6 Atomic Withdraw Main-Thread Timeout Guard (Zero Dupe)
+    // =========================================================================
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testWithdrawMainThreadTimeoutGuardPreventsDupe() throws Exception {
+        File dir = tmp.newFolder("ai-withdraw-timeout");
+        MockContext ctx = new MockContext(dir, null);
+        FallbackAiPlayerInventoryBridge inv = new FallbackAiPlayerInventoryBridge();
+        inv.setPlayerOnline("Steve", true);
+        inv.setPlayerFreeCapacity("Steve", 64);
+
+        final AtomicLong aeStock = new AtomicLong(100L);
+        ctx.registerMockContract(AiToolOrchestrator.CONTRACT_AE_STORAGE, payload -> {
+            Map<String, Object> out = new LinkedHashMap<String, Object>();
+            out.put("found", Boolean.TRUE);
+            out.put("count", Long.valueOf(aeStock.get()));
+            out.put("displayName", "Iron Ingot");
+            return ContractResult.ok(out);
+        });
+        ctx.registerMockContract(AiToolOrchestrator.CONTRACT_AE_TRANSFER, payload -> {
+            Map<?, ?> mp = (Map<?, ?>) payload;
+            String action = String.valueOf(mp.get("action"));
+            long count = ((Number) mp.get("count")).longValue();
+            Map<String, Object> out = new LinkedHashMap<String, Object>();
+            if ("extract".equals(action)) {
+                long moved = Math.min(aeStock.get(), count);
+                aeStock.addAndGet(-moved);
+                out.put("ok", Boolean.valueOf(moved > 0L));
+                out.put("transferred", Long.valueOf(moved));
+                out.put("remaining", Long.valueOf(count - moved));
+                return ContractResult.ok(out);
+            }
+            if ("inject".equals(action)) {
+                aeStock.addAndGet(count);
+                out.put("ok", Boolean.TRUE);
+                out.put("transferred", Long.valueOf(count));
+                out.put("remaining", Long.valueOf(0L));
+                return ContractResult.ok(out);
+            }
+            return ContractResult.error("bad", action);
+        });
+
+        AiAssistantService svc = new AiAssistantService(
+            ctx, inv, new StubLlmClient(), System::currentTimeMillis, deterministicDns(), 120L);
+
+        // Chat drafts withdraw confirmation (main-thread call #1 = isPlayerOnline during draft)
+        Map<String, Object> draft = svc.chat("sid-s", "Steve", false, false, "OWNER", "",
+            "withdraw 32 minecraft:iron_ingot", "local", "en", "br-main", null, null);
+        String token = String.valueOf(((Map<String, Object>) draft.get("confirmation")).get("confirmToken"));
+
+        // Defer main-thread call #3 (call #2 = isPlayerOnline during confirm, call #3 = insertItemStackFromNbt!)
+        ctx.deferMainThreadCallIndex = 3;
+        Map<String, Object> res = svc.confirmAction("sid-s", "Steve", false, "OWNER", "", token);
+        Assert.assertEquals(Boolean.FALSE, res.get("ok"));
+        Assert.assertEquals("AE must be 100% refunded when insert timed out before start", 100L, aeStock.get());
+
+        // Now execute the late main-thread lambda -> AtomicInteger CAS MUST abort it (ZERO items inserted!)
+        ctx.flushDeferredMainThreadTasks();
+        Assert.assertTrue("Late main-thread lambda must NOT insert items after timeout refund",
+            inv.getPlayerInventory("Steve").isEmpty());
+    }
+
+    // =========================================================================
     // Test Infrastructure Helpers (Pure Java 8)
     // =========================================================================
 
@@ -883,9 +1170,26 @@ public final class AiServicesUnitTest {
         return new String(bos.toByteArray(), StandardCharsets.UTF_8);
     }
 
+    private static OutboundUrlGuard.DnsResolver deterministicDns() {
+        return new OutboundUrlGuard.DnsResolver() {
+            @Override
+            public InetAddress[] resolveAll(String host) throws java.net.UnknownHostException {
+                if ("127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host)) {
+                    return new InetAddress[] { InetAddress.getByName("127.0.0.1") };
+                }
+                if ("169.254.169.254".equals(host)) {
+                    return new InetAddress[] { InetAddress.getByName("169.254.169.254") };
+                }
+                return new InetAddress[] { InetAddress.getByAddress(host, new byte[] { 93, (byte) 184, (byte) 216, 34 }) };
+            }
+        };
+    }
+
     private static final class StubLlmClient implements LlmProviderClient {
         final Map<String, LlmResult> outcomes = new LinkedHashMap<String, LlmResult>();
         final List<String> calledProfileIds = new ArrayList<String>();
+        final AtomicReference<String> lastApiKey = new AtomicReference<String>("");
+        final AtomicReference<AiProfile> lastProfile = new AtomicReference<AiProfile>();
 
         void setOutcome(String profileId, LlmResult result) {
             outcomes.put(profileId, result);
@@ -895,6 +1199,8 @@ public final class AiServicesUnitTest {
         public LlmResult complete(AiProfile profile, String apiKey, String systemPrompt, List<LlmMessage> messages) {
             String pid = profile != null ? profile.id : "";
             calledProfileIds.add(pid);
+            lastApiKey.set(apiKey != null ? apiKey : "");
+            lastProfile.set(profile);
             LlmResult r = outcomes.get(pid);
             if (r != null) return r;
             return LlmResult.fail(profile != null ? profile.protocol : "",
@@ -1009,9 +1315,15 @@ public final class AiServicesUnitTest {
         private final SecretVault vault;
         private final Map<String, String> memSecrets = new LinkedHashMap<String, String>();
         final Map<String, ExtensionMessageHandler> handlers = new LinkedHashMap<String, ExtensionMessageHandler>();
+        final Map<String, AccessMode> handlerModes = new LinkedHashMap<String, AccessMode>();
         final Map<String, ContractHandler> providedContracts = new LinkedHashMap<String, ContractHandler>();
         final Map<String, ExecutionMode> providedModes = new LinkedHashMap<String, ExecutionMode>();
         final Map<String, MockContractFn> mockExternalContracts = new LinkedHashMap<String, MockContractFn>();
+        final Set<String> deniedNetworks = new java.util.LinkedHashSet<String>();
+        final List<String> auditRecords = new ArrayList<String>();
+        final AtomicInteger mainThreadCalls = new AtomicInteger();
+        final List<Runnable> deferredMainTasks = new ArrayList<Runnable>();
+        int deferMainThreadCallIndex = -1;
         double tps = 20.0D;
         double mspt = 12.0D;
 
@@ -1024,6 +1336,13 @@ public final class AiServicesUnitTest {
             mockExternalContracts.put(key, fn);
         }
 
+        void flushDeferredMainThreadTasks() {
+            for (Runnable r : deferredMainTasks) {
+                r.run();
+            }
+            deferredMainTasks.clear();
+        }
+
         @Override public int coreApiVersion() { return 3; }
         @Override public String extensionId() { return "ai"; }
         @Override public Logger logger() { return LogManager.getLogger("TestAi"); }
@@ -1031,7 +1350,30 @@ public final class AiServicesUnitTest {
 
         @Override
         public void registerHandler(String action, ExtensionMessageHandler handler) {
+            registerHandler(action, AccessMode.WRITE_OWNER, handler);
+        }
+
+        @Override
+        public void registerHandler(String action, AccessMode mode, ExtensionMessageHandler handler) {
             handlers.put(action, handler);
+            handlerModes.put(action, mode);
+        }
+
+        @Override
+        public boolean canAccessNetwork(String sessionId, String networkId, boolean writeAccess) {
+            return !deniedNetworks.contains(networkId);
+        }
+
+        @Override
+        public boolean canAccessNetworkByActor(String username, boolean isOp, String role, String guestOwner,
+            String networkId, boolean writeAccess) {
+            if (isOp) return true;
+            return !deniedNetworks.contains(networkId);
+        }
+
+        @Override
+        public void recordAudit(String category, String actor, String action, String target, String details) {
+            auditRecords.add(category + "|" + actor + "|" + action + "|" + target + "|" + details);
         }
 
         @Override public void registerBinaryHandler(BinaryMessageHandler handler) {}
@@ -1097,13 +1439,24 @@ public final class AiServicesUnitTest {
 
         @Override
         public <T> CompletableFuture<T> runOnMainThread(Callable<T> task) {
-            try {
-                return CompletableFuture.completedFuture(task.call());
-            } catch (Exception e) {
-                CompletableFuture<T> f = new CompletableFuture<T>();
-                f.completeExceptionally(e);
+            int seq = mainThreadCalls.incrementAndGet();
+            CompletableFuture<T> f = new CompletableFuture<T>();
+            if (deferMainThreadCallIndex > 0 && seq == deferMainThreadCallIndex) {
+                deferredMainTasks.add(() -> {
+                    try {
+                        f.complete(task.call());
+                    } catch (Throwable t) {
+                        f.completeExceptionally(t);
+                    }
+                });
                 return f;
             }
+            try {
+                f.complete(task.call());
+            } catch (Throwable e) {
+                f.completeExceptionally(e);
+            }
+            return f;
         }
 
         @Override public void scheduleTickSliced(String jobId, TickSliceJob job) {}

@@ -18,12 +18,12 @@ import com.general000.griddeck.ext.vehicle.model.DroneInfo;
  * Zero-coupling cross-extension synchronizer managing {@code rts.anchor.v1} mobile anchor leases
  * strictly through Core {@code ContractBus} (ZERO {@code ext.rts} Java imports).
  * <p>
- * Automatically handles:
+ * Deadlock-free concurrency design (P0-9):
  * <ul>
- *   <li>Registration of every online loaded drone as {@code mobile:vehicle:<droneId>} (small radius, never force-loads chunks).</li>
- *   <li>Monotonic {@code updateSeq} coordinate updates &amp; 10s lease heartbeats (30s TTL).</li>
- *   <li>Graceful degradation when {@code ext.rts} is absent or disabled, and automatic re-registration when {@code ext.rts} returns.</li>
- *   <li>Clean {@code unregister} on recall, chunk unload, server stop, or extension disable.</li>
+ *   <li>NEVER holds {@link #lock} across {@code ContractBus.call("rts.anchor.v1", ...).get(...)}.</li>
+ *   <li>Computes desired register/update/unregister operations under a short {@link #lock} critical section,
+ *       executes all contract invocations OUTSIDE the lock, then reconciles lease handles back under {@link #lock}.</li>
+ *   <li>Propagates {@code ownerPlayer} to {@code rts.anchor.v1} so RTS enforces strict multiplayer isolation on mobile anchors.</li>
  * </ul>
  */
 public final class VehicleRtsAnchorSync {
@@ -44,6 +44,7 @@ public final class VehicleRtsAnchorSync {
         public int lastZ;
         public int lastRadius;
         public String lastName;
+        public String lastOwner;
         public long lastRenewNanos;
 
         LeaseHandle(String droneId, String anchorId, String leaseToken, long generation) {
@@ -54,8 +55,43 @@ public final class VehicleRtsAnchorSync {
         }
     }
 
+    private static final class RegisterPlan {
+        final String droneId;
+        final int dim;
+        final int x;
+        final int y;
+        final int z;
+        final int radius;
+        final String name;
+        final String owner;
+
+        RegisterPlan(String droneId, int dim, int x, int y, int z, int radius, String name, String owner) {
+            this.droneId = droneId;
+            this.dim = dim;
+            this.x = x;
+            this.y = y;
+            this.z = z;
+            this.radius = radius;
+            this.name = name;
+            this.owner = owner;
+        }
+    }
+
+    private static final class UpdatePlan {
+        final LeaseHandle snapshotHandle;
+        final long nextSeq;
+        final RegisterPlan target;
+
+        UpdatePlan(LeaseHandle snapshotHandle, long nextSeq, RegisterPlan target) {
+            this.snapshotHandle = snapshotHandle;
+            this.nextSeq = nextSeq;
+            this.target = target;
+        }
+    }
+
     private final GridDeckContext ctx;
     private final LongSupplier nanoClock;
+    private final Object lock = new Object();
     private final Map<String, LeaseHandle> leases = new HashMap<String, LeaseHandle>();
 
     public VehicleRtsAnchorSync(GridDeckContext ctx) {
@@ -71,125 +107,180 @@ public final class VehicleRtsAnchorSync {
         return ctx != null && ctx.contracts() != null && ctx.contracts().isAvailable(CONTRACT_RTS_ANCHOR);
     }
 
-    public synchronized int activeLeaseCount() {
-        return leases.size();
+    public int activeLeaseCount() {
+        synchronized (lock) {
+            return leases.size();
+        }
     }
 
-    public synchronized String getLinkedAnchorId(String droneId) {
-        LeaseHandle h = leases.get(droneId);
-        return h != null ? h.anchorId : "";
+    public String getLinkedAnchorId(String droneId) {
+        synchronized (lock) {
+            LeaseHandle h = leases.get(droneId);
+            return h != null ? h.anchorId : "";
+        }
     }
 
-    public synchronized void syncDrones(List<DroneInfo> drones, int maxMobileRadius) {
+    /**
+     * Synchronizes online vehicles with {@code rts.anchor.v1} without holding {@link #lock} during
+     * any blocking {@code ContractBus.call(...)} invocation.
+     */
+    public void syncDrones(List<DroneInfo> drones, int maxMobileRadius) {
         if (!isRtsAvailable()) {
-            // ext.rts is absent or disabled -> clear local lease handles so we re-register cleanly if it returns
-            leases.clear();
+            synchronized (lock) {
+                leases.clear();
+            }
             return;
         }
 
         long now = nanoClock.getAsLong();
-        Set<String> onlineIds = new HashSet<String>();
-        if (drones != null) {
-            for (DroneInfo d : drones) {
-                if (d == null || d.droneId == null || !d.loaded) continue;
-                onlineIds.add(d.droneId);
-                syncOneLocked(d, maxMobileRadius, now);
+        List<RegisterPlan> toRegister = new ArrayList<RegisterPlan>();
+        List<UpdatePlan> toUpdate = new ArrayList<UpdatePlan>();
+        List<LeaseHandle> toUnregister = new ArrayList<LeaseHandle>();
+
+        // Phase 1: compute desired actions under brief in-memory lock (ZERO blocking calls!)
+        synchronized (lock) {
+            Set<String> onlineIds = new HashSet<String>();
+            if (drones != null) {
+                for (DroneInfo d : drones) {
+                    if (d == null || d.droneId == null || !d.loaded) continue;
+                    onlineIds.add(d.droneId);
+
+                    int bx = (int) Math.floor(d.x);
+                    int by = Math.max(0, Math.min(255, (int) Math.floor(d.y)));
+                    int bz = (int) Math.floor(d.z);
+                    int rad = Math.max(4, Math.min(d.radius > 0 ? d.radius : 12, maxMobileRadius));
+                    String nm = (d.name != null && !d.name.isEmpty()) ? d.name : d.droneId;
+                    String owner = d.owner != null ? d.owner.trim() : "";
+                    RegisterPlan target = new RegisterPlan(d.droneId, d.dim, bx, by, bz, rad, nm, owner);
+
+                    LeaseHandle h = leases.get(d.droneId);
+                    if (h == null) {
+                        toRegister.add(target);
+                        continue;
+                    }
+                    boolean moved = (bx != h.lastX || by != h.lastY || bz != h.lastZ || d.dim != h.lastDim);
+                    boolean metaChanged = (rad != h.lastRadius
+                        || !nm.equals(h.lastName)
+                        || !owner.equals(h.lastOwner != null ? h.lastOwner : ""));
+                    boolean needsHeartbeat = (now - h.lastRenewNanos) >= RENEW_INTERVAL_NANOS;
+                    if (moved || metaChanged || needsHeartbeat) {
+                        toUpdate.add(new UpdatePlan(h, h.updateSeq + 1L, target));
+                    }
+                }
+            }
+
+            List<String> staleIds = new ArrayList<String>();
+            for (String id : leases.keySet()) {
+                if (!onlineIds.contains(id)) {
+                    staleIds.add(id);
+                }
+            }
+            for (String id : staleIds) {
+                LeaseHandle removed = leases.remove(id);
+                if (removed != null) {
+                    toUnregister.add(removed);
+                }
             }
         }
 
-        // Unregister leases whose drone went offline, unloaded, or was recalled
-        List<String> stale = new ArrayList<String>();
-        for (String id : leases.keySet()) {
-            if (!onlineIds.contains(id)) {
-                stale.add(id);
-            }
+        // Phase 2: execute ALL ContractBus calls strictly OUTSIDE lock!
+        for (RegisterPlan plan : toRegister) {
+            executeRegisterOutsideLock(plan, now);
         }
-        for (String id : stale) {
-            LeaseHandle h = leases.remove(id);
-            if (h != null) {
-                unregisterHandle(h);
-            }
+
+        for (UpdatePlan plan : toUpdate) {
+            executeUpdateOutsideLock(plan, now);
+        }
+
+        for (LeaseHandle h : toUnregister) {
+            unregisterHandleOutsideLock(h);
         }
     }
 
-    public synchronized void unregisterOne(String droneId) {
-        LeaseHandle h = leases.remove(droneId);
+    public void unregisterOne(String droneId) {
+        LeaseHandle h;
+        synchronized (lock) {
+            h = leases.remove(droneId);
+        }
         if (h != null && isRtsAvailable()) {
-            unregisterHandle(h);
+            unregisterHandleOutsideLock(h);
         }
     }
 
-    public synchronized void unregisterAll() {
-        List<LeaseHandle> all = new ArrayList<LeaseHandle>(leases.values());
-        leases.clear();
+    public void unregisterAll() {
+        List<LeaseHandle> all;
+        synchronized (lock) {
+            all = new ArrayList<LeaseHandle>(leases.values());
+            leases.clear();
+        }
         if (!isRtsAvailable()) return;
         for (LeaseHandle h : all) {
-            unregisterHandle(h);
+            unregisterHandleOutsideLock(h);
         }
     }
 
-    private void syncOneLocked(DroneInfo d, int maxMobileRadius, long nowNanos) {
-        int bx = (int) Math.floor(d.x);
-        int by = Math.max(0, Math.min(255, (int) Math.floor(d.y)));
-        int bz = (int) Math.floor(d.z);
-        int rad = Math.max(4, Math.min(d.radius > 0 ? d.radius : 12, maxMobileRadius));
-        String nm = (d.name != null && !d.name.isEmpty()) ? d.name : d.droneId;
-
-        LeaseHandle h = leases.get(d.droneId);
-        if (h == null) {
-            registerLocked(d.droneId, d.dim, bx, by, bz, rad, nm, nowNanos);
-            return;
-        }
-
-        boolean moved = (bx != h.lastX || by != h.lastY || bz != h.lastZ || d.dim != h.lastDim);
-        boolean metaChanged = (rad != h.lastRadius || !nm.equals(h.lastName));
-        boolean needsHeartbeat = (nowNanos - h.lastRenewNanos) >= RENEW_INTERVAL_NANOS;
-        if (!moved && !metaChanged && !needsHeartbeat) {
-            return;
-        }
-
-        long nextSeq = h.updateSeq + 1L;
+    private void executeUpdateOutsideLock(UpdatePlan plan, long nowNanos) {
+        LeaseHandle h = plan.snapshotHandle;
+        RegisterPlan t = plan.target;
         Map<String, Object> req = new LinkedHashMap<String, Object>();
         req.put("action", "update");
         req.put("anchorId", h.anchorId);
         req.put("leaseToken", h.leaseToken);
         req.put("generation", Long.valueOf(h.generation));
-        req.put("updateSeq", Long.valueOf(nextSeq));
-        req.put("dim", Integer.valueOf(d.dim));
-        req.put("x", Integer.valueOf(bx));
-        req.put("y", Integer.valueOf(by));
-        req.put("z", Integer.valueOf(bz));
-        req.put("radius", Integer.valueOf(rad));
-        req.put("name", nm);
+        req.put("updateSeq", Long.valueOf(plan.nextSeq));
+        req.put("dim", Integer.valueOf(t.dim));
+        req.put("x", Integer.valueOf(t.x));
+        req.put("y", Integer.valueOf(t.y));
+        req.put("z", Integer.valueOf(t.z));
+        req.put("radius", Integer.valueOf(t.radius));
+        req.put("name", t.name);
+        req.put("ownerPlayer", t.owner);
         req.put("ttlMs", Long.valueOf(LEASE_TTL_MS));
 
         ContractResult res = callAnchorContract(req);
         if (res != null && res.isOk()) {
-            h.updateSeq = nextSeq;
-            h.lastDim = d.dim;
-            h.lastX = bx;
-            h.lastY = by;
-            h.lastZ = bz;
-            h.lastRadius = rad;
-            h.lastName = nm;
-            h.lastRenewNanos = nowNanos;
-        } else if (res != null && ("not_found".equals(res.getErrorCode()) || "stale_generation".equals(res.getErrorCode()) || "unauthorized".equals(res.getErrorCode()))) {
-            // Lease expired or RTS reloaded -> transparently re-register
-            leases.remove(d.droneId);
-            registerLocked(d.droneId, d.dim, bx, by, bz, rad, nm, nowNanos);
+            synchronized (lock) {
+                LeaseHandle current = leases.get(t.droneId);
+                if (current == h) {
+                    if (plan.nextSeq > current.updateSeq) {
+                        current.updateSeq = plan.nextSeq;
+                    }
+                    current.lastDim = t.dim;
+                    current.lastX = t.x;
+                    current.lastY = t.y;
+                    current.lastZ = t.z;
+                    current.lastRadius = t.radius;
+                    current.lastName = t.name;
+                    current.lastOwner = t.owner;
+                    current.lastRenewNanos = nowNanos;
+                }
+            }
+        } else if (res != null
+            && ("not_found".equals(res.getErrorCode())
+                || "stale_generation".equals(res.getErrorCode())
+                || "unauthorized".equals(res.getErrorCode()))) {
+            // Lease expired or RTS reloaded -> drop stale handle under lock, then re-register outside lock
+            synchronized (lock) {
+                LeaseHandle current = leases.get(t.droneId);
+                if (current == h) {
+                    leases.remove(t.droneId);
+                }
+            }
+            executeRegisterOutsideLock(t, nowNanos);
         }
     }
 
-    private void registerLocked(String droneId, int dim, int x, int y, int z, int radius, String name, long nowNanos) {
+    private void executeRegisterOutsideLock(RegisterPlan plan, long nowNanos) {
         Map<String, Object> req = new LinkedHashMap<String, Object>();
         req.put("action", "register");
-        req.put("id", droneId);
-        req.put("dim", Integer.valueOf(dim));
-        req.put("x", Integer.valueOf(x));
-        req.put("y", Integer.valueOf(y));
-        req.put("z", Integer.valueOf(z));
-        req.put("radius", Integer.valueOf(radius));
-        req.put("name", name);
+        req.put("id", plan.droneId);
+        req.put("dim", Integer.valueOf(plan.dim));
+        req.put("x", Integer.valueOf(plan.x));
+        req.put("y", Integer.valueOf(plan.y));
+        req.put("z", Integer.valueOf(plan.z));
+        req.put("radius", Integer.valueOf(plan.radius));
+        req.put("name", plan.name);
+        req.put("ownerPlayer", plan.owner);
         req.put("ttlMs", Long.valueOf(LEASE_TTL_MS));
 
         ContractResult res = callAnchorContract(req);
@@ -203,18 +294,24 @@ public final class VehicleRtsAnchorSync {
         if (anchorId.isEmpty() || token.isEmpty() || gen <= 0L) {
             return;
         }
-        LeaseHandle h = new LeaseHandle(droneId, anchorId, token, gen);
-        h.lastDim = dim;
-        h.lastX = x;
-        h.lastY = y;
-        h.lastZ = z;
-        h.lastRadius = radius;
-        h.lastName = name;
-        h.lastRenewNanos = nowNanos;
-        leases.put(droneId, h);
+        LeaseHandle created = new LeaseHandle(plan.droneId, anchorId, token, gen);
+        created.lastDim = plan.dim;
+        created.lastX = plan.x;
+        created.lastY = plan.y;
+        created.lastZ = plan.z;
+        created.lastRadius = plan.radius;
+        created.lastName = plan.name;
+        created.lastOwner = plan.owner;
+        created.lastRenewNanos = nowNanos;
+        synchronized (lock) {
+            LeaseHandle existing = leases.get(plan.droneId);
+            if (existing == null || created.generation >= existing.generation) {
+                leases.put(plan.droneId, created);
+            }
+        }
     }
 
-    private void unregisterHandle(LeaseHandle h) {
+    private void unregisterHandleOutsideLock(LeaseHandle h) {
         Map<String, Object> req = new LinkedHashMap<String, Object>();
         req.put("action", "unregister");
         req.put("anchorId", h.anchorId);
@@ -226,9 +323,10 @@ public final class VehicleRtsAnchorSync {
     private ContractResult callAnchorContract(Map<String, Object> req) {
         try {
             return ctx.contracts().call(CONTRACT_RTS_ANCHOR, req, 2_000L).get(2_500L, TimeUnit.MILLISECONDS);
-        } catch (Exception e) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (ctx.logger() != null) {
-                ctx.logger().debug("[ext.vehicle] rts.anchor.v1 call skipped: {}", e.getMessage());
+                ctx.logger().debug("[ext.vehicle] rts.anchor.v1 call skipped: {}", t.getMessage());
             }
             return null;
         }

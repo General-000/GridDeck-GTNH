@@ -1,48 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { formatCompact } from '../../core/format';
 import { socket } from '../../core/GridDeckSocket';
 import { RtsFocusTarget, UiLang } from '../../core/panelRegistry';
+import { asArr, asBool, asNum, asRec, asStr } from '../../core/parse';
+import { usePolling } from '../../core/usePolling';
 
 // ---- Shared Helpers ----
 
-function asRec(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
-}
-
-function asArr(v: unknown): unknown[] {
-  return Array.isArray(v) ? v : [];
-}
-
-function asStr(v: unknown, def = ''): string {
-  return v === null || v === undefined ? def : String(v);
-}
-
-function asNum(v: unknown, def = 0): number {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (typeof v === 'string' && v.trim() !== '') {
-    const n = Number(v);
-    if (Number.isFinite(n)) return n;
-  }
-  return def;
-}
-
-function asBool(v: unknown, def = false): boolean {
-  return typeof v === 'boolean' ? v : def;
-}
-
 function isPermanentUnavailableError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err || '');
-  return msg.includes('EXTENSION_UNAVAILABLE') || msg.includes('NOT_FOUND');
-}
-
-function formatCompactNum(val: number): string {
-  if (!Number.isFinite(val)) return '0';
-  const abs = Math.abs(val);
-  const sign = val < 0 ? '-' : '';
-  if (abs >= 1e12) return `${sign}${(abs / 1e12).toFixed(2)}T`;
-  if (abs >= 1e9) return `${sign}${(abs / 1e9).toFixed(2)}G`;
-  if (abs >= 1e6) return `${sign}${(abs / 1e6).toFixed(2)}M`;
-  if (abs >= 1e3) return `${sign}${(abs / 1e3).toFixed(1)}K`;
-  return Number.isInteger(val) ? String(val) : val.toFixed(1);
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  return (
+    msg.includes('extension_unavailable') ||
+    msg.includes('ext_unavailable') ||
+    msg.includes('unknown_type') ||
+    msg.includes('unknown_action') ||
+    msg.includes('not_found') ||
+    msg.includes('not_enabled') ||
+    msg.includes('waiting_dep')
+  );
 }
 
 function formatCoord(dim: number, x: number, y: number, z: number): string {
@@ -156,18 +131,11 @@ export function MessTechReactorSafetyBanner({
     }
   }
 
-  useEffect(() => {
-    if (dormant) return;
-    let alive = true;
-    refresh();
-    const timer = window.setInterval(() => {
-      if (alive) refresh();
-    }, 4000);
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-    };
-  }, [dormant]);
+  usePolling(refresh, 4000, {
+    enabled: !dormant,
+    immediate: true,
+    socket
+  });
 
   useEffect(() => {
     return () => {
@@ -428,7 +396,7 @@ export function MessTechReactorSafetyBanner({
                   </td>
                   <td>
                     <div style="font-family:var(--mono);font-size:0.9rem">
-                      {formatCompactNum(r.ratedEUPerTick)} EU/t
+                      {formatCompact(r.ratedEUPerTick)} EU/t
                     </div>
                     <span class="badge b-info" style="font-size:0.85rem;margin-top:3px">
                       {r.fluidMode ? (isEn ? 'Fluid Mode' : '流体冷却模式') : (isEn ? 'EU Mode' : 'EU 直出模式')}
@@ -637,18 +605,11 @@ export function ProgHatchesDiagnosticsCard({ lang, onFocusInRts }: ProgHatchesDi
     }
   }
 
-  useEffect(() => {
-    if (dormant) return;
-    let alive = true;
-    refresh();
-    const timer = window.setInterval(() => {
-      if (alive) refresh();
-    }, 8000);
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-    };
-  }, [dormant]);
+  usePolling(refresh, 8000, {
+    enabled: !dormant,
+    immediate: true,
+    socket
+  });
 
   const warningAnchorCount = useMemo(
     () => anchorAlerts.filter((a) => a.hasWarning).length,
@@ -972,18 +933,11 @@ export function OthEntanglementCard({ lang, onFocusInRts }: OthEntanglementCardP
     }
   }
 
-  useEffect(() => {
-    if (dormant) return;
-    let alive = true;
-    refresh();
-    const timer = window.setInterval(() => {
-      if (alive) refresh();
-    }, 10000);
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-    };
-  }, [dormant]);
+  usePolling(refresh, 10000, {
+    enabled: !dormant,
+    immediate: true,
+    socket
+  });
 
   if (!available) {
     return null;
@@ -1007,7 +961,7 @@ export function OthEntanglementCard({ lang, onFocusInRts }: OthEntanglementCardP
           </strong>
           {modVersion && <span class="badge b-info">{modVersion}</span>}
           <span class="badge b-ok">
-            {isEn ? `Balance: ${formatCompactNum(totalBalance)}` : `纠缠点总余额: ${formatCompactNum(totalBalance)}`}
+            {isEn ? `Balance: ${formatCompact(totalBalance)}` : `纠缠点总余额: ${formatCompact(totalBalance)}`}
           </span>
           <span class="badge">
             {isEn ? `Launches: ${totalLaunches}` : `累计发射: ${totalLaunches}`}
@@ -1086,7 +1040,7 @@ export function OthEntanglementCard({ lang, onFocusInRts }: OthEntanglementCardP
                     </td>
                     <td style="font-family:var(--mono);font-size:0.88rem">
                       <div>
-                        {isEn ? 'VP' : '虚能'}: <strong>{formatCompactNum(m.virtualPotential)}</strong>
+                        {isEn ? 'VP' : '虚能'}: <strong>{formatCompact(m.virtualPotential)}</strong>
                       </div>
                       <div class="muted" style="font-size:0.85rem">
                         {isEn ? 'Accel' : '灵能加速'}: {m.psionicAcceleration.toFixed(2)}x ·{' '}
@@ -1095,7 +1049,7 @@ export function OthEntanglementCard({ lang, onFocusInRts }: OthEntanglementCardP
                     </td>
                     <td style="font-family:var(--mono);font-size:0.88rem">
                       <div>
-                        {formatCompactNum(m.activePower)} / <span style="color:var(--green)">{formatCompactNum(m.generatedPower)}</span> EU/t
+                        {formatCompact(m.activePower)} / <span style="color:var(--green)">{formatCompact(m.generatedPower)}</span> EU/t
                       </div>
                       {m.wirelessModeEnabled && (
                         <span class="badge b-info" style="font-size:0.85rem;margin-top:3px">

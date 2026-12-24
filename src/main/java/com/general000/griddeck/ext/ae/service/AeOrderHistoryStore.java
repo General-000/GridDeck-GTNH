@@ -1,14 +1,7 @@
 package com.general000.griddeck.ext.ae.service;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.io.Reader;
-import java.io.Writer;
 import java.lang.reflect.Type;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedList;
@@ -16,6 +9,7 @@ import java.util.List;
 
 import org.apache.logging.log4j.Logger;
 
+import com.general000.griddeck.core.util.AtomicJsonStore;
 import com.general000.griddeck.ext.ae.model.AeOrderRecord;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
@@ -77,9 +71,9 @@ public final class AeOrderHistoryStore {
     }
 
     private void load() {
-        if (!file.isFile()) return;
-        try (Reader r = new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8)) {
-            List<AeOrderRecord> loaded = GSON.fromJson(r, LIST_TYPE);
+        if (file == null) return;
+        try {
+            List<AeOrderRecord> loaded = AtomicJsonStore.readJsonWithFallback(file, LIST_TYPE, GSON);
             if (loaded != null) {
                 records.clear();
                 for (AeOrderRecord item : loaded) {
@@ -97,40 +91,13 @@ public final class AeOrderHistoryStore {
     }
 
     private void save() {
-        File parent = file.getParentFile();
-        if (parent != null && !parent.exists()) {
-            parent.mkdirs();
-        }
-        File tmp = new File(parent, file.getName() + ".tmp");
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(tmp), StandardCharsets.UTF_8)) {
-            GSON.toJson(records, LIST_TYPE, w);
+        if (file == null) return;
+        try {
+            AtomicJsonStore.writeJsonAtomic(file, records, GSON, true);
         } catch (Exception e) {
             if (log != null) {
-                log.warn("[ext.ae] Failed to write order-history.json.tmp: {}", e.getMessage());
+                log.warn("[ext.ae] Failed to save order-history.json: {}", e.getMessage());
             }
-            return;
-        }
-        if (file.exists() && !file.delete()) {
-            // Windows fallback: overwrite directly if delete fails
-            try (Writer w = new OutputStreamWriter(new FileOutputStream(file), StandardCharsets.UTF_8)) {
-                GSON.toJson(records, LIST_TYPE, w);
-            } catch (Exception e) {
-                if (log != null) {
-                    log.warn("[ext.ae] Failed to overwrite order-history.json: {}", e.getMessage());
-                }
-            }
-            tmp.delete();
-            return;
-        }
-        if (!tmp.renameTo(file)) {
-            try (Writer w = new OutputStreamWriter(new FileOutputStream(file), StandardCharsets.UTF_8)) {
-                GSON.toJson(records, LIST_TYPE, w);
-            } catch (Exception e) {
-                if (log != null) {
-                    log.warn("[ext.ae] Failed to finalize order-history.json: {}", e.getMessage());
-                }
-            }
-            tmp.delete();
         }
     }
 }

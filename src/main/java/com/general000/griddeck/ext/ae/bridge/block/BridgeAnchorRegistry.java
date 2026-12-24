@@ -1,18 +1,10 @@
 package com.general000.griddeck.ext.ae.bridge.block;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.io.Reader;
-import java.io.Writer;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Type;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.IdentityHashMap;
@@ -26,12 +18,15 @@ import java.util.function.Supplier;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldServer;
-import net.minecraft.world.chunk.Chunk;
 import net.minecraftforge.common.DimensionManager;
 import net.minecraftforge.common.util.ForgeDirection;
 
 import org.apache.logging.log4j.Logger;
 
+import com.general000.griddeck.core.util.AtomicJsonStore;
+import com.general000.griddeck.core.util.ExtReflectUtil;
+import com.general000.griddeck.core.util.LoadedChunkTeScanner;
+import com.general000.griddeck.ext.ae.service.AeGuard;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.reflect.TypeToken;
@@ -48,10 +43,11 @@ import appeng.api.util.IReadOnlyCollection;
  * <ul>
  *   <li>Dual-side mode: physical {@link TileAeBridge} blocks placed in the world.</li>
  *   <li>{@code compat.serverOnlyMode = true}: anchorless discovery via AE2 {@code TickHandler.INSTANCE.getGridList()}
- *       (primary, O(grids)) with fallback scan of already-loaded chunk {@code chunkTileEntityMap} (which includes
- *       non-ticking {@code AEBaseTile} blocks excluded from {@code World.loadedTileEntityList}), deduplicated by
- *       {@link IGrid} instance ({@link ServerOnlyAeAnchor}), with persisted custom aliases in
- *       {@code <dataDir>/ae-virtual-names.json}.</li>
+ *       (primary, O(grids)) with fallback scan of already-loaded chunks via {@link LoadedChunkTeScanner} ONLY when
+ *       {@code TickHandler.getGridList()} reflection is unavailable (with >= 30s empty-world backoff).</li>
+ *   <li>Atomic immutable map swap guarantees zero transient empty-map window during refresh.</li>
+ *   <li>Prefers stable AE2 {@code IGridStorage.getID()} ({@code "auto_g_<id>"}) with controller resolution via
+ *       {@code grid.getMachines(TileController.class)} and automatic coordinate alias resolution.</li>
  * </ul>
  */
 public final class BridgeAnchorRegistry {
@@ -60,18 +56,25 @@ public final class BridgeAnchorRegistry {
     public static final int MAX_VIRTUAL_NETWORKS = 64;
     private static final int MAX_NODES_PER_GRID_PICK = 512;
     private static final long DISCOVERY_COOLDOWN_MS = 2_000L;
+    private static final long FORCE_DISCOVERY_COOLDOWN_MS = 2_000L;
+    private static final long EMPTY_CHUNK_SCAN_BACKOFF_MS = 30_000L;
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    private static final Type NAMES_MAP_TYPE = new TypeToken<Map<String, String>>() {}.getType();
     private static final Object NAMES_LOCK = new Object();
+    private static final Object REFRESH_LOCK = new Object();
 
     private static final Map<String, TileAeBridge> ANCHORS = new ConcurrentHashMap<String, TileAeBridge>();
-    private static final Map<String, AeNetworkAnchor> VIRTUAL_ANCHORS = new ConcurrentHashMap<String, AeNetworkAnchor>();
+    private static volatile Map<String, AeNetworkAnchor> virtualAnchors = Collections.emptyMap();
+    private static volatile Map<String, String> virtualAliases = Collections.emptyMap();
     private static final Map<String, String> VIRTUAL_NAMES = new ConcurrentHashMap<String, String>();
 
     private static volatile boolean serverOnlyDiscoveryEnabled = false;
     private static volatile File virtualNamesFile = null;
     private static volatile Logger logger = null;
     private static volatile long lastDiscoveryMs = 0L;
+    private static volatile long lastForceDiscoveryMs = 0L;
+    private static volatile long lastEmptyChunkScanMs = 0L;
     private static volatile Supplier<List<AeNetworkAnchor>> testVirtualScanner = null;
 
     // Cached reflection handles for appeng.hooks.TickHandler.INSTANCE.getGridList()
@@ -85,10 +88,15 @@ public final class BridgeAnchorRegistry {
      * Enables or disables anchorless world-scan AE2 discovery (invoked from {@code AeExtension.onEnable}).
      */
     public static void configureServerOnlyMode(boolean enabled, File dataDir, Logger log) {
-        serverOnlyDiscoveryEnabled = enabled;
-        logger = log;
-        lastDiscoveryMs = 0L;
-        VIRTUAL_ANCHORS.clear();
+        synchronized (REFRESH_LOCK) {
+            serverOnlyDiscoveryEnabled = enabled;
+            logger = log;
+            lastDiscoveryMs = 0L;
+            lastForceDiscoveryMs = 0L;
+            lastEmptyChunkScanMs = 0L;
+            virtualAnchors = Collections.emptyMap();
+            virtualAliases = Collections.emptyMap();
+        }
         VIRTUAL_NAMES.clear();
         virtualNamesFile = (enabled && dataDir != null) ? new File(dataDir, "ae-virtual-names.json") : null;
         if (enabled && virtualNamesFile != null) {
@@ -102,9 +110,14 @@ public final class BridgeAnchorRegistry {
 
     /** Test-only hook allowing pure-Java JUnit verification of serverOnly discovery without MinecraftServer. */
     public static void setVirtualScannerForTest(Supplier<List<AeNetworkAnchor>> scanner) {
-        testVirtualScanner = scanner;
-        lastDiscoveryMs = 0L;
-        VIRTUAL_ANCHORS.clear();
+        synchronized (REFRESH_LOCK) {
+            testVirtualScanner = scanner;
+            lastDiscoveryMs = 0L;
+            lastForceDiscoveryMs = 0L;
+            lastEmptyChunkScanMs = 0L;
+            virtualAnchors = Collections.emptyMap();
+            virtualAliases = Collections.emptyMap();
+        }
     }
 
     public static void register(TileAeBridge tile) {
@@ -128,17 +141,27 @@ public final class BridgeAnchorRegistry {
             }
         }
         if (serverOnlyDiscoveryEnabled) {
-            AeNetworkAnchor virt = VIRTUAL_ANCHORS.get(bridgeId);
+            AeNetworkAnchor virt = lookupVirtual(bridgeId);
             if (virt != null && virt.getActiveGrid() != null) {
                 return virt;
             }
             refreshVirtualAnchorsIfNeeded(true);
-            virt = VIRTUAL_ANCHORS.get(bridgeId);
+            virt = lookupVirtual(bridgeId);
             if (virt != null && virt.getActiveGrid() != null) {
                 return virt;
             }
         }
         return null;
+    }
+
+    private static AeNetworkAnchor lookupVirtual(String bridgeId) {
+        Map<String, AeNetworkAnchor> snap = virtualAnchors;
+        AeNetworkAnchor direct = snap.get(bridgeId);
+        if (direct != null) {
+            return direct;
+        }
+        String aliasTarget = virtualAliases.get(bridgeId);
+        return aliasTarget != null ? snap.get(aliasTarget) : null;
     }
 
     public static List<AeNetworkAnchor> listAll() {
@@ -157,7 +180,8 @@ public final class BridgeAnchorRegistry {
         }
         if (serverOnlyDiscoveryEnabled) {
             refreshVirtualAnchorsIfNeeded(false);
-            List<AeNetworkAnchor> vList = new ArrayList<AeNetworkAnchor>(VIRTUAL_ANCHORS.values());
+            Map<String, AeNetworkAnchor> snap = virtualAnchors;
+            List<AeNetworkAnchor> vList = new ArrayList<AeNetworkAnchor>(snap.values());
             Collections.sort(vList, new Comparator<AeNetworkAnchor>() {
                 @Override
                 public int compare(AeNetworkAnchor a, AeNetworkAnchor b) {
@@ -168,7 +192,6 @@ public final class BridgeAnchorRegistry {
                 if (v == null) continue;
                 IGrid g = v.getActiveGrid();
                 if (g == null) {
-                    VIRTUAL_ANCHORS.remove(v.getBridgeId(), v);
                     continue;
                 }
                 if (coveredGrids.containsKey(g)) {
@@ -182,17 +205,22 @@ public final class BridgeAnchorRegistry {
     }
 
     public static int getVirtualAnchorCount() {
-        return VIRTUAL_ANCHORS.size();
+        return virtualAnchors.size();
     }
 
     public static void clear() {
         ANCHORS.clear();
-        VIRTUAL_ANCHORS.clear();
+        synchronized (REFRESH_LOCK) {
+            virtualAnchors = Collections.emptyMap();
+            virtualAliases = Collections.emptyMap();
+            serverOnlyDiscoveryEnabled = false;
+            testVirtualScanner = null;
+            lastDiscoveryMs = 0L;
+            lastForceDiscoveryMs = 0L;
+            lastEmptyChunkScanMs = 0L;
+        }
         VIRTUAL_NAMES.clear();
-        serverOnlyDiscoveryEnabled = false;
         virtualNamesFile = null;
-        testVirtualScanner = null;
-        lastDiscoveryMs = 0L;
     }
 
     public static String getVirtualCustomName(String bridgeId) {
@@ -240,6 +268,10 @@ public final class BridgeAnchorRegistry {
 
     public static String formatVirtualBridgeId(int dim, int x, int y, int z) {
         return "auto_" + dim + "_" + x + "_" + y + "_" + z;
+    }
+
+    public static String formatStableVirtualBridgeId(long storageId) {
+        return "auto_g_" + storageId;
     }
 
     /**
@@ -300,6 +332,7 @@ public final class BridgeAnchorRegistry {
     }
 
     private static final class GridCandidate {
+        IGrid grid;
         IGridNode node;
         TileEntity te;
         IGridHost host;
@@ -314,265 +347,340 @@ public final class BridgeAnchorRegistry {
     }
 
     private static void refreshVirtualAnchorsIfNeeded(boolean force) {
-        long now = System.currentTimeMillis();
-        if (!force && lastDiscoveryMs > 0L && (now - lastDiscoveryMs) < DISCOVERY_COOLDOWN_MS) {
-            return;
-        }
-        lastDiscoveryMs = now;
+        synchronized (REFRESH_LOCK) {
+            long now = System.currentTimeMillis();
+            if (force) {
+                if (lastForceDiscoveryMs > 0L && (now - lastForceDiscoveryMs) < FORCE_DISCOVERY_COOLDOWN_MS) {
+                    return;
+                }
+                lastForceDiscoveryMs = now;
+            } else {
+                if (lastDiscoveryMs > 0L && (now - lastDiscoveryMs) < DISCOVERY_COOLDOWN_MS) {
+                    return;
+                }
+            }
+            lastDiscoveryMs = now;
 
-        Supplier<List<AeNetworkAnchor>> injected = testVirtualScanner;
-        if (injected != null) {
-            List<AeNetworkAnchor> discovered = injected.get();
-            Map<String, AeNetworkAnchor> next = new LinkedHashMap<String, AeNetworkAnchor>();
-            if (discovered != null) {
-                for (AeNetworkAnchor a : discovered) {
-                    if (a != null && a.getBridgeId() != null) {
-                        next.put(a.getBridgeId(), a);
+            Supplier<List<AeNetworkAnchor>> injected = testVirtualScanner;
+            if (injected != null) {
+                List<AeNetworkAnchor> discovered = injected.get();
+                Map<String, AeNetworkAnchor> next = new LinkedHashMap<String, AeNetworkAnchor>();
+                if (discovered != null) {
+                    for (AeNetworkAnchor a : discovered) {
+                        if (a != null && a.getBridgeId() != null) {
+                            next.put(a.getBridgeId(), a);
+                        }
+                    }
+                }
+                virtualAnchors = Collections.unmodifiableMap(next);
+                virtualAliases = Collections.emptyMap();
+                return;
+            }
+
+            IdentityHashMap<IGrid, GridCandidate> byGrid = new IdentityHashMap<IGrid, GridCandidate>();
+
+            // 1. Primary O(grids) discovery via AE2 TickHandler.INSTANCE.getGridList()
+            boolean tickHandlerOk = discoverViaAe2TickHandler(byGrid);
+
+            // 2. Fallback scan of already-loaded chunks ONLY if TickHandler handle is unavailable
+            //    (with >= 30s empty-world backoff to prevent repeating 25k TE scans on AE-empty worlds).
+            if (!tickHandlerOk) {
+                if (lastEmptyChunkScanMs == 0L || (now - lastEmptyChunkScanMs) >= EMPTY_CHUNK_SCAN_BACKOFF_MS) {
+                    discoverViaLoadedChunks(byGrid);
+                    if (byGrid.isEmpty()) {
+                        lastEmptyChunkScanMs = now;
+                    } else {
+                        lastEmptyChunkScanMs = 0L;
                     }
                 }
             }
-            VIRTUAL_ANCHORS.clear();
-            VIRTUAL_ANCHORS.putAll(next);
-            return;
+
+            Map<String, AeNetworkAnchor> next = new LinkedHashMap<String, AeNetworkAnchor>();
+            Map<String, String> nextAliases = new LinkedHashMap<String, String>();
+            for (GridCandidate cand : byGrid.values()) {
+                String coordId = formatVirtualBridgeId(cand.dim, cand.x, cand.y, cand.z);
+                long storageId = resolveGridStorageId(cand.grid);
+                String id = storageId > 0L ? formatStableVirtualBridgeId(storageId) : coordId;
+                if (next.containsKey(id)) {
+                    id = coordId;
+                }
+                if (!id.equals(coordId)) {
+                    nextAliases.put(coordId, id);
+                }
+                next.put(id, new ServerOnlyAeAnchor(
+                    id, coordId, cand.node, cand.te, cand.host, cand.side, cand.world,
+                    cand.dim, cand.x, cand.y, cand.z, cand.label));
+            }
+            // Atomic immutable swap: zero transient empty-map window for concurrent readers!
+            virtualAnchors = Collections.unmodifiableMap(next);
+            virtualAliases = Collections.unmodifiableMap(nextAliases);
         }
+    }
 
-        IdentityHashMap<IGrid, GridCandidate> byGrid = new IdentityHashMap<IGrid, GridCandidate>();
-
-        // 1. Primary O(grids) discovery via AE2 TickHandler.INSTANCE.getGridList()
-        discoverViaAe2TickHandler(byGrid);
-
-        // 2. Fallback scan of already-loaded chunk TileEntity maps (catches non-ticking AEBaseTile!)
-        if (byGrid.isEmpty()) {
-            discoverViaLoadedChunks(byGrid);
+    private static long resolveGridStorageId(IGrid grid) {
+        if (grid == null) {
+            return -1L;
         }
-
-        Map<String, AeNetworkAnchor> next = new LinkedHashMap<String, AeNetworkAnchor>();
-        for (GridCandidate cand : byGrid.values()) {
-            String id = formatVirtualBridgeId(cand.dim, cand.x, cand.y, cand.z);
-            next.put(id, new ServerOnlyAeAnchor(
-                id, cand.node, cand.te, cand.host, cand.side, cand.world,
-                cand.dim, cand.x, cand.y, cand.z, cand.label));
+        try {
+            Method mStorage = ExtReflectUtil.findMethod(grid.getClass(), "getMyStorage");
+            if (mStorage == null) {
+                return -1L;
+            }
+            Object storage = mStorage.invoke(grid);
+            if (storage == null) {
+                return -1L;
+            }
+            Method mId = ExtReflectUtil.findMethod(storage.getClass(), "getID");
+            if (mId == null) {
+                return -1L;
+            }
+            Object idObj = mId.invoke(storage);
+            if (idObj instanceof Number) {
+                return ((Number) idObj).longValue();
+            }
+        } catch (Throwable t) {
+            AeGuard.warnOnce(logger, "anchor.gridStorageId", "IGrid.getMyStorage().getID() failed", t);
         }
-        VIRTUAL_ANCHORS.clear();
-        VIRTUAL_ANCHORS.putAll(next);
+        return -1L;
     }
 
     private static void probeAe2TickHandler() {
         if (tickHandlerProbed) return;
         tickHandlerProbed = true;
         try {
-            Class<?> cls = Class.forName("appeng.hooks.TickHandler");
-            Field fInst = cls.getField("INSTANCE");
-            Object inst = fInst.get(null);
-            Method mList = cls.getMethod("getGridList");
+            Class<?> cls = ExtReflectUtil.loadClass("appeng.hooks.TickHandler");
+            if (cls == null) {
+                return;
+            }
+            Field fInst = ExtReflectUtil.findField(cls, "INSTANCE");
+            Object inst = fInst != null ? fInst.get(null) : null;
+            Method mList = ExtReflectUtil.findMethod(cls, "getGridList");
             if (inst != null && mList != null) {
                 tickHandlerInstance = inst;
                 tickHandlerGetGridList = mList;
             }
         } catch (Throwable t) {
-            if (logger != null) {
-                logger.debug("[ext.ae] TickHandler.INSTANCE.getGridList() unavailable, using chunk scan fallback: {}",
-                    t.getMessage());
-            }
+            AeGuard.warnOnce(logger, "anchor.tickHandlerProbe", "TickHandler.INSTANCE.getGridList() probe failed", t);
         }
     }
 
-    private static void discoverViaAe2TickHandler(IdentityHashMap<IGrid, GridCandidate> byGrid) {
+    /**
+     * @return {@code true} if {@code TickHandler.INSTANCE.getGridList()} succeeded (even when 0 grids exist);
+     *         {@code false} only when the reflection handle is unavailable or failed.
+     */
+    @SuppressWarnings({ "rawtypes", "unchecked" })
+    private static boolean discoverViaAe2TickHandler(IdentityHashMap<IGrid, GridCandidate> byGrid) {
         probeAe2TickHandler();
         if (tickHandlerInstance == null || tickHandlerGetGridList == null) {
-            return;
+            return false;
         }
         Object rawIterable;
         try {
             rawIterable = tickHandlerGetGridList.invoke(tickHandlerInstance);
         } catch (Throwable t) {
-            return;
+            AeGuard.warnOnce(logger, "anchor.tickHandlerInvoke", "TickHandler.getGridList() invoke failed", t);
+            return false;
         }
         if (!(rawIterable instanceof Iterable)) {
-            return;
+            return false;
         }
-        List<Object> gridSnapshot = new ArrayList<Object>();
+        List<IGrid> gridSnapshot = new ArrayList<IGrid>();
         try {
             for (Object g : (Iterable<?>) rawIterable) {
                 if (g instanceof IGrid) {
-                    gridSnapshot.add(g);
+                    gridSnapshot.add((IGrid) g);
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            AeGuard.warnOnce(logger, "anchor.tickHandlerIter", "TickHandler.getGridList() iteration failed", t);
+            return false;
+        }
 
+        Class<?> controllerCls = ExtReflectUtil.loadClass("appeng.tile.networking.TileController");
         for (int gi = 0; gi < gridSnapshot.size() && byGrid.size() < MAX_VIRTUAL_NETWORKS; gi++) {
-            IGrid grid = (IGrid) gridSnapshot.get(gi);
+            IGrid grid = gridSnapshot.get(gi);
             if (grid == null || byGrid.containsKey(grid)) continue;
-            IReadOnlyCollection<IGridNode> nodes;
-            try {
-                nodes = grid.getNodes();
-            } catch (Throwable ignored) {
-                continue;
-            }
-            if (nodes == null || nodes.isEmpty()) continue;
 
             GridCandidate best = null;
-            int inspected = 0;
-            for (IGridNode node : nodes) {
-                if (inspected >= MAX_NODES_PER_GRID_PICK) break;
-                if (node == null) continue;
-                inspected++;
 
-                IGridHost host;
-                IGridBlock gb;
+            // Prefer direct controller lookup via grid.getMachines(TileController.class) so large (>512 node)
+            // networks always discover their canonical ME Controller deterministically!
+            if (controllerCls != null && IGridHost.class.isAssignableFrom(controllerCls)) {
                 try {
-                    host = node.getMachine();
-                    gb = node.getGridBlock();
-                } catch (Throwable ignored) {
-                    continue;
-                }
-                if (host == null || gb == null) continue;
-
-                DimensionalCoord loc;
-                try {
-                    loc = gb.getLocation();
-                } catch (Throwable ignored) {
-                    continue;
-                }
-                World world = loc != null ? loc.getWorld() : node.getWorld();
-                if (world == null || world.isRemote || world.provider == null) continue;
-                TileEntity te = (host instanceof TileEntity) ? (TileEntity) host : null;
-                if (te != null && (te.isInvalid() || te.getWorldObj() == null)) continue;
-
-                int dim = world.provider.dimensionId;
-                int x = loc != null ? loc.x : (te != null ? te.xCoord : 0);
-                int y = loc != null ? loc.y : (te != null ? te.yCoord : 0);
-                int z = loc != null ? loc.z : (te != null ? te.zCoord : 0);
-                int score = scoreHostClassName(host.getClass().getSimpleName());
-
-                if (best == null || isBetterCandidate(
-                    score, dim, x, y, z,
-                    best.score, best.dim, best.x, best.y, best.z)) {
-                    GridCandidate cand = new GridCandidate();
-                    cand.node = node;
-                    cand.te = te;
-                    cand.host = host;
-                    cand.side = ForgeDirection.UNKNOWN;
-                    cand.world = world;
-                    cand.score = score;
-                    cand.dim = dim;
-                    cand.x = x;
-                    cand.y = y;
-                    cand.z = z;
-                    cand.label = score >= 4 ? "ME 控制器网络" : "AE2 自动发现网络";
-                    best = cand;
+                    Object rawControllers = grid.getMachines((Class) controllerCls);
+                    if (rawControllers instanceof Iterable) {
+                        for (Object obj : (Iterable<?>) rawControllers) {
+                            if (obj instanceof IGridNode) {
+                                best = considerGridNode(grid, (IGridNode) obj, best);
+                            }
+                        }
+                    }
+                } catch (Throwable t) {
+                    AeGuard.warnOnce(logger, "anchor.getMachines", "IGrid.getMachines(TileController) failed", t);
                 }
             }
+
+            if (best == null) {
+                IReadOnlyCollection<IGridNode> nodes;
+                try {
+                    nodes = grid.getNodes();
+                } catch (Throwable t) {
+                    AeGuard.warnOnce(logger, "anchor.getNodes", "IGrid.getNodes() failed", t);
+                    continue;
+                }
+                if (nodes == null || nodes.isEmpty()) continue;
+
+                int inspected = 0;
+                for (IGridNode node : nodes) {
+                    if (inspected >= MAX_NODES_PER_GRID_PICK) break;
+                    if (node == null) continue;
+                    inspected++;
+                    best = considerGridNode(grid, node, best);
+                }
+            }
+
             if (best != null) {
                 byGrid.put(grid, best);
             }
         }
+        return true;
     }
 
-    @SuppressWarnings("unchecked")
+    private static GridCandidate considerGridNode(IGrid grid, IGridNode node, GridCandidate best) {
+        if (node == null) {
+            return best;
+        }
+        IGridHost host;
+        IGridBlock gb;
+        try {
+            host = node.getMachine();
+            gb = node.getGridBlock();
+        } catch (Throwable t) {
+            AeGuard.warnOnce(logger, "anchor.nodeMachine", "IGridNode.getMachine()/getGridBlock() failed", t);
+            return best;
+        }
+        if (host == null || gb == null) return best;
+
+        DimensionalCoord loc;
+        try {
+            loc = gb.getLocation();
+        } catch (Throwable t) {
+            AeGuard.warnOnce(logger, "anchor.nodeLocation", "IGridBlock.getLocation() failed", t);
+            return best;
+        }
+        World world = loc != null ? loc.getWorld() : node.getWorld();
+        if (world == null || world.isRemote || world.provider == null) return best;
+        TileEntity te = (host instanceof TileEntity) ? (TileEntity) host : null;
+        if (te != null && (te.isInvalid() || te.getWorldObj() == null)) return best;
+
+        int dim = world.provider.dimensionId;
+        int x = loc != null ? loc.x : (te != null ? te.xCoord : 0);
+        int y = loc != null ? loc.y : (te != null ? te.yCoord : 0);
+        int z = loc != null ? loc.z : (te != null ? te.zCoord : 0);
+        int score = scoreHostClassName(host.getClass().getSimpleName());
+
+        if (best == null || isBetterCandidate(
+            score, dim, x, y, z,
+            best.score, best.dim, best.x, best.y, best.z)) {
+            GridCandidate cand = new GridCandidate();
+            cand.grid = grid;
+            cand.node = node;
+            cand.te = te;
+            cand.host = host;
+            cand.side = ForgeDirection.UNKNOWN;
+            cand.world = world;
+            cand.score = score;
+            cand.dim = dim;
+            cand.x = x;
+            cand.y = y;
+            cand.z = z;
+            cand.label = score >= 4 ? "ME 控制器网络" : "AE2 自动发现网络";
+            return cand;
+        }
+        return best;
+    }
+
     private static void discoverViaLoadedChunks(IdentityHashMap<IGrid, GridCandidate> byGrid) {
         WorldServer[] worlds;
         try {
             worlds = DimensionManager.getWorlds();
         } catch (Throwable t) {
+            AeGuard.warnOnce(logger, "anchor.dimWorlds", "DimensionManager.getWorlds() failed", t);
             return;
         }
         if (worlds == null || worlds.length == 0) {
             return;
         }
 
-        int scanned = 0;
-        for (int wi = 0; wi < worlds.length && scanned < MAX_SCAN_TES; wi++) {
-            WorldServer ws = worlds[wi];
-            if (ws == null || ws.provider == null || ws.theChunkProviderServer == null) continue;
-            int dim = ws.provider.dimensionId;
-            List<Object> loadedChunks;
-            try {
-                Collection<?> rawChunks = ws.theChunkProviderServer.loadedChunks;
-                if (rawChunks == null || rawChunks.isEmpty()) continue;
-                loadedChunks = new ArrayList<Object>(rawChunks);
-            } catch (Throwable ignored) {
+        LoadedChunkTeScanner.ScanResult scan = LoadedChunkTeScanner.scanWorlds(
+            worlds, MAX_SCAN_TES, te -> te instanceof IGridHost);
+
+        for (TileEntity te : scan.tiles) {
+            if (te == null || te.isInvalid() || te.getWorldObj() == null || te.getWorldObj().provider == null) {
                 continue;
             }
-            for (int ci = 0; ci < loadedChunks.size() && scanned < MAX_SCAN_TES; ci++) {
-                Object rawChunk = loadedChunks.get(ci);
-                if (!(rawChunk instanceof Chunk)) continue;
-                Chunk chunk = (Chunk) rawChunk;
-                if (chunk.chunkTileEntityMap == null || chunk.chunkTileEntityMap.isEmpty()) continue;
-                Collection<Object> chunkTes;
-                try {
-                    chunkTes = new ArrayList<Object>(chunk.chunkTileEntityMap.values());
-                } catch (Throwable ignored) {
+            int dim = te.getWorldObj().provider.dimensionId;
+            IGridHost host = (IGridHost) te;
+            ForgeDirection foundSide = ForgeDirection.UNKNOWN;
+            IGridNode node = null;
+            try {
+                node = host.getGridNode(ForgeDirection.UNKNOWN);
+                if (node == null) {
+                    for (ForgeDirection dir : ForgeDirection.VALID_DIRECTIONS) {
+                        node = host.getGridNode(dir);
+                        if (node != null) {
+                            foundSide = dir;
+                            break;
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                AeGuard.warnOnce(logger, "anchor.hostGridNode", "IGridHost.getGridNode() failed", t);
+                continue;
+            }
+            if (node == null) continue;
+
+            IGrid grid;
+            try {
+                grid = node.getGrid();
+            } catch (Throwable t) {
+                AeGuard.warnOnce(logger, "anchor.nodeGrid", "IGridNode.getGrid() failed", t);
+                continue;
+            }
+            if (grid == null) continue;
+
+            int score = scoreHostClassName(te.getClass().getSimpleName());
+            GridCandidate existing = byGrid.get(grid);
+            if (existing == null || isBetterCandidate(
+                score, dim, te.xCoord, te.yCoord, te.zCoord,
+                existing.score, existing.dim, existing.x, existing.y, existing.z)) {
+                if (existing == null && byGrid.size() >= MAX_VIRTUAL_NETWORKS) {
                     continue;
                 }
-                for (Object raw : chunkTes) {
-                    if (scanned >= MAX_SCAN_TES) break;
-                    scanned++;
-                    if (!(raw instanceof TileEntity) || !(raw instanceof IGridHost)) continue;
-                    TileEntity te = (TileEntity) raw;
-                    if (te.isInvalid() || te.getWorldObj() == null) continue;
-
-                    IGridHost host = (IGridHost) raw;
-                    ForgeDirection foundSide = ForgeDirection.UNKNOWN;
-                    IGridNode node = null;
-                    try {
-                        node = host.getGridNode(ForgeDirection.UNKNOWN);
-                        if (node == null) {
-                            for (ForgeDirection dir : ForgeDirection.VALID_DIRECTIONS) {
-                                node = host.getGridNode(dir);
-                                if (node != null) {
-                                    foundSide = dir;
-                                    break;
-                                }
-                            }
-                        }
-                    } catch (Throwable ignored) {
-                        continue;
-                    }
-                    if (node == null) continue;
-
-                    IGrid grid;
-                    try {
-                        grid = node.getGrid();
-                    } catch (Throwable ignored) {
-                        continue;
-                    }
-                    if (grid == null) continue;
-
-                    int score = scoreHostClassName(te.getClass().getSimpleName());
-                    GridCandidate existing = byGrid.get(grid);
-                    if (existing == null || isBetterCandidate(
-                        score, dim, te.xCoord, te.yCoord, te.zCoord,
-                        existing.score, existing.dim, existing.x, existing.y, existing.z)) {
-                        if (existing == null && byGrid.size() >= MAX_VIRTUAL_NETWORKS) {
-                            continue;
-                        }
-                        GridCandidate cand = new GridCandidate();
-                        cand.node = node;
-                        cand.te = te;
-                        cand.host = host;
-                        cand.side = foundSide;
-                        cand.world = te.getWorldObj();
-                        cand.score = score;
-                        cand.dim = dim;
-                        cand.x = te.xCoord;
-                        cand.y = te.yCoord;
-                        cand.z = te.zCoord;
-                        cand.label = score >= 4 ? "ME 控制器网络" : "AE2 自动发现网络";
-                        byGrid.put(grid, cand);
-                    }
-                }
+                GridCandidate cand = new GridCandidate();
+                cand.grid = grid;
+                cand.node = node;
+                cand.te = te;
+                cand.host = host;
+                cand.side = foundSide;
+                cand.world = te.getWorldObj();
+                cand.score = score;
+                cand.dim = dim;
+                cand.x = te.xCoord;
+                cand.y = te.yCoord;
+                cand.z = te.zCoord;
+                cand.label = score >= 4 ? "ME 控制器网络" : "AE2 自动发现网络";
+                byGrid.put(grid, cand);
             }
         }
     }
 
     private static void loadVirtualNames() {
         File f = virtualNamesFile;
-        if (f == null || !f.isFile()) return;
+        if (f == null) return;
         synchronized (NAMES_LOCK) {
-            try (Reader r = new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8)) {
-                Type mapType = new TypeToken<Map<String, String>>() {}.getType();
-                Map<String, String> loaded = GSON.fromJson(r, mapType);
+            try {
+                Map<String, String> loaded = AtomicJsonStore.readJsonWithFallback(f, NAMES_MAP_TYPE, GSON);
                 if (loaded != null) {
                     VIRTUAL_NAMES.clear();
                     for (Map.Entry<String, String> e : loaded.entrySet()) {
@@ -582,9 +690,7 @@ public final class BridgeAnchorRegistry {
                     }
                 }
             } catch (Throwable t) {
-                if (logger != null) {
-                    logger.warn("[ext.ae] Failed loading ae-virtual-names.json: {}", t.getMessage());
-                }
+                AeGuard.warnOnce(logger, "anchor.loadNames", "Failed loading ae-virtual-names.json", t);
             }
         }
     }
@@ -593,15 +699,9 @@ public final class BridgeAnchorRegistry {
         File f = virtualNamesFile;
         if (f == null) return;
         try {
-            File parent = f.getParentFile();
-            if (parent != null && !parent.exists()) parent.mkdirs();
-            try (Writer w = new OutputStreamWriter(new FileOutputStream(f), StandardCharsets.UTF_8)) {
-                GSON.toJson(new LinkedHashMap<String, String>(VIRTUAL_NAMES), w);
-            }
+            AtomicJsonStore.writeJsonAtomic(f, new LinkedHashMap<String, String>(VIRTUAL_NAMES), GSON, true);
         } catch (Throwable t) {
-            if (logger != null) {
-                logger.warn("[ext.ae] Failed saving ae-virtual-names.json: {}", t.getMessage());
-            }
+            AeGuard.warnOnce(logger, "anchor.saveNames", "Failed saving ae-virtual-names.json", t);
         }
     }
 }

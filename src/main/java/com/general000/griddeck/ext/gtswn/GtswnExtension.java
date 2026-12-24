@@ -4,9 +4,11 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Set;
 
+import com.general000.griddeck.core.spi.AccessMode;
 import com.general000.griddeck.core.spi.ExtensionMessageHandler;
 import com.general000.griddeck.core.spi.GridDeckContext;
 import com.general000.griddeck.core.spi.GridDeckExtension;
+import com.general000.griddeck.core.util.JsonParams;
 import com.general000.griddeck.ext.gtswn.bridge.GtswnBridge;
 import com.general000.griddeck.ext.gtswn.bridge.GtswnReflectBridge;
 import com.general000.griddeck.ext.gtswn.service.GtswnService;
@@ -50,7 +52,7 @@ public final class GtswnExtension implements GridDeckExtension {
 
     @Override
     public String version() {
-        return "1.0.0";
+        return "2.6.0";
     }
 
     @Override
@@ -95,41 +97,41 @@ public final class GtswnExtension implements GridDeckExtension {
         final GtswnService svc = this.service;
 
         // ext.gtswn.overview
-        ctx.registerHandler("overview", new ExtensionMessageHandler() {
+        ctx.registerHandler("overview", AccessMode.READ_ONLY, new ExtensionMessageHandler() {
             @Override
             public Object handle(String sid, String user, boolean op, JsonElement payload) {
-                JsonObject obj = asObj(payload);
-                String owner = str(obj, "owner");
-                String uuid = str(obj, "uuid");
-                int historyLimit = intVal(obj, "historyLimit", GtswnService.DEFAULT_HISTORY_LIMIT);
-                return svc.getOverview(user, owner, uuid, historyLimit);
+                JsonObject obj = JsonParams.asObj(payload);
+                String owner = JsonParams.str(obj, "owner");
+                String uuid = JsonParams.str(obj, "uuid");
+                int historyLimit = JsonParams.intVal(obj, "historyLimit", GtswnService.DEFAULT_HISTORY_LIMIT);
+                return svc.getOverview(sid, user, op, owner, uuid, historyLimit);
             }
         });
 
         // ext.gtswn.devices
-        ctx.registerHandler("devices", new ExtensionMessageHandler() {
+        ctx.registerHandler("devices", AccessMode.READ_ONLY, new ExtensionMessageHandler() {
             @Override
             public Object handle(String sid, String user, boolean op, JsonElement payload) {
-                JsonObject obj = asObj(payload);
-                String query = str(obj, "query");
-                String stateFilter = str(obj, "stateFilter");
-                int limit = intVal(obj, "limit", GtswnService.MAX_DEVICES_RETURN);
-                return svc.listDevices(query, stateFilter, limit);
+                JsonObject obj = JsonParams.asObj(payload);
+                String query = JsonParams.str(obj, "query");
+                String stateFilter = JsonParams.str(obj, "stateFilter");
+                int limit = JsonParams.intVal(obj, "limit", GtswnService.MAX_DEVICES_RETURN);
+                return svc.listDevices(sid, user, op, query, stateFilter, limit);
             }
         });
 
         // ext.gtswn.quantum
-        ctx.registerHandler("quantum", new ExtensionMessageHandler() {
+        ctx.registerHandler("quantum", AccessMode.READ_ONLY, new ExtensionMessageHandler() {
             @Override
             public Object handle(String sid, String user, boolean op, JsonElement payload) {
-                JsonObject obj = asObj(payload);
-                int nodeLimit = intVal(obj, "nodeLimit", GtswnService.DEFAULT_NODE_LIMIT);
-                return svc.getQuantumAndNodes(nodeLimit);
+                JsonObject obj = JsonParams.asObj(payload);
+                int nodeLimit = JsonParams.intVal(obj, "nodeLimit", GtswnService.DEFAULT_NODE_LIMIT);
+                return svc.getQuantumAndNodes(sid, user, op, nodeLimit);
             }
         });
 
         // ext.gtswn.safety (read-only status)
-        ctx.registerHandler("safety", new ExtensionMessageHandler() {
+        ctx.registerHandler("safety", AccessMode.READ_ONLY, new ExtensionMessageHandler() {
             @Override
             public Object handle(String sid, String user, boolean op, JsonElement payload) {
                 return svc.getSafetyStatus();
@@ -137,15 +139,15 @@ public final class GtswnExtension implements GridDeckExtension {
         });
 
         // ext.gtswn.safety.set (OP-only toggle)
-        ctx.registerHandler("safety.set", new ExtensionMessageHandler() {
+        ctx.registerHandler("safety.set", AccessMode.ADMIN_OP, new ExtensionMessageHandler() {
             @Override
             public Object handle(String sid, String user, boolean op, JsonElement payload) {
-                JsonObject obj = asObj(payload);
-                Boolean enabled = optBool(obj, "enabled");
+                JsonObject obj = JsonParams.asObj(payload);
+                Boolean enabled = JsonParams.optBool(obj, "enabled");
                 if (enabled == null) {
                     throw new IllegalArgumentException("safety.set 必须提供 boolean 字段 enabled");
                 }
-                return svc.setSafety(enabled.booleanValue(), user, op);
+                return svc.setSafety(sid, enabled.booleanValue(), user, op);
             }
         });
     }
@@ -155,34 +157,5 @@ public final class GtswnExtension implements GridDeckExtension {
         this.service = null;
         this.bridge = null;
         this.ctx = null;
-    }
-
-    // ---- JSON helpers ----
-
-    private static JsonObject asObj(JsonElement el) {
-        return (el != null && el.isJsonObject()) ? el.getAsJsonObject() : new JsonObject();
-    }
-
-    private static String str(JsonObject obj, String key) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) return null;
-        return obj.get(key).getAsString();
-    }
-
-    private static int intVal(JsonObject obj, String key, int def) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) return def;
-        try {
-            return obj.get(key).getAsInt();
-        } catch (Exception e) {
-            return def;
-        }
-    }
-
-    private static Boolean optBool(JsonObject obj, String key) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) return null;
-        try {
-            return Boolean.valueOf(obj.get(key).getAsBoolean());
-        } catch (Exception e) {
-            return null;
-        }
     }
 }

@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { GameIcon, SvgGameIcon } from '../../components/GameIcon';
 import { socket } from '../../core/GridDeckSocket';
 import { PanelProps } from '../../core/panelRegistry';
+import { asArr, asBool, asNum, asRec, asStr } from '../../core/parse';
 import { Icon } from '../../shell/icons';
 import { formatCompactCount, formatExactCount } from '../ae/format';
 import { matchesSearch } from '../ae/pinyin';
@@ -157,31 +158,6 @@ const MC_COLORS: Record<string, string> = {
   e: '#fde047',
   f: '#f8fafc'
 };
-
-function asRec(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
-}
-
-function asArr(v: unknown): unknown[] {
-  return Array.isArray(v) ? v : [];
-}
-
-function asStr(v: unknown, def = ''): string {
-  return v === null || v === undefined ? def : String(v);
-}
-
-function asNum(v: unknown, def = 0): number {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (typeof v === 'string' && v.trim() !== '') {
-    const n = Number(v);
-    if (Number.isFinite(n)) return n;
-  }
-  return def;
-}
-
-function asBool(v: unknown, def = false): boolean {
-  return typeof v === 'boolean' ? v : def;
-}
 
 function stripMcCodes(text: string): string {
   return (text || '')
@@ -834,10 +810,12 @@ export default function QuestbookPanel({
   const [notice, setNotice] = useState('');
   const [err, setErr] = useState('');
 
-  // Live refs for WebSocket `lang.updated` handler
+  // Live refs for WebSocket `lang.updated` handler & request sequence guards
   const bridgeIdRef = useRef(bridgeId);
   const activeLineIdRef = useRef(activeLineId);
   const selectedQuestIdRef = useRef(selectedQuestId);
+  const graphReqSeqRef = useRef(0);
+  const detailReqSeqRef = useRef(0);
   bridgeIdRef.current = bridgeId;
   activeLineIdRef.current = activeLineId;
   selectedQuestIdRef.current = selectedQuestId;
@@ -899,6 +877,7 @@ export default function QuestbookPanel({
   }
 
   async function loadGraph(lineId: string, targetBridge = bridgeId, autoFit = true) {
+    const seq = ++graphReqSeqRef.current;
     if (!lineId) {
       setNodes([]);
       setEdges([]);
@@ -911,6 +890,7 @@ export default function QuestbookPanel({
         { payload: { lineId, bridgeId: targetBridge || undefined } },
         10000
       );
+      if (seq !== graphReqSeqRef.current) return;
       const g = parseGraph(res.payload);
       setNodes(g.nodes);
       setEdges(g.edges);
@@ -930,13 +910,18 @@ export default function QuestbookPanel({
         window.requestAnimationFrame(() => fitViewForNodes(g.nodes));
       }
     } catch (e) {
-      setErr((e as Error).message);
+      if (seq === graphReqSeqRef.current) {
+        setErr((e as Error).message);
+      }
     } finally {
-      setLoadingGraph(false);
+      if (seq === graphReqSeqRef.current) {
+        setLoadingGraph(false);
+      }
     }
   }
 
   async function loadDetail(questId: string, targetBridge = bridgeId) {
+    const seq = ++detailReqSeqRef.current;
     if (!questId) {
       setDetail(null);
       return;
@@ -948,6 +933,7 @@ export default function QuestbookPanel({
         { payload: { questId, bridgeId: targetBridge || undefined } },
         10000
       );
+      if (seq !== detailReqSeqRef.current) return;
       const parsed = parseDetail(res.payload);
       setDetail(parsed);
       const defaults: Record<number, number> = {};
@@ -958,9 +944,13 @@ export default function QuestbookPanel({
       }
       setChoiceSelections(defaults);
     } catch (e) {
-      setErr((e as Error).message);
+      if (seq === detailReqSeqRef.current) {
+        setErr((e as Error).message);
+      }
     } finally {
-      setLoadingDetail(false);
+      if (seq === detailReqSeqRef.current) {
+        setLoadingDetail(false);
+      }
     }
   }
 
@@ -2108,7 +2098,7 @@ export default function QuestbookPanel({
             {/* Empty / Loading Overlay */}
             {(loadingGraph || visibleNodes.length === 0) && (
               <div
-                style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(15,18,23,0.72);pointer-events:none"
+                style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:var(--slot-bg);opacity:0.86;pointer-events:none"
               >
                 <span class="muted">
                   {loadingGraph

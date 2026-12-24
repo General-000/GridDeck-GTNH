@@ -1,13 +1,6 @@
 package com.general000.griddeck.ext.planner.service;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.io.Reader;
-import java.io.Writer;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -23,6 +16,7 @@ import java.util.function.LongSupplier;
 
 import com.general000.griddeck.core.spi.ContractResult;
 import com.general000.griddeck.core.spi.GridDeckContext;
+import com.general000.griddeck.core.util.AtomicJsonStore;
 import com.general000.griddeck.ext.planner.model.PlanEntry;
 import com.general000.griddeck.ext.planner.model.PlanTarget;
 import com.google.gson.Gson;
@@ -42,6 +36,7 @@ public final class PlannerService {
     public static final int MAX_TARGETS_PER_PLAN = 50;
     public static final String FILE_NAME = "plans.json";
     public static final String CONTRACT_AE_STORAGE = "ae.storage.query.v1";
+    public static final String CONTRACT_AE_STORAGE_BATCH = "ae.storage.query_batch.v1";
     public static final String DEFAULT_GROUP = "默认分组";
 
     private static final long AE_QUERY_TIMEOUT_MS = 1500L;
@@ -91,20 +86,29 @@ public final class PlannerService {
     }
 
     public Map<String, Object> listPlans(String bridgeId, String groupFilter, String query) {
+        return listPlans(bridgeId, groupFilter, query, null, true, "OP", "");
+    }
+
+    public Map<String, Object> listPlans(String bridgeId, String groupFilter, String query,
+        String actor, boolean isOp, String role, String guestOwner) {
         long t0 = System.nanoTime();
         String normBridge = notBlank(bridgeId) ? bridgeId.trim() : null;
         String normGroup = normalizeGroupFilter(groupFilter);
         String q = notBlank(query) ? query.trim().toLowerCase(Locale.ROOT) : null;
+        String effectiveReadOwner = resolveEffectiveReadOwner(actor, isOp, role, guestOwner);
 
         List<PlanEntry> matched = new ArrayList<PlanEntry>();
         Set<String> allGroups = new LinkedHashSet<String>();
-        int totalAll;
+        int totalVisible = 0;
         int doneCount = 0;
         int activeCount = 0;
 
         synchronized (this) {
-            totalAll = plans.size();
             for (PlanEntry p : plans.values()) {
+                if (!canAccessPlan(p, effectiveReadOwner, isOp)) {
+                    continue;
+                }
+                totalVisible++;
                 String g = normalizeGroup(p.group);
                 allGroups.add(g);
                 if (p.done) {
@@ -143,19 +147,8 @@ public final class PlannerService {
 
         boolean aeAvailable = isAeStorageAvailable();
         Map<String, StockSnapshot> stockCache = new LinkedHashMap<String, StockSnapshot>();
-        if (aeAvailable) {
-            for (int i = 0; i < matched.size(); i++) {
-                PlanEntry p = matched.get(i);
-                if (p.targets == null) continue;
-                for (int j = 0; j < p.targets.size(); j++) {
-                    PlanTarget t = p.targets.get(j);
-                    if (t == null || !notBlank(t.key)) continue;
-                    String cacheKey = targetCacheKey(t.key, t.fluid);
-                    if (!stockCache.containsKey(cacheKey)) {
-                        stockCache.put(cacheKey, queryAeStock(normBridge, t.key.trim(), t.fluid));
-                    }
-                }
-            }
+        if (aeAvailable && !matched.isEmpty()) {
+            populateStockCache(matched, normBridge, actor, isOp, role, guestOwner, stockCache);
         }
 
         List<Map<String, Object>> planRows = new ArrayList<Map<String, Object>>(matched.size());
@@ -167,13 +160,13 @@ public final class PlannerService {
         Collections.sort(groupList, String.CASE_INSENSITIVE_ORDER);
 
         recordStageTiming("snapshot", "planner.list", System.nanoTime() - t0);
-        recordCacheCount(totalAll);
+        recordCacheCount(totalCount());
 
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("ok", Boolean.TRUE);
         out.put("aeAvailable", Boolean.valueOf(aeAvailable));
         out.put("bridgeId", normBridge != null ? normBridge : "");
-        out.put("total", Integer.valueOf(totalAll));
+        out.put("total", Integer.valueOf(totalVisible));
         out.put("filtered", Integer.valueOf(planRows.size()));
         out.put("doneCount", Integer.valueOf(doneCount));
         out.put("activeCount", Integer.valueOf(activeCount));
@@ -224,6 +217,9 @@ public final class PlannerService {
         if (entry == null) {
             throw new IllegalArgumentException("未找到指定计划: " + id);
         }
+        if (!canAccessPlan(entry, actor, isOp)) {
+            throw new SecurityException("仅计划创建者或 OP 可修改此计划");
+        }
         if (title != null) {
             if (!notBlank(title)) {
                 throw new IllegalArgumentException("计划标题不能为空");
@@ -255,12 +251,19 @@ public final class PlannerService {
     }
 
     public synchronized Map<String, Object> togglePlan(String id, Boolean doneOverride) {
+        return togglePlan(id, doneOverride, null, true);
+    }
+
+    public synchronized Map<String, Object> togglePlan(String id, Boolean doneOverride, String actor, boolean isOp) {
         if (!notBlank(id)) {
             throw new IllegalArgumentException("缺少计划 id");
         }
         PlanEntry entry = plans.get(id.trim());
         if (entry == null) {
             throw new IllegalArgumentException("未找到指定计划: " + id);
+        }
+        if (!canAccessPlan(entry, actor, isOp)) {
+            throw new SecurityException("仅计划创建者或 OP 可切换此计划状态");
         }
         entry.done = doneOverride != null ? doneOverride.booleanValue() : !entry.done;
         entry.updatedAt = clockMs.getAsLong();
@@ -287,8 +290,8 @@ public final class PlannerService {
         if (entry == null) {
             throw new IllegalArgumentException("未找到指定计划: " + id);
         }
-        if (!isOp && notBlank(entry.owner) && notBlank(actor) && !entry.owner.equalsIgnoreCase(actor.trim())) {
-            throw new SecurityException("仅计划创建者 (" + entry.owner + ") 或 OP 可删除此计划");
+        if (!canAccessPlan(entry, actor, isOp)) {
+            throw new SecurityException("仅计划创建者或 OP 可删除此计划");
         }
         plans.remove(key);
         saveLocked();
@@ -303,11 +306,16 @@ public final class PlannerService {
 
     public synchronized Map<String, Object> addTarget(String planId, String key, String name, long targetAmount,
         boolean fluid) {
-        return addTarget(planId, key, name, "", targetAmount, fluid);
+        return addTarget(planId, key, name, "", targetAmount, fluid, null, true);
     }
 
     public synchronized Map<String, Object> addTarget(String planId, String key, String name, String iconKey,
         long targetAmount, boolean fluid) {
+        return addTarget(planId, key, name, iconKey, targetAmount, fluid, null, true);
+    }
+
+    public synchronized Map<String, Object> addTarget(String planId, String key, String name, String iconKey,
+        long targetAmount, boolean fluid, String actor, boolean isOp) {
         if (!notBlank(planId)) {
             throw new IllegalArgumentException("缺少计划 planId");
         }
@@ -320,6 +328,9 @@ public final class PlannerService {
         PlanEntry entry = plans.get(planId.trim());
         if (entry == null) {
             throw new IllegalArgumentException("未找到指定计划: " + planId);
+        }
+        if (!canAccessPlan(entry, actor, isOp)) {
+            throw new SecurityException("仅计划创建者或 OP 可添加计划目标");
         }
         if (entry.targets == null) {
             entry.targets = new ArrayList<PlanTarget>();
@@ -345,6 +356,10 @@ public final class PlannerService {
     }
 
     public synchronized Map<String, Object> removeTarget(String planId, String targetId) {
+        return removeTarget(planId, targetId, null, true);
+    }
+
+    public synchronized Map<String, Object> removeTarget(String planId, String targetId, String actor, boolean isOp) {
         if (!notBlank(planId)) {
             throw new IllegalArgumentException("缺少计划 planId");
         }
@@ -354,6 +369,9 @@ public final class PlannerService {
         PlanEntry entry = plans.get(planId.trim());
         if (entry == null) {
             throw new IllegalArgumentException("未找到指定计划: " + planId);
+        }
+        if (!canAccessPlan(entry, actor, isOp)) {
+            throw new SecurityException("仅计划创建者或 OP 可移除计划目标");
         }
         String tid = targetId.trim();
         boolean removed = false;
@@ -434,37 +452,57 @@ public final class PlannerService {
             return ContractResult.error("invalid_payload", "Missing action (expected list|create|complete|delete)");
         }
         String normAction = action.trim().toLowerCase(Locale.ROOT);
+        String actor = mapStr(mp, "actor");
+        if (!notBlank(actor)) actor = mapStr(mp, "owner");
+        if (!notBlank(actor)) actor = mapStr(mp, "username");
+        Boolean opFlag = mapOptBool(mp, "op");
+        boolean isOp = Boolean.TRUE.equals(opFlag);
+        String role = mapStr(mp, "role");
+        if (!notBlank(role)) {
+            role = isOp ? "OP" : "OWNER";
+        }
+        String guestOwner = mapStr(mp, "guestOwner");
+        boolean isGuest = !isOp && "GUEST".equalsIgnoreCase(role.trim());
+
         try {
             if ("list".equals(normAction)) {
                 String bridgeId = mapStr(mp, "bridgeId");
                 String group = mapStr(mp, "group");
                 if (group == null) group = mapStr(mp, "groupFilter");
                 String query = mapStr(mp, "query");
-                return ContractResult.ok(listPlans(bridgeId, group, query));
+                return ContractResult.ok(listPlans(bridgeId, group, query, actor, isOp, role, guestOwner));
             }
             if ("create".equals(normAction)) {
+                if (isGuest) {
+                    throw new SecurityException("访客会话不允许创建生产计划");
+                }
                 String title = mapStr(mp, "title");
                 String group = mapStr(mp, "group");
                 String notes = mapStr(mp, "notes");
                 String priority = mapStr(mp, "priority");
                 String owner = mapStr(mp, "owner");
-                if (owner == null) owner = mapStr(mp, "actor");
+                if (!notBlank(owner)) owner = actor;
+                if (!isOp && notBlank(actor)) {
+                    owner = actor;
+                }
                 List<PlanTarget> targets = parseTargetsFromObject(mp.get("targets"));
                 return ContractResult.ok(createPlan(title, group, notes, priority, targets, owner));
             }
             if ("complete".equals(normAction)) {
+                if (isGuest) {
+                    throw new SecurityException("访客会话不允许修改生产计划");
+                }
                 String id = mapStr(mp, "id");
                 if (id == null) id = mapStr(mp, "planId");
                 Boolean done = mapOptBool(mp, "done");
-                return ContractResult.ok(togglePlan(id, done != null ? done : Boolean.TRUE));
+                return ContractResult.ok(togglePlan(id, done != null ? done : Boolean.TRUE, actor, isOp));
             }
             if ("delete".equals(normAction)) {
+                if (isGuest) {
+                    throw new SecurityException("访客会话不允许删除生产计划");
+                }
                 String id = mapStr(mp, "id");
                 if (id == null) id = mapStr(mp, "planId");
-                String actor = mapStr(mp, "actor");
-                if (actor == null) actor = mapStr(mp, "owner");
-                Boolean opFlag = mapOptBool(mp, "op");
-                boolean isOp = opFlag != null ? opFlag.booleanValue() : true;
                 return ContractResult.ok(deletePlan(id, actor, isOp));
             }
             return ContractResult.error("invalid_payload",
@@ -479,23 +517,158 @@ public final class PlannerService {
         }
     }
 
-    // ---- Optional AE2 Storage Contract ----
+    // ---- Optional AE2 Storage Contract (Batch-First with Single-Key Fallback) ----
 
     private boolean isAeStorageAvailable() {
-        return ctx != null && ctx.contracts() != null && ctx.contracts().isAvailable(CONTRACT_AE_STORAGE);
+        return ctx != null && ctx.contracts() != null
+            && (ctx.contracts().isAvailable(CONTRACT_AE_STORAGE_BATCH)
+                || ctx.contracts().isAvailable(CONTRACT_AE_STORAGE));
     }
 
-    private StockSnapshot queryAeStock(String bridgeId, String key, boolean fluid) {
-        StockSnapshot primary = invokeAeStorageQuery(bridgeId, key);
+    private boolean isAeStorageBatchAvailable() {
+        return ctx != null && ctx.contracts() != null && ctx.contracts().isAvailable(CONTRACT_AE_STORAGE_BATCH);
+    }
+
+    private void populateStockCache(List<PlanEntry> matched, String bridgeId, String actor, boolean isOp,
+        String role, String guestOwner, Map<String, StockSnapshot> stockCache) {
+        Map<String, PlanTarget> uniqueTargets = new LinkedHashMap<String, PlanTarget>();
+        Set<String> queryKeys = new LinkedHashSet<String>();
+        for (int i = 0; i < matched.size(); i++) {
+            PlanEntry p = matched.get(i);
+            if (p.targets == null) continue;
+            for (int j = 0; j < p.targets.size(); j++) {
+                PlanTarget t = p.targets.get(j);
+                if (t == null || !notBlank(t.key)) continue;
+                String ck = targetCacheKey(t.key, t.fluid);
+                if (!uniqueTargets.containsKey(ck)) {
+                    uniqueTargets.put(ck, t);
+                    String k = t.key.trim();
+                    queryKeys.add(k);
+                    if (t.fluid && !k.contains(":")) {
+                        queryKeys.add("fluid:" + k);
+                    }
+                }
+            }
+        }
+        if (uniqueTargets.isEmpty()) {
+            return;
+        }
+
+        if (isAeStorageBatchAvailable()) {
+            Map<String, StockSnapshot> batchMap = invokeAeStorageQueryBatch(
+                bridgeId, new ArrayList<String>(queryKeys), actor, isOp, role, guestOwner);
+            if (batchMap != null) {
+                for (Map.Entry<String, PlanTarget> e : uniqueTargets.entrySet()) {
+                    PlanTarget t = e.getValue();
+                    String k = t.key.trim();
+                    StockSnapshot snap = batchMap.get(k);
+                    if ((snap == null || !snap.found) && t.fluid && !k.contains(":")) {
+                        StockSnapshot prefixed = batchMap.get("fluid:" + k);
+                        if (prefixed != null && prefixed.found) {
+                            snap = prefixed;
+                        }
+                    }
+                    stockCache.put(e.getKey(), snap != null ? snap : new StockSnapshot(true, false, 0L, false, ""));
+                }
+                return;
+            }
+        }
+
+        for (Map.Entry<String, PlanTarget> e : uniqueTargets.entrySet()) {
+            PlanTarget t = e.getValue();
+            stockCache.put(e.getKey(), queryAeStock(bridgeId, t.key.trim(), t.fluid, actor, isOp, role, guestOwner));
+        }
+    }
+
+    private Map<String, StockSnapshot> invokeAeStorageQueryBatch(String bridgeId, List<String> keys,
+        String actor, boolean isOp, String role, String guestOwner) {
+        if (!isAeStorageBatchAvailable() || keys.isEmpty()) {
+            return null;
+        }
+        try {
+            Map<String, Object> req = new LinkedHashMap<String, Object>();
+            if (notBlank(bridgeId)) {
+                req.put("bridgeId", bridgeId.trim());
+            }
+            req.put("keys", keys);
+            attachActorIdentity(req, actor, isOp, role, guestOwner);
+            ContractResult cr = ctx.contracts().call(CONTRACT_AE_STORAGE_BATCH, req, AE_QUERY_TIMEOUT_MS)
+                .get(2, TimeUnit.SECONDS);
+            if (cr == null || !cr.isOk() || !(cr.getData() instanceof Map)) {
+                return null;
+            }
+            Map<?, ?> data = (Map<?, ?>) cr.getData();
+            return parseBatchResponse(data);
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            if (ctx != null && ctx.logger() != null) {
+                ctx.logger().debug("[ext.planner] Optional ae.storage.query_batch.v1 degraded: {}", t.getMessage());
+            }
+            return null;
+        }
+    }
+
+    private static Map<String, StockSnapshot> parseBatchResponse(Map<?, ?> data) {
+        Map<String, StockSnapshot> out = new LinkedHashMap<String, StockSnapshot>();
+        Object resultsObj = data.containsKey("results") ? data.get("results")
+            : (data.containsKey("items") ? data.get("items") : data.get("counts"));
+        if (resultsObj instanceof Map) {
+            Map<?, ?> resMap = (Map<?, ?>) resultsObj;
+            for (Map.Entry<?, ?> entry : resMap.entrySet()) {
+                if (entry.getKey() == null) continue;
+                String k = String.valueOf(entry.getKey());
+                out.put(k, parseSingleBatchValue(entry.getValue()));
+            }
+            return out;
+        }
+        if (resultsObj instanceof List) {
+            List<?> list = (List<?>) resultsObj;
+            for (int i = 0; i < list.size(); i++) {
+                Object item = list.get(i);
+                if (!(item instanceof Map)) continue;
+                Map<?, ?> m = (Map<?, ?>) item;
+                String k = mapStr(m, "key");
+                if (notBlank(k)) {
+                    out.put(k.trim(), parseSingleBatchValue(m));
+                }
+            }
+            return out;
+        }
+        return out;
+    }
+
+    private static StockSnapshot parseSingleBatchValue(Object val) {
+        if (val instanceof Map) {
+            Map<?, ?> m = (Map<?, ?>) val;
+            boolean found = Boolean.TRUE.equals(m.get("found"));
+            long count = m.get("count") instanceof Number ? ((Number) m.get("count")).longValue() : 0L;
+            if (!m.containsKey("found") && count > 0L) {
+                found = true;
+            }
+            boolean craftable = Boolean.TRUE.equals(m.get("craftable"));
+            String displayName = m.get("displayName") != null ? String.valueOf(m.get("displayName")) : "";
+            return new StockSnapshot(true, found, count, craftable, displayName);
+        }
+        if (val instanceof Number) {
+            long c = ((Number) val).longValue();
+            return new StockSnapshot(true, c > 0L, c, false, "");
+        }
+        return new StockSnapshot(true, false, 0L, false, "");
+    }
+
+    private StockSnapshot queryAeStock(String bridgeId, String key, boolean fluid,
+        String actor, boolean isOp, String role, String guestOwner) {
+        StockSnapshot primary = invokeAeStorageQuery(bridgeId, key, actor, isOp, role, guestOwner);
         if (primary.found || !fluid || key.contains(":")) {
             return primary;
         }
-        StockSnapshot prefixed = invokeAeStorageQuery(bridgeId, "fluid:" + key);
+        StockSnapshot prefixed = invokeAeStorageQuery(bridgeId, "fluid:" + key, actor, isOp, role, guestOwner);
         return prefixed.found ? prefixed : primary;
     }
 
-    private StockSnapshot invokeAeStorageQuery(String bridgeId, String key) {
-        if (!isAeStorageAvailable()) {
+    private StockSnapshot invokeAeStorageQuery(String bridgeId, String key,
+        String actor, boolean isOp, String role, String guestOwner) {
+        if (ctx == null || ctx.contracts() == null || !ctx.contracts().isAvailable(CONTRACT_AE_STORAGE)) {
             return StockSnapshot.unavailable();
         }
         try {
@@ -504,6 +677,7 @@ public final class PlannerService {
                 req.put("bridgeId", bridgeId.trim());
             }
             req.put("key", key);
+            attachActorIdentity(req, actor, isOp, role, guestOwner);
             ContractResult cr = ctx.contracts().call(CONTRACT_AE_STORAGE, req, AE_QUERY_TIMEOUT_MS)
                 .get(2, TimeUnit.SECONDS);
             if (cr == null || !cr.isOk() || !(cr.getData() instanceof Map)) {
@@ -516,12 +690,47 @@ public final class PlannerService {
             String displayName = data.get("displayName") != null ? String.valueOf(data.get("displayName")) : "";
             return new StockSnapshot(true, found, count, craftable, displayName);
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (ctx != null && ctx.logger() != null) {
                 ctx.logger().debug("[ext.planner] Optional ae.storage.query.v1 degraded for key '{}': {}",
                     key, t.getMessage());
             }
             return StockSnapshot.unavailable();
         }
+    }
+
+    private static void attachActorIdentity(Map<String, Object> req, String actor, boolean isOp,
+        String role, String guestOwner) {
+        if (notBlank(actor)) {
+            req.put("actor", actor.trim());
+        }
+        req.put("op", Boolean.valueOf(isOp));
+        if (notBlank(role)) {
+            req.put("role", role.trim());
+        } else {
+            req.put("role", isOp ? "OP" : "OWNER");
+        }
+        if (notBlank(guestOwner)) {
+            req.put("guestOwner", guestOwner.trim());
+        }
+    }
+
+    private static String resolveEffectiveReadOwner(String actor, boolean isOp, String role, String guestOwner) {
+        if (isOp) {
+            return "";
+        }
+        if ("GUEST".equalsIgnoreCase(safeStr(role).trim())) {
+            return safeStr(guestOwner).trim();
+        }
+        return safeStr(actor).trim();
+    }
+
+    private static boolean canAccessPlan(PlanEntry entry, String effectiveActor, boolean isOp) {
+        if (isOp) {
+            return true;
+        }
+        return entry != null && notBlank(entry.owner) && notBlank(effectiveActor)
+            && entry.owner.equalsIgnoreCase(effectiveActor.trim());
     }
 
     // ---- Serialization & View Mapping ----
@@ -618,11 +827,11 @@ public final class PlannerService {
 
     private void loadLocked() {
         plans.clear();
-        if (file == null || !file.isFile()) {
+        if (file == null) {
             return;
         }
-        try (Reader r = new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8)) {
-            FilePayload fp = GSON.fromJson(r, FilePayload.class);
+        try {
+            FilePayload fp = AtomicJsonStore.readJsonWithFallback(file, FilePayload.class, GSON);
             if (fp != null && fp.plans != null) {
                 for (int i = 0; i < fp.plans.size() && plans.size() < MAX_PLANS; i++) {
                     PlanEntry p = fp.plans.get(i);
@@ -649,33 +858,8 @@ public final class PlannerService {
         if (file == null) return;
         FilePayload fp = new FilePayload();
         fp.plans = new ArrayList<PlanEntry>(plans.values());
-        File parent = file.getParentFile();
-        if (parent != null && !parent.exists()) {
-            parent.mkdirs();
-        }
-        File tmp = new File(parent, file.getName() + ".tmp");
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(tmp), StandardCharsets.UTF_8)) {
-            GSON.toJson(fp, w);
-        } catch (Exception e) {
-            if (ctx != null && ctx.logger() != null) {
-                ctx.logger().warn("[ext.planner] Failed to write plans tmp file: {}", e.getMessage());
-            }
-            return;
-        }
-        if (file.exists() && !file.delete()) {
-            writeDirect(fp);
-            tmp.delete();
-            return;
-        }
-        if (!tmp.renameTo(file)) {
-            writeDirect(fp);
-            tmp.delete();
-        }
-    }
-
-    private void writeDirect(FilePayload fp) {
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(file), StandardCharsets.UTF_8)) {
-            GSON.toJson(fp, w);
+        try {
+            AtomicJsonStore.writeJsonAtomic(file, fp, GSON);
         } catch (Exception e) {
             if (ctx != null && ctx.logger() != null) {
                 ctx.logger().warn("[ext.planner] Failed to write plans file: {}", e.getMessage());

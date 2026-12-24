@@ -16,7 +16,7 @@ public final class AiConfig {
 
     public int schemaVersion = 1;
     public boolean sharedEnabled = true;
-    public boolean allowBrowserDirect = true;
+    public boolean allowBrowserDirect = false;
     public int maxHistoryTurns = DEFAULT_MAX_HISTORY_TURNS;
     public String systemPromptExtra = "";
     public List<AiProfile> profiles = new ArrayList<AiProfile>();

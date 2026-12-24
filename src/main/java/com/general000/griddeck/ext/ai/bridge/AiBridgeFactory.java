@@ -31,6 +31,7 @@ public final class AiBridgeFactory {
             }
             return candidate;
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (log != null) {
                 log.info("[ext.ai] Falling back to FallbackAiPlayerInventoryBridge ({})", t.getMessage());
             }

@@ -1,25 +1,41 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { socket } from '../../core/GridDeckSocket';
+import { tr } from '../../core/i18n';
 import { PanelProps } from '../../core/panelRegistry';
+import { asNum } from '../../core/parse';
 
-export function ExamplePanel({ hello }: PanelProps) {
+export function ExamplePanel({ hello, lang }: PanelProps) {
   const [echoRes, setEchoRes] = useState<string>('');
   const [contractRes, setContractRes] = useState<string>('');
   const [binChannel, setBinChannel] = useState<number | null>(null);
   const [binLog, setBinLog] = useState<string[]>([]);
   const [crashNow, setCrashNow] = useState(false);
 
+  const offBinaryRef = useRef<(() => void) | null>(null);
+  const binChannelRef = useRef<number | null>(null);
+  binChannelRef.current = binChannel;
+
   if (crashNow) {
-    throw new Error('模拟扩展面板 JS 渲染崩溃（测试 ErrorBoundary 隔离）');
+    throw new Error(
+      tr(
+        lang,
+        '模拟扩展面板 JS 渲染崩溃（测试 ErrorBoundary 隔离）',
+        'Simulated extension panel JS render crash (testing ErrorBoundary isolation)'
+      )
+    );
   }
 
   useEffect(() => {
     return () => {
-      if (binChannel !== null) {
+      if (offBinaryRef.current) {
+        offBinaryRef.current();
+        offBinaryRef.current = null;
+      }
+      if (binChannelRef.current !== null) {
         socket.request('unsubscribe', { topic: 'ext.example:stream:demo' }).catch(() => {});
       }
     };
-  }, [binChannel]);
+  }, []);
 
   async function runEcho() {
     try {
@@ -28,7 +44,7 @@ export function ExamplePanel({ hello }: PanelProps) {
       });
       setEchoRes(JSON.stringify(res.payload, null, 2));
     } catch (e) {
-      setEchoRes((e as Error).message);
+      setEchoRes(e instanceof Error ? e.message : String(e));
     }
   }
 
@@ -39,27 +55,42 @@ export function ExamplePanel({ hello }: PanelProps) {
       });
       setContractRes(JSON.stringify(res.payload, null, 2));
     } catch (e) {
-      setContractRes((e as Error).message);
+      setContractRes(e instanceof Error ? e.message : String(e));
     }
   }
 
   async function toggleBinarySub() {
     if (binChannel !== null) {
-      await socket.request('unsubscribe', { topic: 'ext.example:stream:demo' });
+      if (offBinaryRef.current) {
+        offBinaryRef.current();
+        offBinaryRef.current = null;
+      }
+      await socket.request('unsubscribe', { topic: 'ext.example:stream:demo' }).catch(() => {});
       setBinChannel(null);
       return;
     }
-    const res = await socket.request('subscribe', {
-      topic: 'ext.example:stream:demo',
-      wantBinary: true
-    });
-    const ch = Number(res.binaryChannel);
-    setBinChannel(ch);
-    const dec = new TextDecoder();
-    socket.onBinaryChannel(ch, (frame) => {
-      const txt = dec.decode(frame.payload);
-      setBinLog((prev) => [`[ch=${frame.channel} op=0x${frame.op.toString(16)} seq=${frame.seq} gz=${frame.deflated}] ${txt}`, ...prev].slice(0, 8));
-    });
+    try {
+      const res = await socket.request('subscribe', {
+        topic: 'ext.example:stream:demo',
+        wantBinary: true
+      });
+      const ch = asNum(res.binaryChannel, -1);
+      if (ch < 0) return;
+      setBinChannel(ch);
+      const dec = new TextDecoder();
+      if (offBinaryRef.current) offBinaryRef.current();
+      offBinaryRef.current = socket.onBinaryChannel(ch, (frame) => {
+        const txt = dec.decode(frame.payload);
+        setBinLog((prev) =>
+          [`[ch=${frame.channel} op=0x${frame.op.toString(16)} seq=${frame.seq} gz=${frame.deflated}] ${txt}`, ...prev].slice(
+            0,
+            8
+          )
+        );
+      });
+    } catch (e) {
+      setEchoRes(e instanceof Error ? e.message : String(e));
+    }
   }
 
   function sendBinaryPing() {
@@ -71,30 +102,52 @@ export function ExamplePanel({ hello }: PanelProps) {
   return (
     <div>
       <div class="card">
-        <h3>示例扩展面板（<code>ext.example</code>）</h3>
+        <h3>
+          {tr(lang, '示例扩展面板', 'Example Extension Panel')} (<code>ext.example</code>)
+        </h3>
         <p class="muted">
-          当前用户：<code>{hello.user.name}</code>（管理员: <code>{hello.user.op ? '是' : '否'}</code> · 来源: <code>{hello.user.opSource}</code>）
+          {tr(lang, '当前用户：', 'Current user: ')}
+          <code>{hello.user.name}</code>
+          {tr(lang, '（管理员: ', ' (OP: ')}
+          <code>{hello.user.op ? tr(lang, '是', 'Yes') : tr(lang, '否', 'No')}</code>
+          {tr(lang, ' · 来源: ', ' · Source: ')}
+          <code>{hello.user.opSource}</code>
+          {tr(lang, '）', ')')}
         </p>
         <div class="row">
-          <button class="btn primary" onClick={runEcho}>测试文本 RPC (ext.example.echo)</button>
-          <button class="btn" onClick={toggleBinarySub}>
-            {binChannel !== null ? `退订二进制流 (通道 ${binChannel})` : '订阅二进制压缩流'}
+          <button type="button" class="btn primary" onClick={runEcho}>
+            {tr(lang, '测试文本 RPC (ext.example.echo)', 'Test Text RPC (ext.example.echo)')}
+          </button>
+          <button type="button" class="btn" onClick={toggleBinarySub}>
+            {binChannel !== null
+              ? tr(lang, `退订二进制流 (通道 ${binChannel})`, `Unsubscribe Binary Stream (ch ${binChannel})`)
+              : tr(lang, '订阅二进制压缩流', 'Subscribe Binary Compressed Stream')}
           </button>
           {binChannel !== null && (
-            <button class="btn" onClick={sendBinaryPing}>上行发送二进制帧</button>
+            <button type="button" class="btn" onClick={sendBinaryPing}>
+              {tr(lang, '上行发送二进制帧', 'Send Uplink Binary Frame')}
+            </button>
           )}
-          <button class="btn danger" onClick={() => setCrashNow(true)}>触发面板崩溃（测隔离）</button>
+          <button type="button" class="btn danger" onClick={() => setCrashNow(true)}>
+            {tr(lang, '触发面板崩溃（测隔离）', 'Trigger Panel Crash (Test Boundary)')}
+          </button>
         </div>
         {echoRes && <pre>{echoRes}</pre>}
         {binLog.length > 0 && <pre>{binLog.join('\n')}</pre>}
       </div>
 
       <div class="card">
-        <h3>跨扩展契约验证（V3 线程模型与超时）</h3>
+        <h3>{tr(lang, '跨扩展契约验证（V3 线程模型与超时）', 'Cross-Extension Contract Test (V3 Threading & Timeout)')}</h3>
         <div class="row">
-          <button class="btn" onClick={() => runContract('echo', 500)}>调用 MAIN_THREAD 契约</button>
-          <button class="btn" onClick={() => runContract('slow_timeout', 100)}>调用 ASYNC 契约（250ms 延迟 / 100ms 超时）</button>
-          <button class="btn" onClick={() => runContract('main_sync_async_err', 500)}>测试主线程防死锁拦截</button>
+          <button type="button" class="btn" onClick={() => runContract('echo', 500)}>
+            {tr(lang, '调用 MAIN_THREAD 契约', 'Call MAIN_THREAD Contract')}
+          </button>
+          <button type="button" class="btn" onClick={() => runContract('slow_timeout', 100)}>
+            {tr(lang, '调用 ASYNC 契约（250ms 延迟 / 100ms 超时）', 'Call ASYNC Contract (250ms delay / 100ms timeout)')}
+          </button>
+          <button type="button" class="btn" onClick={() => runContract('main_sync_async_err', 500)}>
+            {tr(lang, '测试主线程防死锁拦截', 'Test Main-Thread Deadlock Guard')}
+          </button>
         </div>
         {contractRes && <pre>{contractRes}</pre>}
       </div>

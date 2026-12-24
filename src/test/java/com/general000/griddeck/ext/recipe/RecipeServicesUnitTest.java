@@ -342,7 +342,7 @@ public final class RecipeServicesUnitTest {
         RecipeExtension ext = new RecipeExtension(bridge);
         Assert.assertEquals("recipe", ext.id());
         Assert.assertEquals("Recipe Library", ext.displayName());
-        Assert.assertEquals("2.1.0", ext.version());
+        Assert.assertEquals("2.6.0", ext.version());
         Assert.assertEquals(3, ext.minCoreApi());
         Assert.assertEquals(Collections.singleton("recipe.library"), ext.providedPanels());
         Set<String> caps = ext.capabilities();
@@ -363,9 +363,20 @@ public final class RecipeServicesUnitTest {
         Assert.assertTrue(ctx.contracts.containsKey("recipe.ops.refresh.v1"));
         Assert.assertTrue(ctx.contracts.containsKey("recipe.search.v1"));
 
-        // Rebuild via handler
+        // Non-OP rebuild MUST throw SecurityException
+        boolean nonOpRebuildBlocked = false;
+        try {
+            ctx.handlers.get("rebuild").handle("s1", "Steve", false, new JsonObject());
+        } catch (SecurityException se) {
+            nonOpRebuildBlocked = true;
+        }
+        Assert.assertTrue("Non-OP rebuild must be rejected", nonOpRebuildBlocked);
+
+        // OP rebuild with explicit async=false completes synchronously
+        JsonObject syncRebuild = new JsonObject();
+        syncRebuild.addProperty("async", false);
         Map<String, Object> rebuildRes = (Map<String, Object>) ctx.handlers.get("rebuild")
-            .handle("s1", "Steve", false, new JsonObject());
+            .handle("s1", "Admin", true, syncRebuild);
         Assert.assertEquals("ready", rebuildRes.get("status"));
         Assert.assertEquals(Long.valueOf(1L), rebuildRes.get("revision"));
 
@@ -734,6 +745,61 @@ public final class RecipeServicesUnitTest {
         Assert.assertEquals(10000, loadedSifter.outputs.get(0).chance);
         Assert.assertEquals(5000, loadedSifter.outputs.get(1).chance);
         Assert.assertEquals(250, loadedSifter.outputs.get(2).chance);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testInvertedIndexPruningWildcardMatchAndMiddleChunkValidation() throws Exception {
+        File dir = tmp.newFolder("recipe-inv-idx");
+        MockContext ctx = new MockContext(dir);
+        MockRecipeBridge bridge = new MockRecipeBridge();
+
+        // 100 recipes across 10 chunks (chunkSize = 10)
+        for (int i = 0; i < 100; i++) {
+            if (i == 73) {
+                // Wildcard planks input in chunk 7 (meta = 32767, iconKey uses @0)
+                RecipeRecord wild = new RecipeRecord();
+                wild.id = "minecraft.crafting:wild73";
+                wild.cat = "minecraft.crafting";
+                wild.catLabel = "Crafting Table";
+                wild.inputs.add(new RecipeStackRef(
+                    "item:minecraft:planks@32767", "item:minecraft:planks@0",
+                    "Oak Wood Planks", "minecraft:planks", 32767, 4, false));
+                wild.outputs.add(new RecipeStackRef(
+                    "item:minecraft:rare_quantum_box@0", "item:minecraft:rare_quantum_box@0",
+                    "Quantum Box", "minecraft:rare_quantum_box", 0, 1, false));
+                bridge.recipes.add(wild);
+            } else {
+                bridge.recipes.add(makeItemRecipe("gt.recipe.filler:" + i, "gt.recipe.filler", "Filler",
+                    16L, 20, 0, "minecraft:stone", i % 5, "Stone " + i, 1,
+                    "minecraft:cobblestone", 0, "Cobblestone " + i, 1));
+            }
+        }
+
+        RecipeIndexService svc = new RecipeIndexService(ctx, bridge, 10, 1000);
+        Map<String, Object> meta = svc.rebuildIndex();
+        Assert.assertEquals(Integer.valueOf(10), meta.get("chunkCount"));
+
+        // Exact lookup for rare_quantum_box@0 scans ONLY 1 chunk (chunk 7) instead of all 10!
+        Map<String, Object> exactLookup = svc.lookupByItem("item:minecraft:rare_quantum_box@0", null, "output", null, 20, 0);
+        Assert.assertEquals(Integer.valueOf(1), exactLookup.get("count"));
+        Assert.assertEquals(Integer.valueOf(1), exactLookup.get("scannedChunks"));
+
+        // Wildcard recipe (meta=32767) matches non-zero-meta variant item:minecraft:planks@2 scanning ONLY 1 chunk!
+        Map<String, Object> wildLookup = svc.lookupByItem("item:minecraft:planks@2", null, "input", null, 20, 0);
+        Assert.assertEquals(Integer.valueOf(1), wildLookup.get("count"));
+        Assert.assertEquals(Integer.valueOf(1), wildLookup.get("scannedChunks"));
+
+        // Text search for "quantum" also prunes via inverted index to 1 chunk!
+        Map<String, Object> textSearch = svc.searchServerFallback("quantum", null, 20);
+        Assert.assertEquals(Integer.valueOf(1), textSearch.get("count"));
+        Assert.assertEquals(Integer.valueOf(1), textSearch.get("scannedChunks"));
+
+        // Deleting a middle chunk (chunk_4.json) MUST cause cold reload to invalidate index cleanly
+        File middleChunk = new File(svc.getChunksDir(), "chunk_4.json");
+        Assert.assertTrue(middleChunk.delete());
+        RecipeIndexService reloaded = new RecipeIndexService(new MockContext(dir), bridge, 10, 1000);
+        Assert.assertEquals("Missing middle chunk must reset status to empty", "empty", reloaded.getMeta().get("status"));
     }
 
     private static RecipeRecord makeItemRecipe(String id, String cat, String catLabel,

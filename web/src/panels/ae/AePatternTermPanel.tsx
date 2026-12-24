@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { socket } from '../../core/GridDeckSocket';
+import { tr } from '../../core/i18n';
+import { UiLang } from '../../core/panelRegistry';
+import { asArr, asBool, asRec, asStr } from '../../core/parse';
 import { AeStackEntry } from './AeSlotGrid';
 import { AeTerminalAccess, GridSlotItem } from './AeCraftingTermPanel';
 import { matchesSearch } from './pinyin';
@@ -52,6 +55,7 @@ interface Props {
   isOp: boolean;
   supportsUltimate: boolean;
   initialDraft: PatternDraft | null;
+  lang?: UiLang;
   onDraftConsumed: () => void;
   onToggleOverride: (nextRequirePhysical: boolean) => void;
   onRefreshAccess: () => void;
@@ -65,6 +69,7 @@ export function AePatternTermPanel({
   isOp,
   supportsUltimate,
   initialDraft,
+  lang,
   onDraftConsumed,
   onToggleOverride,
   onRefreshAccess,
@@ -96,7 +101,6 @@ export function AePatternTermPanel({
   const maxProcInputs = access?.patternExUnlocked ? 18 : 9;
   const maxProcOutputs = access?.patternExUnlocked ? 6 : 3;
 
-  // Apply external draft (from "载入样板终端编辑" or "转为写样板")
   useEffect(() => {
     if (!initialDraft) return;
     setMode(initialDraft.mode);
@@ -109,13 +113,12 @@ export function AePatternTermPanel({
     onDraftConsumed();
   }, [initialDraft]);
 
-  // Load target ME interfaces for one-click direct insertion
   async function loadInterfaces() {
     if (!bridgeId) return;
     try {
       const res = await socket.request('ext.ae.interfaces.list', { payload: { bridgeId } }, 8000);
-      const p = (res.payload || {}) as { groups?: InterfaceTargetOption[] };
-      const list = (p.groups || []).filter((g) => (g.freeSlots || 0) > 0);
+      const p = asRec(res.payload);
+      const list = (asArr(p.groups) as InterfaceTargetOption[]).filter((g) => (g.freeSlots || 0) > 0);
       setInterfaces(list);
       if (list.length > 0) {
         setSelectedInterfaceId((cur) => (cur && list.some((g) => g.interfaceId === cur) ? cur : list[0].interfaceId));
@@ -129,18 +132,16 @@ export function AePatternTermPanel({
 
   useEffect(() => {
     if (unlocked && bridgeId) {
-      loadInterfaces();
+      void loadInterfaces();
     }
   }, [bridgeId, unlocked]);
 
-  // Auto-switch destination to storage if interfaceManageUnlocked is false
   useEffect(() => {
     if (access && !access.interfaceManageUnlocked && destination === 'interface') {
       setDestination('storage');
     }
   }, [access]);
 
-  // Live crafting preview in crafting pattern mode
   useEffect(() => {
     if (!unlocked || !bridgeId || mode !== 'crafting') return;
     const slotsPayload: Array<{ slot: number; key: string }> = [];
@@ -162,7 +163,6 @@ export function AePatternTermPanel({
     return () => window.clearTimeout(t);
   }, [bridgeId, mode, craftGrid, unlocked]);
 
-  // Query global catalog when in catalog tab
   async function searchCatalog(q = query, st = stackFilter) {
     if (!bridgeId) return;
     setSearchingCatalog(true);
@@ -170,10 +170,10 @@ export function AePatternTermPanel({
       const res = await socket.request('ext.ae.catalog.search', {
         payload: { bridgeId, query: q.trim(), stackType: mode === 'crafting' ? 'item' : st, limit: 60 }
       }, 8000);
-      const p = (res.payload || {}) as { entries?: AeCatalogEntry[] };
-      setCatalogEntries(p.entries || []);
+      const p = asRec(res.payload);
+      setCatalogEntries(asArr(p.entries) as AeCatalogEntry[]);
     } catch (e) {
-      onNotify((e as Error).message);
+      onNotify(e instanceof Error ? e.message : String(e));
     } finally {
       setSearchingCatalog(false);
     }
@@ -181,7 +181,7 @@ export function AePatternTermPanel({
 
   useEffect(() => {
     if (sourceTab !== 'catalog' || !unlocked || !bridgeId) return;
-    const t = window.setTimeout(() => searchCatalog(query, stackFilter), 220);
+    const t = window.setTimeout(() => void searchCatalog(query, stackFilter), 220);
     return () => window.clearTimeout(t);
   }, [sourceTab, query, stackFilter, mode, bridgeId, unlocked]);
 
@@ -212,7 +212,13 @@ export function AePatternTermPanel({
   function pickEntry(entry: AeCatalogEntry) {
     if (mode === 'crafting') {
       if (entry.stackType !== 'item') {
-        onNotify('工作台样板仅支持物品；流体请切换到「处理样板模式」');
+        onNotify(
+          tr(
+            lang,
+            '工作台样板仅支持物品；流体请切换到「处理样板模式」',
+            'Crafting patterns only accept items; switch to Processing mode for fluids'
+          )
+        );
         return;
       }
       setCraftGrid((prev) => {
@@ -237,7 +243,7 @@ export function AePatternTermPanel({
       if (pickTarget === 'input') {
         setProcInputs((prev) => {
           if (prev.length >= maxProcInputs) {
-            onNotify(`原料槽已达上限 (${maxProcInputs})`);
+            onNotify(tr(lang, `原料槽已达上限 (${maxProcInputs})`, `Input slots full (${maxProcInputs})`));
             return prev;
           }
           return [...prev, slotItem];
@@ -245,7 +251,7 @@ export function AePatternTermPanel({
       } else {
         setProcOutputs((prev) => {
           if (prev.length >= maxProcOutputs) {
-            onNotify(`产物槽已达上限 (${maxProcOutputs})`);
+            onNotify(tr(lang, `产物槽已达上限 (${maxProcOutputs})`, `Output slots full (${maxProcOutputs})`));
             return prev;
           }
           return [...prev, slotItem];
@@ -267,10 +273,10 @@ export function AePatternTermPanel({
   async function handleReloadCatalog() {
     try {
       const res = await socket.request('ext.ae.catalog.reload', {});
-      onNotify(String((res.payload as Record<string, unknown>)?.message || '已重建目录缓存'));
-      if (sourceTab === 'catalog') searchCatalog();
+      onNotify(asStr(asRec(res.payload).message, tr(lang, '已重建目录缓存', 'Catalog cache rebuilt')));
+      if (sourceTab === 'catalog') void searchCatalog();
     } catch (e) {
-      onNotify((e as Error).message);
+      onNotify(e instanceof Error ? e.message : String(e));
     }
   }
 
@@ -284,20 +290,26 @@ export function AePatternTermPanel({
         if (craftGrid[i]) inputsPayload.push({ slot: i, key: craftGrid[i]!.key, count: 1 });
       }
       if (inputsPayload.length === 0) {
-        onNotify('请先在 3×3 摆入工作台配方');
+        onNotify(tr(lang, '请先在 3×3 摆入工作台配方', 'Place a 3×3 crafting recipe first'));
         return;
       }
     } else {
       procInputs.forEach((s, idx) => inputsPayload.push({ slot: idx, key: s.key, count: Math.max(1, s.count) }));
       procOutputs.forEach((s, idx) => outputsPayload.push({ slot: idx, key: s.key, count: Math.max(1, s.count) }));
       if (inputsPayload.length === 0 || outputsPayload.length === 0) {
-        onNotify('处理样板必须至少有 1 个原料和 1 个产物');
+        onNotify(tr(lang, '处理样板必须至少有 1 个原料和 1 个产物', 'Processing pattern requires at least 1 input and 1 output'));
         return;
       }
     }
 
     if (destination === 'interface' && !selectedInterfaceId) {
-      onNotify('没有可用的空槽 ME 接口，请先在游戏内添加接口或改为「存入 ME 存储」');
+      onNotify(
+        tr(
+          lang,
+          '没有可用的空槽 ME 接口，请先在游戏内添加接口或改为「存入 ME 存储」',
+          'No ME Interface with free slots available — switch destination to ME Storage'
+        )
+      );
       return;
     }
 
@@ -315,12 +327,19 @@ export function AePatternTermPanel({
           interfaceId: destination === 'interface' ? selectedInterfaceId : undefined
         }
       }, 10000);
-      const p = (res.payload || {}) as { encoded?: boolean; message?: string };
-      onNotify(p.message || (p.encoded ? '样板编码成功' : '样板编码失败'));
+      const p = asRec(res.payload);
+      onNotify(
+        asStr(
+          p.message,
+          asBool(p.encoded)
+            ? tr(lang, '样板编码成功', 'Pattern encoded successfully')
+            : tr(lang, '样板编码失败', 'Pattern encoding failed')
+        )
+      );
       onRefreshAccess();
-      loadInterfaces();
+      void loadInterfaces();
     } catch (e) {
-      onNotify((e as Error).message);
+      onNotify(e instanceof Error ? e.message : String(e));
     } finally {
       setEncoding(false);
     }
@@ -329,13 +348,17 @@ export function AePatternTermPanel({
   if (!unlocked) {
     return (
       <div class="card" style="text-align:center;padding:32px">
-        <h3>🔒 网页样板终端尚未解锁</h3>
+        <h3>🔒 {tr(lang, '网页样板终端尚未解锁', 'Web Pattern Terminal Locked')}</h3>
         <p class="muted">
-          当前 AE 网络未检测到在线（通电且有频道）的 <strong>ME 样板终端 / 扩展样板终端 / 流体样板终端</strong>。
+          {tr(
+            lang,
+            '当前 AE 网络未检测到在线（通电且有频道）的 ME 样板终端 / 扩展样板终端 / 流体样板终端。',
+            'No online ME Pattern / Extended / Fluid Pattern Terminal detected on this network.'
+          )}
         </p>
         {isOp && (
-          <button class="btn primary" style="margin-top:8px" onClick={() => onToggleOverride(false)}>
-            管理员覆盖：关闭严格联动直接开放
+          <button type="button" class="btn primary" style="margin-top:8px" onClick={() => onToggleOverride(false)}>
+            {tr(lang, '管理员覆盖：关闭严格联动直接开放', 'OP Override: Disable Physical Terminal Requirement')}
           </button>
         )}
       </div>
@@ -348,13 +371,17 @@ export function AePatternTermPanel({
       <div class="card" style="margin-bottom:0">
         <div class="row" style="justify-content:space-between;margin-bottom:8px">
           <div class="row">
-            <button class={`btn ${sourceTab === 'me' ? 'active' : ''}`} onClick={() => setSourceTab('me')}>ME 现货</button>
-            <button class={`btn ${sourceTab === 'catalog' ? 'active' : ''}`} onClick={() => setSourceTab('catalog')}>
-              全服物品/流体目录
+            <button type="button" class={`btn ${sourceTab === 'me' ? 'active' : ''}`} onClick={() => setSourceTab('me')}>
+              {tr(lang, 'ME 现货', 'ME Stock')}
+            </button>
+            <button type="button" class={`btn ${sourceTab === 'catalog' ? 'active' : ''}`} onClick={() => setSourceTab('catalog')}>
+              {tr(lang, '全服物品/流体目录', 'Global Catalog')}
             </button>
           </div>
           {isOp && sourceTab === 'catalog' && (
-            <button class="btn" style="font-size:0.88rem" onClick={handleReloadCatalog}>重建缓存</button>
+            <button type="button" class="btn" style="font-size:0.88rem" onClick={handleReloadCatalog}>
+              {tr(lang, '重建缓存', 'Rebuild Cache')}
+            </button>
           )}
         </div>
 
@@ -362,17 +389,27 @@ export function AePatternTermPanel({
           <input
             type="text"
             style="flex:1;min-width:160px"
-            placeholder={sourceTab === 'catalog' ? '搜全服任意物品/流体（零库存也可写样板）…' : '搜索 ME 现货（支持拼音）…'}
+            placeholder={
+              sourceTab === 'catalog'
+                ? tr(lang, '搜全服任意物品/流体（零库存也可写样板）…', 'Search global items/fluids (even with 0 stock)…')
+                : tr(lang, '搜索 ME 现货（支持拼音）…', 'Search ME stock…')
+            }
             value={query}
             onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
             onCompositionEnd={(e) => setQuery((e.target as HTMLInputElement).value)}
           />
           {mode === 'processing' && (
             <>
-              <button class={`btn ${stackFilter === 'all' ? 'active' : ''}`} onClick={() => setStackFilter('all')}>全</button>
-              <button class={`btn ${stackFilter === 'item' ? 'active' : ''}`} onClick={() => setStackFilter('item')}>物</button>
+              <button type="button" class={`btn ${stackFilter === 'all' ? 'active' : ''}`} onClick={() => setStackFilter('all')}>
+                {tr(lang, '全', 'All')}
+              </button>
+              <button type="button" class={`btn ${stackFilter === 'item' ? 'active' : ''}`} onClick={() => setStackFilter('item')}>
+                {tr(lang, '物', 'Item')}
+              </button>
               {supportsUltimate && (
-                <button class={`btn ${stackFilter === 'fluid' ? 'active' : ''}`} onClick={() => setStackFilter('fluid')}>流</button>
+                <button type="button" class={`btn ${stackFilter === 'fluid' ? 'active' : ''}`} onClick={() => setStackFilter('fluid')}>
+                  {tr(lang, '流', 'Fluid')}
+                </button>
               )}
             </>
           )}
@@ -380,32 +417,32 @@ export function AePatternTermPanel({
 
         {mode === 'processing' && (
           <div class="row" style="margin-bottom:8px;font-size:0.92rem">
-            <span class="muted">点击左侧将添加到：</span>
-            <button class={`btn ${pickTarget === 'input' ? 'primary' : ''}`} onClick={() => setPickTarget('input')}>
-              原料槽 ({procInputs.length}/{maxProcInputs})
+            <span class="muted">{tr(lang, '点击左侧将添加到：', 'Click item to add to:')}</span>
+            <button type="button" class={`btn ${pickTarget === 'input' ? 'primary' : ''}`} onClick={() => setPickTarget('input')}>
+              {tr(lang, '原料槽', 'Inputs')} ({procInputs.length}/{maxProcInputs})
             </button>
-            <button class={`btn ${pickTarget === 'output' ? 'primary' : ''}`} onClick={() => setPickTarget('output')}>
-              产物槽 ({procOutputs.length}/{maxProcOutputs})
+            <button type="button" class={`btn ${pickTarget === 'output' ? 'primary' : ''}`} onClick={() => setPickTarget('output')}>
+              {tr(lang, '产物槽', 'Outputs')} ({procOutputs.length}/{maxProcOutputs})
             </button>
           </div>
         )}
 
-        {searchingCatalog && <div class="muted" style="margin-bottom:6px">索引检索中…</div>}
+        {searchingCatalog && <div class="muted" style="margin-bottom:6px">{tr(lang, '索引检索中…', 'Searching catalog…')}</div>}
 
         <div class="ae-slot-grid" style="max-height:420px;overflow-y:auto">
           {pickerList.map((entry) => (
             <div
               key={entry.key}
               class="ae-slot"
-              title={`${entry.displayName}${entry.enName && entry.enName !== entry.displayName ? ` (${entry.enName})` : ''}\n${entry.key}\nME 库存: ${entry.inStock}`}
+              title={`${entry.displayName}${entry.enName && entry.enName !== entry.displayName ? ` (${entry.enName})` : ''}\n${entry.key}\n${tr(lang, 'ME 库存', 'ME Stock')}: ${entry.inStock}`}
               onClick={() => pickEntry(entry)}
             >
               {entry.iconKey ? (
                 <img class="ae-icon-img" src={`/api/assets/icons?key=${encodeURIComponent(entry.iconKey)}`} alt={entry.displayName} loading="lazy" />
               ) : (
-                <div class="ae-icon-fallback" style="background:#1e293b">{entry.displayName.slice(0, 2)}</div>
+                <div class="ae-icon-fallback" style="background:var(--panel-elev)">{entry.displayName.slice(0, 2)}</div>
               )}
-              {entry.stackType === 'fluid' && <span class="ae-badge-craft">液</span>}
+              {entry.stackType === 'fluid' && <span class="ae-badge-craft">{tr(lang, '液', 'F')}</span>}
               <span class="ae-slot-count">{entry.inStock > 0 ? formatCompactCount(entry.inStock, entry.unit) : '0'}</span>
             </div>
           ))}
@@ -416,16 +453,16 @@ export function AePatternTermPanel({
       <div class="card" style="margin-bottom:0">
         <div class="row" style="justify-content:space-between;margin-bottom:12px">
           <div class="row">
-            <h3 style="margin:0">样板编码终端</h3>
-            <button class={`btn ${mode === 'crafting' ? 'active' : ''}`} onClick={() => setMode('crafting')}>
-              工作台样板
+            <h3 style="margin:0">{tr(lang, '样板编码终端', 'Pattern Encoder')}</h3>
+            <button type="button" class={`btn ${mode === 'crafting' ? 'active' : ''}`} onClick={() => setMode('crafting')}>
+              {tr(lang, '工作台样板', 'Crafting')}
             </button>
-            <button class={`btn ${mode === 'processing' ? 'active' : ''}`} onClick={() => setMode('processing')}>
-              处理样板 {supportsUltimate ? '(物品+流体)' : ''}
+            <button type="button" class={`btn ${mode === 'processing' ? 'active' : ''}`} onClick={() => setMode('processing')}>
+              {tr(lang, '处理样板', 'Processing')} {supportsUltimate ? tr(lang, '(物品+流体)', '(Items+Fluids)') : ''}
             </button>
           </div>
           <span class={`badge ${(access?.blankPatternCount || 0) > 0 ? 'b-ok' : 'b-err'}`}>
-            ME 空白样板：{access?.blankPatternCount ?? 0} 张
+            {tr(lang, `ME 空白样板：${access?.blankPatternCount ?? 0} 张`, `Blank Patterns: ${access?.blankPatternCount ?? 0}`)}
           </span>
         </div>
 
@@ -437,7 +474,7 @@ export function AePatternTermPanel({
                   <div
                     key={idx}
                     class={`ae-slot ${selectedCraftSlot === idx ? 'selected' : ''}`}
-                    title={cell ? `${cell.displayName}（右键清空）` : `空槽 #${idx + 1}`}
+                    title={cell ? tr(lang, `${cell.displayName}（右键清空）`, `${cell.displayName} (Right-click to clear)`) : tr(lang, `空槽 #${idx + 1}`, `Empty #${idx + 1}`)}
                     onClick={() => setSelectedCraftSlot(idx)}
                     onContextMenu={(e) => {
                       e.preventDefault();
@@ -461,30 +498,40 @@ export function AePatternTermPanel({
                       <span class="ae-slot-count">×{craftPreview.output.count}</span>
                     </>
                   ) : (
-                    <span class="muted" style="font-size:0.85rem">无配方</span>
+                    <span class="muted" style="font-size:0.85rem">{tr(lang, '无配方', 'None')}</span>
                   )}
                 </div>
-                <div style="font-weight:700;text-align:center">{craftPreview?.output?.displayName || '等待有效配方'}</div>
+                <div style="font-weight:700;text-align:center">
+                  {craftPreview?.output?.displayName || tr(lang, '等待有效配方', 'Waiting for recipe')}
+                </div>
               </div>
             </div>
             <div class="row" style="justify-content:center;margin-top:8px">
-              <button class="btn" onClick={() => setCraftGrid(Array(9).fill(null))}>清空 3×3</button>
+              <button type="button" class="btn" onClick={() => setCraftGrid(Array(9).fill(null))}>
+                {tr(lang, '清空 3×3', 'Clear 3×3')}
+              </button>
             </div>
           </div>
         ) : (
           <div>
             <div class="row" style="justify-content:space-between;margin-bottom:8px">
-              <span class="muted" style="font-size:0.92rem">原料列表（{procInputs.length}/{maxProcInputs}）</span>
+              <span class="muted" style="font-size:0.92rem">
+                {tr(lang, `原料列表（${procInputs.length}/${maxProcInputs}）`, `Inputs (${procInputs.length}/${maxProcInputs})`)}
+              </span>
               <div class="row">
-                <button class="btn" onClick={() => scaleProcessing(2)}>×2</button>
-                <button class="btn" onClick={() => scaleProcessing(-2)}>÷2</button>
-                <button class="btn" onClick={() => { setProcInputs([]); setProcOutputs([]); }}>全部清空</button>
+                <button type="button" class="btn" onClick={() => scaleProcessing(2)}>×2</button>
+                <button type="button" class="btn" onClick={() => scaleProcessing(-2)}>÷2</button>
+                <button type="button" class="btn" onClick={() => { setProcInputs([]); setProcOutputs([]); }}>
+                  {tr(lang, '全部清空', 'Clear All')}
+                </button>
               </div>
             </div>
 
             <div class="ae-proc-list">
               {procInputs.length === 0 ? (
-                <div class="muted" style="padding:10px;text-align:center">从左侧点击添加原料（支持物品与流体 mB）</div>
+                <div class="muted" style="padding:10px;text-align:center">
+                  {tr(lang, '从左侧点击添加原料（支持物品与流体 mB）', 'Click items/fluids on the left to add inputs')}
+                </div>
               ) : (
                 procInputs.map((s, idx) => (
                   <div key={`${s.key}:${idx}`} class="ae-proc-row">
@@ -501,17 +548,21 @@ export function AePatternTermPanel({
                         setProcInputs((prev) => prev.map((it, i) => (i === idx ? { ...it, count: v } : it)));
                       }}
                     />
-                    <span class="muted" style="width:26px;font-size:0.88rem">{s.unit || '个'}</span>
-                    <button class="btn danger" style="padding:3px 7px" onClick={() => setProcInputs((p) => p.filter((_, i) => i !== idx))}>✕</button>
+                    <span class="muted" style="width:26px;font-size:0.88rem">{s.unit || tr(lang, '个', 'ea')}</span>
+                    <button type="button" class="btn danger" style="padding:3px 7px" onClick={() => setProcInputs((p) => p.filter((_, i) => i !== idx))}>✕</button>
                   </div>
                 ))
               )}
             </div>
 
-            <div class="muted" style="font-size:0.92rem;margin:10px 0 6px">产物列表（{procOutputs.length}/{maxProcOutputs}）</div>
+            <div class="muted" style="font-size:0.92rem;margin:10px 0 6px">
+              {tr(lang, `产物列表（${procOutputs.length}/${maxProcOutputs}）`, `Outputs (${procOutputs.length}/${maxProcOutputs})`)}
+            </div>
             <div class="ae-proc-list">
               {procOutputs.length === 0 ? (
-                <div class="muted" style="padding:10px;text-align:center">切换左侧目标为「产物槽」后点击添加产物</div>
+                <div class="muted" style="padding:10px;text-align:center">
+                  {tr(lang, '切换左侧目标为「产物槽」后点击添加产物', 'Switch picker target to Outputs, then click to add')}
+                </div>
               ) : (
                 procOutputs.map((s, idx) => (
                   <div key={`${s.key}:${idx}`} class="ae-proc-row">
@@ -528,8 +579,8 @@ export function AePatternTermPanel({
                         setProcOutputs((prev) => prev.map((it, i) => (i === idx ? { ...it, count: v } : it)));
                       }}
                     />
-                    <span class="muted" style="width:26px;font-size:0.88rem">{s.unit || '个'}</span>
-                    <button class="btn danger" style="padding:3px 7px" onClick={() => setProcOutputs((p) => p.filter((_, i) => i !== idx))}>✕</button>
+                    <span class="muted" style="width:26px;font-size:0.88rem">{s.unit || tr(lang, '个', 'ea')}</span>
+                    <button type="button" class="btn danger" style="padding:3px 7px" onClick={() => setProcOutputs((p) => p.filter((_, i) => i !== idx))}>✕</button>
                   </div>
                 ))
               )}
@@ -542,16 +593,16 @@ export function AePatternTermPanel({
           <div class="row" style="font-size:0.95rem">
             <label class="row" style="gap:5px;cursor:pointer">
               <input type="checkbox" checked={substitute} onChange={(e) => setSubstitute((e.target as HTMLInputElement).checked)} />
-              <span>允许矿词替换</span>
+              <span>{tr(lang, '允许矿词替换', 'Allow Substitutions')}</span>
             </label>
             <label class="row" style="gap:5px;cursor:pointer;margin-left:8px">
               <input type="checkbox" checked={beSubstitute} onChange={(e) => setBeSubstitute((e.target as HTMLInputElement).checked)} />
-              <span>可作为替换原料</span>
+              <span>{tr(lang, '可作为替换原料', 'Be Substituted')}</span>
             </label>
           </div>
 
           <div class="row" style="font-size:0.95rem">
-            <span class="muted">编码去向：</span>
+            <span class="muted">{tr(lang, '编码去向：', 'Destination:')}</span>
             <label class="row" style="gap:4px;cursor:pointer">
               <input
                 type="radio"
@@ -560,11 +611,14 @@ export function AePatternTermPanel({
                 disabled={access != null && !access.interfaceManageUnlocked}
                 onChange={() => setDestination('interface')}
               />
-              <span>直塞 ME 接口/样板总线 {!access?.interfaceManageUnlocked ? '(需 ME 接口终端)' : ''}</span>
+              <span>
+                {tr(lang, '直塞 ME 接口/样板总线', 'Insert into ME Interface')}
+                {!access?.interfaceManageUnlocked ? tr(lang, ' (需 ME 接口终端)', ' (Needs Interface Terminal)') : ''}
+              </span>
             </label>
             <label class="row" style="gap:4px;cursor:pointer;margin-left:8px">
               <input type="radio" name="patDest" checked={destination === 'storage'} onChange={() => setDestination('storage')} />
-              <span>存入 ME 存储</span>
+              <span>{tr(lang, '存入 ME 存储', 'Store in ME Network')}</span>
             </label>
           </div>
 
@@ -575,24 +629,33 @@ export function AePatternTermPanel({
                 value={selectedInterfaceId}
                 onChange={(e) => setSelectedInterfaceId((e.target as HTMLSelectElement).value)}
               >
-                {interfaces.length === 0 && <option value="">当前网络没有空槽 ME 接口</option>}
+                {interfaces.length === 0 && (
+                  <option value="">{tr(lang, '当前网络没有空槽 ME 接口', 'No ME Interfaces with free slots')}</option>
+                )}
                 {interfaces.map((g) => (
                   <option key={g.interfaceId} value={g.interfaceId}>
-                    {g.name} ({g.x}, {g.y}, {g.z}) · 空槽 {g.freeSlots}
+                    {g.name} ({g.x}, {g.y}, {g.z}) · {tr(lang, '空槽', 'Free')} {g.freeSlots}
                   </option>
                 ))}
               </select>
-              <button class="btn" onClick={loadInterfaces}>刷新接口</button>
+              <button type="button" class="btn" onClick={loadInterfaces}>
+                {tr(lang, '刷新接口', 'Refresh')}
+              </button>
             </div>
           )}
 
           <div class="row" style="justify-content:flex-end">
             <button
+              type="button"
               class="btn primary"
               disabled={encoding || (access != null && access.blankPatternCount <= 0)}
               onClick={handleEncode}
             >
-              {encoding ? '编码中…' : destination === 'interface' ? '消耗 1 空白样板并直塞接口' : '消耗 1 空白样板并存入 ME'}
+              {encoding
+                ? tr(lang, '编码中…', 'Encoding…')
+                : destination === 'interface'
+                  ? tr(lang, '消耗 1 空白样板并直塞接口', 'Consume 1 Blank & Insert into Interface')
+                  : tr(lang, '消耗 1 空白样板并存入 ME', 'Consume 1 Blank & Store in ME')}
             </button>
           </div>
         </div>

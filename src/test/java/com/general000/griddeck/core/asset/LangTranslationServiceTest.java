@@ -63,4 +63,27 @@ public class LangTranslationServiceTest {
         assertEquals(fp, reloaded.getSyncedFingerprint());
         assertNotNull(reloaded.translate("gt.recipe.blastfurnace"));
     }
+
+    @Test
+    public void testRejectsGzipDecompressionBombExceeding16MiB() throws Exception {
+        File cfgDir = tmp.newFolder("config-bomb");
+        LangTranslationService svc = new LangTranslationService(LogManager.getLogger("test-lang-bomb"));
+        svc.init(cfgDir);
+
+        // Compress ~18 MiB of repeating valid-looking lines into a tiny GZIP bomb (~25 KiB compressed)
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] chunk = "k=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
+            .getBytes(StandardCharsets.UTF_8);
+        try (GZIPOutputStream gos = new GZIPOutputStream(bos)) {
+            int written = 0;
+            while (written < 18 * 1024 * 1024) {
+                gos.write(chunk);
+                written += chunk.length;
+            }
+        }
+        byte[] bombGz = bos.toByteArray();
+        assertTrue(bombGz.length < 256 * 1024);
+        assertFalse("GZIP decompression bomb (>16 MiB) must be rejected", svc.applyClientBundle(bombGz, "bomb"));
+        assertEquals(0, svc.size());
+    }
 }

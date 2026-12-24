@@ -1,44 +1,9 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
+import { formatBytes, formatCompact, formatTime } from '../../core/format';
 import { socket } from '../../core/GridDeckSocket';
 import { PanelProps, UiLang } from '../../core/panelRegistry';
+import { asArr, asNum, asRec, asStr } from '../../core/parse';
 import { Icon } from '../../shell/icons';
-
-function asRec(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
-}
-
-function asArr(v: unknown): unknown[] {
-  return Array.isArray(v) ? v : [];
-}
-
-function asStr(v: unknown, def = ''): string {
-  return v === null || v === undefined ? def : String(v);
-}
-
-function asNum(v: unknown, def = 0): number {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : def;
-}
-
-function formatBig(val: number): string {
-  if (!Number.isFinite(val)) return '0';
-  const abs = Math.abs(val);
-  if (abs >= 1e15) return `${(val / 1e15).toFixed(2)}P`;
-  if (abs >= 1e12) return `${(val / 1e12).toFixed(2)}T`;
-  if (abs >= 1e9) return `${(val / 1e9).toFixed(2)}B`;
-  if (abs >= 1e6) return `${(val / 1e6).toFixed(2)}M`;
-  if (abs >= 1e4) return `${(val / 1e3).toFixed(1)}K`;
-  return Math.trunc(val).toLocaleString();
-}
-
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${Math.trunc(bytes)} B`;
-}
 
 function shortUuid(uuid: string): string {
   if (!uuid || uuid.length <= 16) return uuid || '—';
@@ -570,16 +535,16 @@ export function InfinityCellAuditCard({ lang }: { lang?: UiLang }) {
                       </span>
                     </td>
                     <td class="mono-sm" title={c.itemUnits.toLocaleString()}>
-                      {c.itemTypes} / <span class="c-cyan">{formatBig(c.itemUnits)}</span>
+                      {c.itemTypes} / <span class="c-cyan">{formatCompact(c.itemUnits)}</span>
                     </td>
                     <td class="mono-sm" title={c.fluidUnits.toLocaleString()}>
-                      {c.fluidTypes} / <span class="c-cyan">{formatBig(c.fluidUnits)}</span>
+                      {c.fluidTypes} / <span class="c-cyan">{formatCompact(c.fluidUnits)}</span>
                     </td>
                     <td class="mono-sm" title={c.essentiaUnits.toLocaleString()}>
-                      {c.essentiaTypes} / {formatBig(c.essentiaUnits)}
+                      {c.essentiaTypes} / {formatCompact(c.essentiaUnits)}
                     </td>
                     <td class="mono-sm" title={c.euUnits.toLocaleString()}>
-                      {c.euTypes} / <span class="c-accent">{formatBig(c.euUnits)}</span>
+                      {c.euTypes} / <span class="c-accent">{formatCompact(c.euUnits)}</span>
                     </td>
                     <td class="mono-sm">{formatBytes(c.fileBytes)}</td>
                   </tr>
@@ -624,8 +589,8 @@ export function InfinityCellAuditCard({ lang }: { lang?: UiLang }) {
                       <td>
                         <span class="badge b-info">{dk.channel}</span>
                       </td>
-                      <td class="mono-sm c-cyan">{formatBig(dk.itemCount)}</td>
-                      <td class="mono-sm c-cyan">{formatBig(dk.fluidCount)}</td>
+                      <td class="mono-sm c-cyan">{formatCompact(dk.itemCount)}</td>
+                      <td class="mono-sm c-cyan">{formatCompact(dk.fluidCount)}</td>
                       <td class="mono-sm">{dk.linkedGrids}</td>
                     </tr>
                   ))}
@@ -1053,14 +1018,14 @@ export function AeAddonsTopologyCard({
                 {data.debugHistory.map((ev, idx) => (
                   <tr key={idx}>
                     <td class="mono-sm muted">
-                      {ev.timestamp > 0 ? new Date(ev.timestamp).toLocaleTimeString() : '—'}
+                      {ev.timestamp > 0 ? formatTime(ev.timestamp) : '—'}
                     </td>
                     <td class="mono-sm">
                       {ev.player || '—'}
                       {ev.cpuName ? ` · ${ev.cpuName}` : ''}
                     </td>
                     <td>
-                      {ev.item ? `${ev.item} ×${formatBig(ev.amount)}` : '—'}
+                      {ev.item ? `${ev.item} ×${formatCompact(ev.amount)}` : '—'}
                     </td>
                     <td class="mono-sm">{ev.elapsedMs > 0 ? `${ev.elapsedMs} ms` : '—'}</td>
                     <td>

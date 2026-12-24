@@ -17,6 +17,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntSupplier;
 
 import cpw.mods.fml.common.Loader;
 
@@ -110,13 +111,31 @@ public final class JvmHotspotProfiler {
     private final PerfDiagnosticsProbe perfProbe;
     private final AtomicInteger idSeq = new AtomicInteger(0);
     private final List<SampleReport> history = new ArrayList<SampleReport>();
-    private final int maxHistory;
+    private final IntSupplier maxHistorySupplier;
 
     private volatile ActiveRun currentRun;
 
-    public JvmHotspotProfiler(PerfDiagnosticsProbe perfProbe, int maxHistory) {
+    public JvmHotspotProfiler(PerfDiagnosticsProbe perfProbe, final int maxHistory) {
+        this(perfProbe, new IntSupplier() {
+            @Override
+            public int getAsInt() {
+                return maxHistory;
+            }
+        });
+    }
+
+    public JvmHotspotProfiler(PerfDiagnosticsProbe perfProbe, IntSupplier maxHistorySupplier) {
         this.perfProbe = perfProbe;
-        this.maxHistory = Math.max(5, Math.min(100, maxHistory));
+        this.maxHistorySupplier = maxHistorySupplier != null ? maxHistorySupplier : new IntSupplier() {
+            @Override
+            public int getAsInt() {
+                return 50;
+            }
+        };
+    }
+
+    private int effectiveMaxHistory() {
+        return Math.max(5, Math.min(100, maxHistorySupplier.getAsInt()));
     }
 
     public synchronized Map<String, Object> getStatus() {
@@ -364,7 +383,8 @@ public final class JvmHotspotProfiler {
             run.id, run.startedAt, System.currentTimeMillis(), run.durationSec, run.intervalMs,
             run.samples, run.targetThreadName, avgTps, avgMspt, catPct, hotspots, suggestions);
         history.add(report);
-        while (history.size() > maxHistory) {
+        int limit = effectiveMaxHistory();
+        while (history.size() > limit) {
             history.remove(0);
         }
     }

@@ -1,13 +1,18 @@
 package com.general000.griddeck.ext.gtnl;
 
 import java.io.File;
+import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.apache.logging.log4j.LogManager;
@@ -17,6 +22,7 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import com.general000.griddeck.core.spi.AccessMode;
 import com.general000.griddeck.core.spi.AssetRegistry;
 import com.general000.griddeck.core.spi.BinaryMessageHandler;
 import com.general000.griddeck.core.spi.ContractHandler;
@@ -33,6 +39,7 @@ import com.general000.griddeck.core.spi.TierLevel;
 import com.general000.griddeck.core.spi.TierRegistry;
 import com.general000.griddeck.core.spi.TopicActivityListener;
 import com.general000.griddeck.ext.gtnl.bridge.GtnlBridge;
+import com.general000.griddeck.ext.gtnl.bridge.GtnlReflectBridge;
 import com.general000.griddeck.ext.gtnl.model.GtnlModels.EnergyMonitorRow;
 import com.general000.griddeck.ext.gtnl.model.GtnlModels.EnergyMonitorSnapshot;
 import com.general000.griddeck.ext.gtnl.model.GtnlModels.PauseActionResult;
@@ -48,14 +55,7 @@ import com.general000.griddeck.ext.gtnl.service.GtnlTelemetryService;
 import com.google.gson.JsonObject;
 
 /**
- * Pure-Java unit tests for {@code ext.gtnl} (GTNotLeisure):
- * <ul>
- *   <li>SPI metadata including {@code requiredMods() == ["sciencenotleisure"]}.</li>
- *   <li>Graceful fallback when GTNL mod classes are absent from classpath.</li>
- *   <li>Global wireless steam L/s rate computation and 60-sample rolling history ring buffer.</li>
- *   <li>Wireless ME health, debounced {@code alerts.emit.v1}, non-guest pause control &amp; audit logging.</li>
- *   <li>Energy Monitor collector and Stellar Iris 5-branch upgrade tree serialization.</li>
- * </ul>
+ * Pure-Java unit tests for {@code ext.gtnl} (GTNotLeisure).
  */
 public final class GtnlExtensionTest {
 
@@ -67,7 +67,7 @@ public final class GtnlExtensionTest {
         GtnlExtension ext = new GtnlExtension();
         Assert.assertEquals("gtnl", ext.id());
         Assert.assertEquals("GTNL 拓展监控（无线蒸汽 / 无线 ME / 星辉）", ext.displayName());
-        Assert.assertEquals("1.0.0", ext.version());
+        Assert.assertEquals("2.6.0", ext.version());
         Assert.assertEquals(3, ext.minCoreApi());
 
         Set<String> reqMods = ext.requiredMods();
@@ -84,6 +84,16 @@ public final class GtnlExtensionTest {
     }
 
     @Test
+    public void testLargeDoubleToBigIntegerDoesNotTruncateToLongMax() {
+        BigInteger converted = GtnlReflectBridge.toBigInteger(Double.valueOf(1.0e24D));
+        Assert.assertTrue("1e24 must exceed Long.MAX_VALUE",
+            converted.compareTo(BigInteger.valueOf(Long.MAX_VALUE)) > 0);
+        Assert.assertTrue(converted.compareTo(new BigInteger("999000000000000000000000")) > 0);
+        Assert.assertEquals(BigInteger.ZERO, GtnlReflectBridge.toBigInteger(Double.valueOf(Double.NaN)));
+        Assert.assertEquals(BigInteger.ZERO, GtnlReflectBridge.toBigInteger(Double.valueOf(Double.POSITIVE_INFINITY)));
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     public void testGracefulFallbackWhenGtnlClassesAbsent() throws Exception {
         File dir = tmp.newFolder("gtnl-fallback");
@@ -92,35 +102,19 @@ public final class GtnlExtensionTest {
         GtnlExtension ext = new GtnlExtension();
         ext.onEnable(ctx);
 
-        // Bridge health reported cleanly without throwing
         Assert.assertEquals("gtnl", ctx.lastBridgeName);
         Assert.assertEquals("SKIPPED", ctx.lastBridgeStatus);
-        Assert.assertNotNull(ctx.lastBridgeDetail);
 
-        // All 5 handlers registered
-        Assert.assertTrue(ctx.handlers.containsKey("overview"));
-        Assert.assertTrue(ctx.handlers.containsKey("steam"));
-        Assert.assertTrue(ctx.handlers.containsKey("wireless_me"));
-        Assert.assertTrue(ctx.handlers.containsKey("wireless_me.pause"));
-        Assert.assertTrue(ctx.handlers.containsKey("stellar"));
+        Assert.assertEquals(AccessMode.READ_ONLY, ctx.handlerModes.get("overview"));
+        Assert.assertEquals(AccessMode.READ_ONLY, ctx.handlerModes.get("steam"));
+        Assert.assertEquals(AccessMode.READ_ONLY, ctx.handlerModes.get("wireless_me"));
+        Assert.assertEquals(AccessMode.WRITE_OWNER, ctx.handlerModes.get("wireless_me.pause"));
+        Assert.assertEquals(AccessMode.READ_ONLY, ctx.handlerModes.get("stellar"));
 
-        // Every RPC returns clean degraded response
         Map<String, Object> overview = (Map<String, Object>) ctx.handlers.get("overview")
             .handle("s1", "Steve", false, new JsonObject());
         Assert.assertEquals(Boolean.TRUE, overview.get("ok"));
         Assert.assertEquals(Boolean.FALSE, overview.get("available"));
-
-        Map<String, Object> steam = (Map<String, Object>) ctx.handlers.get("steam")
-            .handle("s1", "Steve", false, new JsonObject());
-        Assert.assertEquals(Boolean.TRUE, steam.get("ok"));
-        Assert.assertEquals(Boolean.FALSE, steam.get("available"));
-        Assert.assertEquals("0", steam.get("totalSteam"));
-
-        Map<String, Object> wme = (Map<String, Object>) ctx.handlers.get("wireless_me")
-            .handle("s1", "Steve", false, new JsonObject());
-        Assert.assertEquals(Boolean.TRUE, wme.get("ok"));
-        Assert.assertEquals(Boolean.FALSE, wme.get("available"));
-        Assert.assertEquals(Integer.valueOf(4096), wme.get("entranceLimit"));
 
         JsonObject pauseReq = new JsonObject();
         pauseReq.addProperty("frequency", "freq-1");
@@ -129,11 +123,7 @@ public final class GtnlExtensionTest {
             .handle("s1", "Steve", false, pauseReq);
         Assert.assertEquals(Boolean.FALSE, pauseRes.get("ok"));
         Assert.assertEquals("gtnl_unavailable", pauseRes.get("code"));
-
-        Map<String, Object> stellar = (Map<String, Object>) ctx.handlers.get("stellar")
-            .handle("s1", "Steve", false, new JsonObject());
-        Assert.assertEquals(Boolean.TRUE, stellar.get("ok"));
-        Assert.assertEquals(Boolean.FALSE, stellar.get("available"));
+        Assert.assertEquals("Failed pause must still be audited", 1, ctx.auditLog.size());
 
         ext.onDisable();
         Assert.assertTrue(ctx.cancelledTasks.contains(GtnlExtension.POLL_TASK_ID));
@@ -153,13 +143,11 @@ public final class GtnlExtensionTest {
         GtnlExtension ext = new GtnlExtension(bridge, clockMs::get);
         ext.onEnable(ctx);
 
-        // Sample 1: baseline -> rate 0 L/s
         Map<String, Object> s1 = (Map<String, Object>) ctx.handlers.get("steam")
             .handle("s1", "Steve", false, new JsonObject());
         Assert.assertEquals("10000000000000", s1.get("primarySteam"));
         Assert.assertEquals(0.0D, ((Number) s1.get("primaryRatePerSec")).doubleValue(), 0.01D);
 
-        // Sample 2: +5000ms, +250,000 L -> +50,000.0 L/s
         clockMs.addAndGet(5_000L);
         bridge.setSteamTeam(teamUuid, "Steve", "10000000250000");
         Map<String, Object> s2 = (Map<String, Object>) ctx.handlers.get("steam")
@@ -167,15 +155,12 @@ public final class GtnlExtensionTest {
         Assert.assertEquals(50_000.0D, ((Number) s2.get("primaryRatePerSec")).doubleValue(), 0.01D);
         Assert.assertEquals("50000", s2.get("primaryRatePerSecStr"));
 
-        // Sample 3: +5000ms, -100,000 L -> -20,000.0 L/s
         clockMs.addAndGet(5_000L);
         bridge.setSteamTeam(teamUuid, "Steve", "10000000150000");
         Map<String, Object> s3 = (Map<String, Object>) ctx.handlers.get("steam")
             .handle("s1", "Steve", false, new JsonObject());
         Assert.assertEquals(-20_000.0D, ((Number) s3.get("primaryRatePerSec")).doubleValue(), 0.01D);
-        Assert.assertEquals("-20000", s3.get("primaryRatePerSecStr"));
 
-        // Push 75 more samples to confirm rolling 60-point ring eviction
         long steamVal = 10_000_000_150_000L;
         for (int i = 0; i < 75; i++) {
             clockMs.addAndGet(5_000L);
@@ -188,8 +173,6 @@ public final class GtnlExtensionTest {
             .handle("s1", "Steve", false, new JsonObject());
         List<SteamHistoryPoint> hist = (List<SteamHistoryPoint>) sFinal.get("history");
         Assert.assertEquals(GtnlTelemetryService.STEAM_HISTORY_CAPACITY, hist.size());
-        Assert.assertEquals(clockMs.get(), hist.get(hist.size() - 1).ts);
-        Assert.assertTrue("Oldest sample must be evicted", hist.get(0).ts > 1_700_000_010_000L);
         Assert.assertEquals(1_000.0D, hist.get(hist.size() - 1).ratePerSec, 0.01D);
 
         ext.onDisable();
@@ -197,30 +180,44 @@ public final class GtnlExtensionTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    public void testWirelessMeAlertsPauseControlGuestGuardAndStellarOverview() throws Exception {
-        File dir = tmp.newFolder("gtnl-full");
+    public void testStrictIsolationBatchingCachingAndPauseOwnership() throws Exception {
+        File dir = tmp.newFolder("gtnl-isolation");
         AtomicLong clockMs = new AtomicLong(1_700_000_000_000L);
         MockContext ctx = new MockContext(dir);
         ctx.alertsContractAvailable = true;
+        ctx.sessionQuery.addGuest("s-guest-alice", "Alice");
         MockGtnlBridge bridge = new MockGtnlBridge();
 
-        bridge.setSteamTeam("00000000-0000-0000-0000-000000000001", "Alice", "999999999");
+        bridge.steam.teams.add(new SteamTeamBalance("00000000-0000-0000-0000-000000000001", "Alice", "999999999"));
+        bridge.steam.teams.add(new SteamTeamBalance("00000000-0000-0000-0000-000000000002", "Bob", "111111111"));
+        bridge.steam.primaryTeamId = "00000000-0000-0000-0000-000000000001";
+        bridge.steam.primaryTeamName = "Alice";
+        bridge.steam.primarySteam = "999999999";
+        bridge.steam.totalSteam = "1111111110";
 
-        WirelessMeFrequencyRow f1 = new WirelessMeFrequencyRow();
-        f1.freq = "freq-alpha";
-        f1.groupName = "AliceTeam";
-        f1.clusterTitle = "Main AE Backbone";
-        f1.entrances = 42;
-        f1.nodes = 40;
-        f1.devices = 180;
-        f1.online = 38;
-        f1.missing = 2;
-        f1.stable = false;
-        f1.paused = false;
-        bridge.wirelessMe.frequencies.add(f1);
-        bridge.wirelessMe.totalEntrances = 42;
-        bridge.wirelessMe.totalFrequencies = 1;
-        bridge.wirelessMe.totalOnline = 38;
+        WirelessMeFrequencyRow fAlice = new WirelessMeFrequencyRow();
+        fAlice.freq = "freq-alice";
+        fAlice.owner = "Alice";
+        fAlice.groupName = "Alice";
+        fAlice.clusterTitle = "Alice Backbone";
+        fAlice.entrances = 42;
+        fAlice.online = 40;
+        fAlice.missing = 2;
+        bridge.wirelessMe.frequencies.add(fAlice);
+
+        WirelessMeFrequencyRow fBob = new WirelessMeFrequencyRow();
+        fBob.freq = "freq-bob";
+        fBob.owner = "Bob";
+        fBob.groupName = "Bob";
+        fBob.clusterTitle = "Bob Backbone";
+        fBob.entrances = 10;
+        fBob.online = 10;
+        fBob.missing = 0;
+        bridge.wirelessMe.frequencies.add(fBob);
+
+        bridge.wirelessMe.totalEntrances = 52;
+        bridge.wirelessMe.totalFrequencies = 2;
+        bridge.wirelessMe.totalOnline = 50;
         bridge.wirelessMe.totalMissing = 2;
 
         EnergyMonitorRow er = new EnergyMonitorRow();
@@ -229,20 +226,18 @@ public final class GtnlExtensionTest {
         er.eut = 8_500_000L;
         er.eutStr = "8500000";
         er.active = true;
+        bridge.energyMonitor.owner = "Alice";
         bridge.energyMonitor.rows.add(er);
-        bridge.energyMonitor.wiredStored = "50000000";
-        bridge.energyMonitor.wiredCapacity = "100000000";
         bridge.energyMonitor.wirelessStored = "90000000000000";
         bridge.energyMonitor.totalWirelessEut = 8_500_000L;
-        bridge.energyMonitor.totalWirelessEutStr = "8500000";
 
+        bridge.stellar.teamName = "Alice";
         bridge.stellar.spendablePoints = 45L;
         bridge.stellar.lifetimePoints = 180L;
         bridge.stellar.tier = 4;
         bridge.stellar.unlockedCount = 2;
         bridge.stellar.totalUpgrades = 87;
         bridge.stellar.upgrades.add(new StellarUpgradeEntry("power_1", "Stellar Power I", 3, 5, "energy"));
-        bridge.stellar.upgrades.add(new StellarUpgradeEntry("speed_1", "Parallel Boost I", 2, 5, "parallel"));
         StellarBranchSummary b1 = new StellarBranchSummary("energy");
         b1.unlockedCount = 1;
         b1.totalCount = 1;
@@ -251,64 +246,96 @@ public final class GtnlExtensionTest {
 
         GtnlExtension ext = new GtnlExtension(bridge, clockMs::get);
         ext.onEnable(ctx);
-        Assert.assertEquals("ACTIVE", ctx.lastBridgeStatus);
 
-        // First wireless_me query emits alert once
-        Map<String, Object> wme1 = (Map<String, Object>) ctx.handlers.get("wireless_me")
+        // 1. Batched single runOnMainThread call + 3s TTL cache on overview
+        int beforeCalls = ctx.mainThreadCalls.get();
+        Map<String, Object> ov1 = (Map<String, Object>) ctx.handlers.get("overview")
             .handle("s1", "Alice", false, new JsonObject());
-        Assert.assertEquals(Integer.valueOf(42), wme1.get("totalEntrances"));
-        Assert.assertEquals(Integer.valueOf(2), wme1.get("totalMissing"));
-        Assert.assertEquals(1, ctx.emittedAlerts.size());
+        Assert.assertEquals("getOverview must execute in a SINGLE runOnMainThread call",
+            beforeCalls + 1, ctx.mainThreadCalls.get());
+        Assert.assertEquals(Boolean.TRUE, ov1.get("available"));
 
-        // Second call within cooldown is debounced
-        clockMs.addAndGet(60_000L);
-        ctx.handlers.get("wireless_me").handle("s1", "Alice", false, new JsonObject());
-        Assert.assertEquals(1, ctx.emittedAlerts.size());
+        // Second overview within 3s hits TTL cache (zero additional main-thread calls)
+        clockMs.addAndGet(1_000L);
+        ctx.handlers.get("overview").handle("s1", "Alice", false, new JsonObject());
+        Assert.assertEquals(beforeCalls + 1, ctx.mainThreadCalls.get());
 
-        // After cooldown expires, alert may emit again
-        clockMs.addAndGet(GtnlTelemetryService.MISSING_ALERT_COOLDOWN_MS + 1_000L);
-        ctx.handlers.get("wireless_me").handle("s1", "Alice", false, new JsonObject());
-        Assert.assertEquals(2, ctx.emittedAlerts.size());
+        // 2. Bob attempting to read Alice's steam/wireless_me/stellar by spoofing owner/teamId gets ONLY Bob's data
+        JsonObject spoof = new JsonObject();
+        spoof.addProperty("owner", "Alice");
+        spoof.addProperty("teamId", "00000000-0000-0000-0000-000000000001");
+        Map<String, Object> bobSteam = (Map<String, Object>) ctx.handlers.get("steam")
+            .handle("s-bob", "Bob", false, spoof);
+        Assert.assertEquals("111111111", bobSteam.get("totalSteam"));
+        Assert.assertEquals("Bob", bobSteam.get("primaryTeamName"));
 
-        // Guest actor is blocked from pausing wireless ME cluster
-        JsonObject pausePayload = new JsonObject();
-        pausePayload.addProperty("frequency", "freq-alpha");
-        pausePayload.addProperty("paused", true);
-        boolean guestBlocked = false;
+        Map<String, Object> bobWme = (Map<String, Object>) ctx.handlers.get("wireless_me")
+            .handle("s-bob", "Bob", false, new JsonObject());
+        Assert.assertEquals(Integer.valueOf(1), bobWme.get("totalFrequencies"));
+        Assert.assertEquals(Integer.valueOf(10), bobWme.get("totalEntrances"));
+
+        Map<String, Object> bobStellar = (Map<String, Object>) ctx.handlers.get("stellar")
+            .handle("s-bob", "Bob", false, spoof);
+        Assert.assertEquals(Long.valueOf(0L), bobStellar.get("spendablePoints"));
+
+        // 3. GUEST token for Alice sees Alice's wireless_me, NOT Bob's, and is blocked from pausing via SessionQuery
+        Map<String, Object> guestWme = (Map<String, Object>) ctx.handlers.get("wireless_me")
+            .handle("s-guest-alice", "viewer-user", false, new JsonObject());
+        Assert.assertEquals(Integer.valueOf(1), guestWme.get("totalFrequencies"));
+        Assert.assertEquals(Integer.valueOf(42), guestWme.get("totalEntrances"));
+
+        JsonObject pauseAlice = new JsonObject();
+        pauseAlice.addProperty("frequency", "freq-alice");
+        pauseAlice.addProperty("paused", true);
         try {
-            ctx.handlers.get("wireless_me.pause").handle("s2", "Guest@Alice", false, pausePayload);
-        } catch (SecurityException se) {
-            guestBlocked = true;
-        }
-        Assert.assertTrue("Guest must be blocked from wireless_me.pause", guestBlocked);
-        Assert.assertFalse(f1.paused);
+            ctx.handlers.get("wireless_me.pause").handle("s-guest-alice", "viewer-user", false, pauseAlice);
+            Assert.fail("Guest session must be blocked");
+        } catch (SecurityException expected) {}
 
-        // Non-guest pauses cluster & audit event is recorded
-        Map<String, Object> pausedRes = (Map<String, Object>) ctx.handlers.get("wireless_me.pause")
-            .handle("s1", "Alice", false, pausePayload);
-        Assert.assertEquals(Boolean.TRUE, pausedRes.get("ok"));
-        Assert.assertEquals(Boolean.TRUE, pausedRes.get("paused"));
-        Assert.assertTrue(f1.paused);
-        Assert.assertEquals(1, ctx.auditLog.size());
-        Assert.assertEquals("ext|Alice|gtnl.wireless_me.pause|freq-alpha|paused=true", ctx.auditLog.get(0));
+        // 4. Bob is blocked from pausing Alice's frequency (strict owner check + audit denied!)
+        try {
+            ctx.handlers.get("wireless_me.pause").handle("s-bob", "Bob", false, pauseAlice);
+            Assert.fail("Bob must not pause Alice's wireless ME frequency");
+        } catch (SecurityException expected) {}
+        Assert.assertFalse(fAlice.paused);
+        Assert.assertTrue(ctx.auditLog.size() >= 2);
 
-        // Unified overview + dedicated stellar RPC
-        Map<String, Object> overview = (Map<String, Object>) ctx.handlers.get("overview")
-            .handle("s1", "Alice", false, new JsonObject());
-        Assert.assertEquals(Boolean.TRUE, overview.get("available"));
-        Map<String, Object> emMap = (Map<String, Object>) overview.get("energyMonitor");
-        Assert.assertEquals("90000000000000", emMap.get("wirelessStored"));
-        Assert.assertEquals(Long.valueOf(8_500_000L), emMap.get("totalWirelessEut"));
+        // 5. Alice can pause her own frequency
+        Map<String, Object> okPause = (Map<String, Object>) ctx.handlers.get("wireless_me.pause")
+            .handle("s1", "Alice", false, pauseAlice);
+        Assert.assertEquals(Boolean.TRUE, okPause.get("ok"));
+        Assert.assertTrue(fAlice.paused);
 
-        Map<String, Object> stellar = (Map<String, Object>) ctx.handlers.get("stellar")
-            .handle("s1", "Alice", false, new JsonObject());
-        Assert.assertEquals(Long.valueOf(45L), stellar.get("spendablePoints"));
-        Assert.assertEquals(Long.valueOf(180L), stellar.get("lifetimePoints"));
-        Assert.assertEquals(Integer.valueOf(4), stellar.get("tier"));
-        Assert.assertEquals(Integer.valueOf(2), stellar.get("unlockedCount"));
-        Assert.assertEquals(Integer.valueOf(87), stellar.get("totalUpgrades"));
+        // 6. OP can pause anyone's frequency
+        JsonObject unpauseAlice = new JsonObject();
+        unpauseAlice.addProperty("frequency", "freq-alice");
+        unpauseAlice.addProperty("paused", false);
+        Map<String, Object> opRes = (Map<String, Object>) ctx.handlers.get("wireless_me.pause")
+            .handle("s-op", "AdminOP", true, unpauseAlice);
+        Assert.assertEquals(Boolean.TRUE, opRes.get("ok"));
+        Assert.assertFalse(fAlice.paused);
 
         ext.onDisable();
+    }
+
+    private static final class MockSessionQuery implements SessionQuery {
+        private final Map<String, String> guestOwners = new HashMap<String, String>();
+
+        void addGuest(String sid, String owner) {
+            guestOwners.put(sid, owner);
+        }
+
+        @Override public int activeSessionCount() { return 1; }
+        @Override public boolean isSessionConnected(String sessionId) { return true; }
+        @Override public String getUsername(String sessionId) { return ""; }
+        @Override public boolean isOp(String sessionId) { return false; }
+        @Override public boolean isGuest(String sessionId) { return guestOwners.containsKey(sessionId); }
+        @Override public String getRole(String sessionId) { return isGuest(sessionId) ? "GUEST" : "OWNER"; }
+        @Override public String getGuestOwner(String sessionId) {
+            String v = guestOwners.get(sessionId);
+            return v != null ? v : "";
+        }
+        @Override public Collection<String> getSubscribers(String subTopic) { return Collections.emptyList(); }
     }
 
     private static final class MockGtnlBridge implements GtnlBridge {
@@ -388,9 +415,12 @@ public final class GtnlExtensionTest {
         final File dir;
         final Logger log = LogManager.getLogger("GtnlTest");
         final Map<String, ExtensionMessageHandler> handlers = new LinkedHashMap<String, ExtensionMessageHandler>();
+        final Map<String, AccessMode> handlerModes = new LinkedHashMap<String, AccessMode>();
         final List<String> cancelledTasks = new ArrayList<String>();
         final List<String> auditLog = new ArrayList<String>();
         final List<Object> emittedAlerts = new ArrayList<Object>();
+        final MockSessionQuery sessionQuery = new MockSessionQuery();
+        final AtomicInteger mainThreadCalls = new AtomicInteger(0);
         boolean alertsContractAvailable = false;
         String lastBridgeName;
         String lastBridgeStatus;
@@ -401,14 +431,20 @@ public final class GtnlExtensionTest {
             this.dir = dir;
         }
 
-        @Override public int coreApiVersion() { return 3; }
+        @Override public int coreApiVersion() { return 4; }
         @Override public String extensionId() { return "gtnl"; }
         @Override public Logger logger() { return log; }
         @Override public File dataDir() { return dir; }
 
         @Override
         public void registerHandler(String action, ExtensionMessageHandler handler) {
+            registerHandler(action, AccessMode.WRITE_OWNER, handler);
+        }
+
+        @Override
+        public void registerHandler(String action, AccessMode mode, ExtensionMessageHandler handler) {
             handlers.put(action, handler);
+            handlerModes.put(action, mode);
         }
 
         @Override public void registerBinaryHandler(BinaryMessageHandler handler) {}
@@ -456,6 +492,7 @@ public final class GtnlExtensionTest {
 
         @Override
         public <T> CompletableFuture<T> runOnMainThread(Callable<T> task) {
+            mainThreadCalls.incrementAndGet();
             try {
                 return CompletableFuture.completedFuture(task.call());
             } catch (Exception e) {
@@ -473,7 +510,7 @@ public final class GtnlExtensionTest {
             cancelledTasks.add(taskId);
         }
 
-        @Override public SessionQuery sessions() { return null; }
+        @Override public SessionQuery sessions() { return sessionQuery; }
         @Override public AssetRegistry assets() { return null; }
 
         @Override

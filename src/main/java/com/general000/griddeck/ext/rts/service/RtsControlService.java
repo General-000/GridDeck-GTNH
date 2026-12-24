@@ -3,6 +3,7 @@ package com.general000.griddeck.ext.rts.service;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -110,6 +111,13 @@ public final class RtsControlService {
             return errorEnvelope("not_found", "未找到指定 RTS 节点或锚点");
         }
 
+        // Permanent strict multiplayer isolation: non-OP OWNER may only control their own anchors; GUEST never writes
+        String role = RtsAnchorRegistry.resolveRole(ctx, sessionId, isOp);
+        String guestOwner = RtsAnchorRegistry.resolveGuestOwner(ctx, sessionId);
+        if (!RtsAnchorRegistry.canAccessAnchor(anchor, username, isOp, role, guestOwner, true)) {
+            return errorEnvelope("forbidden", "无权控制该 RTS 节点（仅节点所有者或 OP 可执行批量控制）");
+        }
+
         // Enforce node plug-in module card gating unless OP disabled requireNodeToolModules
         if (cfg.requireNodeToolModules) {
             boolean hasMod = anchor.modules != null && anchor.modules.contains(reqMod);
@@ -179,8 +187,11 @@ public final class RtsControlService {
 
     private boolean checkAndRecordRateLimit(String sessionId) {
         String key = sessionId != null ? sessionId : "_anon";
-        Deque<Long> q = rateWindows.computeIfAbsent(key, k -> new ArrayDeque<Long>());
         long now = nanoClock.getAsLong();
+        if (rateWindows.size() > 64) {
+            pruneDisconnectedSessions(now);
+        }
+        Deque<Long> q = rateWindows.computeIfAbsent(key, k -> new ArrayDeque<Long>());
         synchronized (q) {
             while (!q.isEmpty() && (now - q.peekFirst().longValue()) >= RATE_WINDOW_NANOS) {
                 q.pollFirst();
@@ -190,6 +201,32 @@ public final class RtsControlService {
             }
             q.addLast(Long.valueOf(now));
             return true;
+        }
+    }
+
+    /** Removes rate-limit windows belonging to disconnected sessions or expired windows. */
+    public void pruneDisconnectedSessions() {
+        pruneDisconnectedSessions(nanoClock.getAsLong());
+    }
+
+    private void pruneDisconnectedSessions(long now) {
+        Iterator<Map.Entry<String, Deque<Long>>> it = rateWindows.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<String, Deque<Long>> entry = it.next();
+            String sid = entry.getKey();
+            Deque<Long> q = entry.getValue();
+            boolean disconnected = ctx != null && ctx.sessions() != null
+                && !"_anon".equals(sid) && !ctx.sessions().isSessionConnected(sid);
+            boolean empty;
+            synchronized (q) {
+                while (!q.isEmpty() && (now - q.peekFirst().longValue()) >= RATE_WINDOW_NANOS) {
+                    q.pollFirst();
+                }
+                empty = q.isEmpty();
+            }
+            if (disconnected || empty) {
+                it.remove();
+            }
         }
     }
 

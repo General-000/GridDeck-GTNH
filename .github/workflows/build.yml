@@ -7,6 +7,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -17,11 +20,37 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
 
-      - name: Build GridDeck Web SPA
-        working-directory: web
+      - name: Resolve & Verify Mod Version Consistency
+        id: version
+        shell: bash
         run: |
-          npm install
+          set -euo pipefail
+          GRADLE_VER=$(node -e 'const fs = require("fs"); const m = fs.readFileSync("build.gradle.kts", "utf8").match(/^project\.extra\["modVersion"\]\s*=\s*"([^"]+)"/m); if (m) process.stdout.write(m[1]);')
+          WEB_VER=$(node -p "require('./web/package.json').version")
+          if [ -z "$GRADLE_VER" ]; then
+            echo "ERROR: Could not extract modVersion from build.gradle.kts"
+            exit 1
+          fi
+          echo "Gradle version: $GRADLE_VER"
+          echo "Web package.json version: $WEB_VER"
+          if [ "$GRADLE_VER" != "$WEB_VER" ]; then
+            echo "ERROR: Version mismatch between build.gradle.kts ($GRADLE_VER) and web/package.json ($WEB_VER)"
+            exit 1
+          fi
+          echo "version=$GRADLE_VER" >> "$GITHUB_OUTPUT"
+
+      - name: Install, Typecheck, Test & Build GridDeck Web SPA
+        working-directory: web
+        env:
+          GRIDDECK_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run typecheck
+          npm test
           npm run build
 
       - name: Set up JDK 25
@@ -34,37 +63,82 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Verify Core Boundary, Run Unit Tests & Build Release JAR
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
+          set -euo pipefail
           chmod +x gradlew
-          ./gradlew verifyCoreBoundary test build -x spotlessCheck --stacktrace
+          ./gradlew verifyCoreBoundary test build -PskipWebBuild -x spotlessCheck --stacktrace
+          ls -la build/libs/
+          RELEASE_JAR="build/libs/griddeck-${VERSION}.jar"
+          if [ ! -f "$RELEASE_JAR" ]; then
+            echo "ERROR: Expected exact release JAR '$RELEASE_JAR' was not found!"
+            exit 1
+          fi
           mkdir -p dist-out/release
-          cp build/libs/griddeck-*.jar dist-out/release/
+          cp "$RELEASE_JAR" "dist-out/release/griddeck-${VERSION}.jar"
+          (cd dist-out/release && sha256sum "griddeck-${VERSION}.jar" > SHA256SUMS.txt)
+          cat dist-out/release/SHA256SUMS.txt
 
-      - name: Verify Release JAR Contents (No FaultTest)
+      - name: Verify Release JAR Contents (Web SPA, Notices & No FaultTest)
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          JAR=$(ls dist-out/release/griddeck-*.jar | grep -vE 'dev|sources|javadoc|api' | head -n 1)
-          echo "Release JAR: $JAR"
-          jar tf "$JAR" | grep -E 'assets/griddeck/web/index.html|com/general000/griddeck/GridDeckMod.class|META-INF/services/com.general000.griddeck.core.spi.GridDeckExtension'
-          if jar tf "$JAR" | grep -q 'ext/faulttest/'; then
+          set -euo pipefail
+          JAR="dist-out/release/griddeck-${VERSION}.jar"
+          echo "Inspecting Release JAR: $JAR"
+          ENTRIES=$(jar tf "$JAR")
+          for required in \
+            'assets/griddeck/web/index.html' \
+            'com/general000/griddeck/GridDeckMod.class' \
+            'META-INF/services/com.general000.griddeck.core.spi.GridDeckExtension' \
+            'META-INF/LICENSE' \
+            'META-INF/THIRD-PARTY-NOTICES.txt'; do
+            if ! grep -qxF "$required" <<< "$ENTRIES"; then
+              echo "ERROR: Missing required entry '$required' in $JAR!"
+              exit 1
+            fi
+          done
+          if grep -q 'ext/faulttest/' <<< "$ENTRIES"; then
             echo "ERROR: FaultTestExtension leaked into release JAR!"
             exit 1
           fi
+          echo "Release JAR verification PASSED."
 
       - name: Build FaultTest Verification JAR (-PenableFaultTest)
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          ./gradlew verifyCoreBoundary jar reobfJar -PenableFaultTest -x spotlessCheck --stacktrace
+          set -euo pipefail
+          ./gradlew verifyCoreBoundary jar reobfJar -PenableFaultTest -PskipWebBuild -x spotlessCheck --stacktrace
+          SRC_JAR="build/libs/griddeck-${VERSION}.jar"
+          if [ ! -f "$SRC_JAR" ]; then
+            echo "ERROR: Expected FaultTest JAR '$SRC_JAR' was not found!"
+            exit 1
+          fi
           mkdir -p dist-out/faulttest
-          JAR=$(ls build/libs/griddeck-*.jar | grep -vE 'dev|sources|javadoc|api' | head -n 1)
-          FT_JAR="dist-out/faulttest/$(basename "$JAR" .jar)-faulttest.jar"
-          cp "$JAR" "$FT_JAR"
-          jar tf "$FT_JAR" | grep 'ext/faulttest/FaultTestExtension.class'
+          FT_JAR="dist-out/faulttest/griddeck-${VERSION}-faulttest.jar"
+          cp "$SRC_JAR" "$FT_JAR"
+          FT_ENTRIES=$(jar tf "$FT_JAR")
+          grep -qxF 'com/general000/griddeck/ext/faulttest/FaultTestExtension.class' <<< "$FT_ENTRIES"
+          echo "FaultTest JAR verification PASSED: $FT_JAR"
 
-      - name: Upload build-libs
+      - name: Upload Release JAR Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: build-libs
+          name: griddeck-release-jar
+          if-no-files-found: error
           path: |
-            dist-out/release/griddeck-*.jar
-            !dist-out/release/*-dev*.jar
-            !dist-out/release/*-javadoc*.jar
-            dist-out/faulttest/griddeck-*-faulttest.jar
+            dist-out/release/griddeck-${{ steps.version.outputs.version }}.jar
+            dist-out/release/SHA256SUMS.txt
+
+      - name: Upload FaultTest JAR Artifact (Internal Verification Only)
+        uses: actions/upload-artifact@v4
+        with:
+          name: griddeck-faulttest-jar
+          if-no-files-found: error
+          path: |
+            dist-out/faulttest/griddeck-${{ steps.version.outputs.version }}-faulttest.jar

@@ -97,11 +97,40 @@ public final class GridDeckMod {
     }
 
     private static boolean isCompatibleVersion(String ver) {
+        return isCompatibleVersion(ver, Tags.VERSION);
+    }
+
+    public static boolean isCompatibleVersion(String ver, String localVersion) {
         if (ver == null) {
             return false;
         }
         String trimmed = ver.trim();
-        return trimmed.startsWith("2.") || "GRADLETOKEN_VERSION".equals(trimmed);
+        if (trimmed.isEmpty()) {
+            return false;
+        }
+        if ("GRADLETOKEN_VERSION".equals(trimmed)) {
+            return "GRADLETOKEN_VERSION".equals(localVersion);
+        }
+        // Strip optional pre-release / build metadata (e.g. 2.6.0-rc1+build)
+        int dash = trimmed.indexOf('-');
+        if (dash >= 0) {
+            trimmed = trimmed.substring(0, dash);
+        }
+        int plus = trimmed.indexOf('+');
+        if (plus >= 0) {
+            trimmed = trimmed.substring(0, plus);
+        }
+        String[] parts = trimmed.split("\\.");
+        if (parts.length < 2) {
+            return false;
+        }
+        try {
+            int major = Integer.parseInt(parts[0]);
+            int minor = Integer.parseInt(parts[1]);
+            return major == 2 && minor >= 1;
+        } catch (NumberFormatException e) {
+            return false;
+        }
     }
 
     public GridDeckCore getCore() {

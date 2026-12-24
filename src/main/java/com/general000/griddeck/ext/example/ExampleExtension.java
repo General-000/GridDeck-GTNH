@@ -11,6 +11,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import com.general000.griddeck.core.spi.AccessMode;
 import com.general000.griddeck.core.spi.ContractResult;
 import com.general000.griddeck.core.spi.ExecutionMode;
 import com.general000.griddeck.core.spi.GridDeckContext;
@@ -19,6 +20,7 @@ import com.general000.griddeck.core.spi.ParamDescriptor;
 import com.general000.griddeck.core.spi.RegistrationContext;
 import com.general000.griddeck.core.spi.ScaleLevel;
 import com.general000.griddeck.core.spi.TierLevel;
+import com.general000.griddeck.core.util.JsonParams;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
@@ -49,11 +51,21 @@ public final class ExampleExtension implements GridDeckExtension {
 
     @Override
     public String version() {
-        return "1.0.0";
+        return "2.6.0";
+    }
+
+    @Override
+    public boolean defaultEnabled() {
+        return false;
     }
 
     @Override
     public void onRegister(RegistrationContext reg) {
+        // Keep block registered as a hidden save-compatibility placeholder when serverOnlyMode=false
+        // so upgrading existing v2.0-v2.5 worlds never triggers Forge missing-block prompts (V6).
+        if (reg == null || reg.isServerOnlyMode()) {
+            return;
+        }
         reg.registerBlock(new BlockExampleBeacon(reg), "example_beacon");
     }
 
@@ -112,7 +124,7 @@ public final class ExampleExtension implements GridDeckExtension {
         });
 
         // 4. Register Text RPC handlers
-        ctx.registerHandler("echo", (sessionId, username, op, payload) -> {
+        ctx.registerHandler("echo", AccessMode.READ_ONLY, (sessionId, username, op, payload) -> {
             Map<String, Object> res = new LinkedHashMap<String, Object>();
             res.put("by", username);
             res.put("op", Boolean.valueOf(op));
@@ -122,10 +134,13 @@ public final class ExampleExtension implements GridDeckExtension {
             return res;
         });
 
-        ctx.registerHandler("test_contract", (sessionId, username, op, payload) -> {
-            JsonObject obj = (payload != null && payload.isJsonObject()) ? payload.getAsJsonObject() : new JsonObject();
-            String mode = obj.has("mode") ? obj.get("mode").getAsString() : "echo";
-            long timeoutMs = obj.has("timeoutMs") ? obj.get("timeoutMs").getAsLong() : 500L;
+        ctx.registerHandler("test_contract", AccessMode.ADMIN_OP, (sessionId, username, op, payload) -> {
+            if (!op) {
+                throw new SecurityException("仅服务器 OP 可调用 test_contract 契约验证接口");
+            }
+            JsonObject obj = JsonParams.asObj(payload);
+            String mode = JsonParams.strOrDefault(obj, "mode", "echo");
+            long timeoutMs = JsonParams.longVal(obj, "timeoutMs", 500L);
             if ("slow_timeout".equals(mode)) {
                 Map<String, Object> p = new LinkedHashMap<String, Object>();
                 p.put("delayMs", Integer.valueOf(250));
@@ -151,45 +166,57 @@ public final class ExampleExtension implements GridDeckExtension {
             return contractResultToMap(r);
         });
 
-        // E8 verification caller: invokes ae.storage.query.v1 strictly through Core ContractBus (zero ext.ae import)
-        ctx.registerHandler("test_ae_query", (sessionId, username, op, payload) -> {
-            JsonObject obj = (payload != null && payload.isJsonObject()) ? payload.getAsJsonObject() : new JsonObject();
+        // E8 verification caller (OP-only): invokes ae.storage.query.v1 strictly through Core ContractBus (zero ext.ae import)
+        ctx.registerHandler("test_ae_query", AccessMode.ADMIN_OP, (sessionId, username, op, payload) -> {
+            if (!op) {
+                throw new SecurityException("仅服务器 OP 可调用 test_ae_query 契约验证接口");
+            }
+            JsonObject obj = JsonParams.asObj(payload);
             Map<String, Object> req = new LinkedHashMap<String, Object>();
-            if (obj.has("bridgeId") && !obj.get("bridgeId").isJsonNull()) {
-                req.put("bridgeId", obj.get("bridgeId").getAsString());
+            String bridgeId = JsonParams.str(obj, "bridgeId");
+            if (bridgeId != null) {
+                req.put("bridgeId", bridgeId);
             }
-            if (obj.has("key") && !obj.get("key").isJsonNull()) {
-                req.put("key", obj.get("key").getAsString());
+            String key = JsonParams.str(obj, "key");
+            if (key != null) {
+                req.put("key", key);
             }
+            attachCallerIdentity(ctx, sessionId, username, op, req);
             ContractResult r = ctx.contracts().call("ae.storage.query.v1", req, 2000L).get(3, TimeUnit.SECONDS);
             return contractResultToMap(r);
         });
 
-        // C8 verification caller: invokes ae.craft.v1 (ASYNC) strictly through Core ContractBus with 25s fallback timeout
-        ctx.registerHandler("test_ae_craft", (sessionId, username, op, payload) -> {
-            JsonObject obj = (payload != null && payload.isJsonObject()) ? payload.getAsJsonObject() : new JsonObject();
+        // C8 verification caller (OP-only): invokes ae.craft.v1 (ASYNC) strictly through Core ContractBus with 25s fallback timeout
+        ctx.registerHandler("test_ae_craft", AccessMode.ADMIN_OP, (sessionId, username, op, payload) -> {
+            if (!op) {
+                throw new SecurityException("仅服务器 OP 可调用 test_ae_craft 契约验证接口");
+            }
+            JsonObject obj = JsonParams.asObj(payload);
             Map<String, Object> req = new LinkedHashMap<String, Object>();
-            req.put("action", obj.has("action") && !obj.get("action").isJsonNull() ? obj.get("action").getAsString() : "request");
-            if (obj.has("bridgeId") && !obj.get("bridgeId").isJsonNull()) {
-                req.put("bridgeId", obj.get("bridgeId").getAsString());
+            req.put("action", JsonParams.strOrDefault(obj, "action", "request"));
+            String bridgeId = JsonParams.str(obj, "bridgeId");
+            if (bridgeId != null) {
+                req.put("bridgeId", bridgeId);
             }
-            if (obj.has("key") && !obj.get("key").isJsonNull()) {
-                req.put("key", obj.get("key").getAsString());
+            String key = JsonParams.str(obj, "key");
+            if (key != null) {
+                req.put("key", key);
             }
-            req.put("amount", Long.valueOf(obj.has("amount") && !obj.get("amount").isJsonNull() ? obj.get("amount").getAsLong() : 1L));
-            req.put("ignoreMissing", Boolean.valueOf(obj.has("ignoreMissing") && obj.get("ignoreMissing").getAsBoolean()));
-            req.put("liteMode", Boolean.valueOf(obj.has("liteMode") && obj.get("liteMode").getAsBoolean()));
+            req.put("amount", Long.valueOf(JsonParams.longVal(obj, "amount", 1L)));
+            req.put("ignoreMissing", Boolean.valueOf(JsonParams.boolVal(obj, "ignoreMissing", false)));
+            req.put("liteMode", Boolean.valueOf(JsonParams.boolVal(obj, "liteMode", false)));
             req.put("requester", "example");
+            attachCallerIdentity(ctx, sessionId, username, op, req);
             ContractResult r = ctx.contracts().call("ae.craft.v1", req, 25_000L).get(26, TimeUnit.SECONDS);
             return contractResultToMap(r);
         });
 
         // R8 verification caller (OP-only): invokes rts.anchor.v1 strictly through Core ContractBus (zero ext.rts import)
-        ctx.registerHandler("test_rts_anchor", (sessionId, username, op, payload) -> {
+        ctx.registerHandler("test_rts_anchor", AccessMode.ADMIN_OP, (sessionId, username, op, payload) -> {
             if (!op) {
                 throw new SecurityException("仅服务器 OP 可调用 test_rts_anchor 契约验证接口");
             }
-            JsonObject obj = (payload != null && payload.isJsonObject()) ? payload.getAsJsonObject() : new JsonObject();
+            JsonObject obj = JsonParams.asObj(payload);
             Map<String, Object> req = new LinkedHashMap<String, Object>();
             for (Map.Entry<String, JsonElement> e : obj.entrySet()) {
                 JsonElement v = e.getValue();
@@ -200,16 +227,17 @@ public final class ExampleExtension implements GridDeckExtension {
                     else req.put(e.getKey(), v.getAsString());
                 }
             }
+            attachCallerIdentity(ctx, sessionId, username, op, req);
             ContractResult r = ctx.contracts().call("rts.anchor.v1", req, 2000L).get(3, TimeUnit.SECONDS);
             return contractResultToMap(r);
         });
 
         // U9 verification caller (OP-only): invokes rts.marker.v1 strictly through Core ContractBus (zero ext.rts import)
-        ctx.registerHandler("test_rts_marker", (sessionId, username, op, payload) -> {
+        ctx.registerHandler("test_rts_marker", AccessMode.ADMIN_OP, (sessionId, username, op, payload) -> {
             if (!op) {
                 throw new SecurityException("仅服务器 OP 可调用 test_rts_marker 契约验证接口");
             }
-            JsonObject obj = (payload != null && payload.isJsonObject()) ? payload.getAsJsonObject() : new JsonObject();
+            JsonObject obj = JsonParams.asObj(payload);
             Map<String, Object> req = new LinkedHashMap<String, Object>();
             for (Map.Entry<String, JsonElement> e : obj.entrySet()) {
                 JsonElement v = e.getValue();
@@ -220,24 +248,26 @@ public final class ExampleExtension implements GridDeckExtension {
                     else req.put(e.getKey(), v.getAsString());
                 }
             }
+            attachCallerIdentity(ctx, sessionId, username, op, req);
             ContractResult r = ctx.contracts().call("rts.marker.v1", req, 2000L).get(3, TimeUnit.SECONDS);
             return contractResultToMap(r);
         });
 
         // V8 verification caller (OP-only): invokes vehicle.fleet.v1 strictly through Core ContractBus (zero ext.vehicle import)
-        ctx.registerHandler("test_vehicle_fleet", (sessionId, username, op, payload) -> {
+        ctx.registerHandler("test_vehicle_fleet", AccessMode.ADMIN_OP, (sessionId, username, op, payload) -> {
             if (!op) {
                 throw new SecurityException("仅服务器 OP 可调用 test_vehicle_fleet 契约验证接口");
             }
-            JsonObject obj = (payload != null && payload.isJsonObject()) ? payload.getAsJsonObject() : new JsonObject();
+            JsonObject obj = JsonParams.asObj(payload);
             Map<String, Object> req = new LinkedHashMap<String, Object>();
-            req.put("action", obj.has("action") && !obj.get("action").isJsonNull() ? obj.get("action").getAsString() : "list");
+            req.put("action", JsonParams.strOrDefault(obj, "action", "list"));
+            attachCallerIdentity(ctx, sessionId, username, op, req);
             ContractResult r = ctx.contracts().call("vehicle.fleet.v1", req, 2000L).get(3, TimeUnit.SECONDS);
             return contractResultToMap(r);
         });
 
         // 5. Register inbound binary handler
-        ctx.registerBinaryHandler((sessionId, subTopic, op, seq, flags, payload) -> {
+        ctx.registerBinaryHandler(AccessMode.WRITE_OWNER, (sessionId, subTopic, op, seq, flags, payload) -> {
             String text = new String(payload, StandardCharsets.UTF_8);
             byte[] reply = ("ACK#" + seq + ":" + text).getBytes(StandardCharsets.UTF_8);
             ctx.publishBinary(subTopic, OP_ECHO_BIN, reply, true, true);
@@ -270,6 +300,26 @@ public final class ExampleExtension implements GridDeckExtension {
     @Override
     public Set<String> capabilities() {
         return new LinkedHashSet<String>(Arrays.asList("ext.example.echo", "ext.example.binary", "ext.example.contracts"));
+    }
+
+    private static void attachCallerIdentity(GridDeckContext ctx, String sessionId, String username, boolean op,
+        Map<String, Object> req) {
+        req.put("actor", username != null ? username : "");
+        req.put("op", Boolean.valueOf(op));
+        String role = op ? "OP" : "OWNER";
+        String guestOwner = "";
+        if (ctx != null && ctx.sessions() != null && sessionId != null) {
+            String r = ctx.sessions().getRole(sessionId);
+            if (r != null && !r.trim().isEmpty()) {
+                role = r.trim();
+            }
+            String go = ctx.sessions().getGuestOwner(sessionId);
+            if (go != null) {
+                guestOwner = go;
+            }
+        }
+        req.put("role", role);
+        req.put("guestOwner", guestOwner);
     }
 
     private static Map<String, Object> contractResultToMap(ContractResult r) {

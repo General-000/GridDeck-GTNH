@@ -20,6 +20,7 @@ import net.minecraftforge.fluids.FluidStack;
 import org.apache.logging.log4j.Logger;
 
 import com.general000.griddeck.core.spi.AssetRegistry;
+import com.general000.griddeck.core.util.LoadedChunkTeScanner;
 
 /**
  * Pure-reflection bridge for FunctionalStorage ({@code com.hfstudio.functionalstorage.*}).
@@ -168,57 +169,42 @@ public final class FunctionalStorageBridge {
         }
 
         MinecraftServer server = StoragePlusModProbe.getServerSafe();
-        if (server != null && server.worldServers != null) {
-            WorldServer[] worlds = server.worldServers;
-            outer:
-            for (int wi = 0; wi < worlds.length; wi++) {
-                WorldServer ws = worlds[wi];
-                if (ws == null || ws.loadedTileEntityList == null) {
-                    continue;
-                }
-                int dim = ws.provider != null ? ws.provider.dimensionId : 0;
-                List<Object> snapshot = new ArrayList<Object>(ws.loadedTileEntityList);
-                for (int i = 0; i < snapshot.size(); i++) {
-                    if (scannedTes >= MAX_SCAN_TES) {
-                        truncated = true;
-                        break outer;
-                    }
-                    scannedTes++;
-                    Object obj = snapshot.get(i);
-                    if (!(obj instanceof TileEntity)) {
-                        continue;
-                    }
-                    TileEntity te = (TileEntity) obj;
-                    if (te.isInvalid()) {
-                        continue;
-                    }
-                    if (!te.getClass().getName().startsWith(PKG_PREFIX)) {
-                        continue;
-                    }
+        if (server != null) {
+            LoadedChunkTeScanner.ScanResult scan = LoadedChunkTeScanner.scan(
+                server,
+                MAX_SCAN_TES,
+                te -> te.getClass().getName().startsWith(PKG_PREFIX));
+            scannedTes = scan.scannedCount;
+            truncated = scan.truncated;
 
-                    if (isController(te)) {
-                        if (controllers.size() < MAX_CONTROLLERS) {
-                            Map<String, Object> entry = readController(dim, te);
-                            if (entry != null) {
-                                controllers.add(entry);
-                            }
+            for (int i = 0; i < scan.tiles.size(); i++) {
+                TileEntity te = scan.tiles.get(i);
+                int dim = (te.getWorldObj() != null && te.getWorldObj().provider != null)
+                    ? te.getWorldObj().provider.dimensionId
+                    : 0;
+
+                if (isController(te)) {
+                    if (controllers.size() < MAX_CONTROLLERS) {
+                        Map<String, Object> entry = readController(dim, te);
+                        if (entry != null) {
+                            controllers.add(entry);
                         }
-                    } else if (isAdaptiveMatrix(te)) {
-                        if (adaptiveMatrices.size() < MAX_MATRICES) {
-                            Map<String, Object> entry = readAdaptiveMatrix(dim, te);
-                            if (entry != null) {
-                                adaptiveMatrices.add(entry);
-                            }
+                    }
+                } else if (isAdaptiveMatrix(te)) {
+                    if (adaptiveMatrices.size() < MAX_MATRICES) {
+                        Map<String, Object> entry = readAdaptiveMatrix(dim, te);
+                        if (entry != null) {
+                            adaptiveMatrices.add(entry);
                         }
-                    } else if (isControllableDrawer(te)) {
-                        if (drawers.size() < MAX_DRAWERS) {
-                            Map<String, Object> entry = readDrawer(dim, te);
-                            if (entry != null) {
-                                drawers.add(entry);
-                            }
-                        } else {
-                            drawersTruncated = true;
+                    }
+                } else if (isControllableDrawer(te)) {
+                    if (drawers.size() < MAX_DRAWERS) {
+                        Map<String, Object> entry = readDrawer(dim, te);
+                        if (entry != null) {
+                            drawers.add(entry);
                         }
+                    } else {
+                        drawersTruncated = true;
                     }
                 }
             }
@@ -237,10 +223,13 @@ public final class FunctionalStorageBridge {
     }
 
     /**
-     * Safely toggles lock state on a loaded {@code ControllableDrawerTile} without loading chunks.
+     * Safely toggles lock state on a loaded {@code ControllableDrawerTile} without loading chunks,
+     * strictly verifying ownership for non-OP callers (unowned drawers are OP-only).
      * Must be invoked on the server main thread.
      */
-    public Map<String, Object> setDrawerLocked(int dim, int x, int y, int z, boolean locked) {
+    public Map<String, Object> setDrawerLocked(
+        int dim, int x, int y, int z, boolean locked, String callerUser, boolean op) {
+
         Map<String, Object> res = new LinkedHashMap<String, Object>();
         res.put("dim", Integer.valueOf(dim));
         res.put("x", Integer.valueOf(x));
@@ -268,6 +257,11 @@ public final class FunctionalStorageBridge {
             res.put("ok", Boolean.FALSE);
             res.put("message", "目标位置不是有效的 FunctionalStorage 抽屉");
             return res;
+        }
+
+        String owner = StoragePlusModProbe.extractTileOwner(te);
+        if (!isAuthorizedOwner(owner, callerUser, op)) {
+            throw new SecurityException("无权锁定或解锁其他玩家或无归属的抽屉");
         }
 
         try {
@@ -306,6 +300,17 @@ public final class FunctionalStorageBridge {
             res.put("message", "锁定操作失败: " + t.getMessage());
             return res;
         }
+    }
+
+    public static boolean isAuthorizedOwner(String resourceOwner, String callerUser, boolean op) {
+        if (op) {
+            return true;
+        }
+        if (resourceOwner == null || resourceOwner.trim().isEmpty()) {
+            return false;
+        }
+        return callerUser != null && !callerUser.trim().isEmpty()
+            && resourceOwner.trim().equalsIgnoreCase(callerUser.trim());
     }
 
     // ---- Type Matchers ----
@@ -365,6 +370,7 @@ public final class FunctionalStorageBridge {
 
             m.put("drawerCount", Integer.valueOf(Math.max(0, drawerCount)));
             m.put("linkingRange", Integer.valueOf(Math.max(0, linkingRange)));
+            m.put("owner", StoragePlusModProbe.extractTileOwner(te));
             return m;
         } catch (Throwable ignored) {
             return null;
@@ -437,6 +443,7 @@ public final class FunctionalStorageBridge {
             m.put("costPerTick", Long.valueOf(Math.max(0L, costPerTick)));
             m.put("linkedControllers", Integer.valueOf(Math.max(0, linkedControllers)));
             m.put("unassignedDisplayCount", Integer.valueOf(Math.max(0, unassignedDisplayCount)));
+            m.put("owner", StoragePlusModProbe.extractTileOwner(te));
             return m;
         } catch (Throwable ignored) {
             return null;
@@ -494,6 +501,7 @@ public final class FunctionalStorageBridge {
             m.put("creative", Boolean.valueOf(creative));
             m.put("maxStorage", Long.valueOf(Math.max(0L, maxStorage)));
             m.put("priority", Integer.valueOf(priority));
+            m.put("owner", StoragePlusModProbe.extractTileOwner(te));
             m.put("slots", slots);
             return m;
         } catch (Throwable ignored) {
@@ -898,8 +906,16 @@ public final class FunctionalStorageBridge {
                     StoragePlusModProbe.readProp(handler, new String[] { "isVoid", "isVoiding" }, new String[] { "isVoid", "voidOverflow" }),
                     false);
 
+                String owner = StoragePlusModProbe.asString(
+                    StoragePlusModProbe.readProp(
+                        handler,
+                        new String[] { "getOwnerName", "getOwner", "getPlayerName" },
+                        new String[] { "ownerName", "owner", "playerName" }),
+                    "");
+
                 Map<String, Object> rec = new LinkedHashMap<String, Object>();
                 rec.put("frequency", freqId);
+                rec.put("owner", owner);
                 rec.put("locked", Boolean.valueOf(locked));
                 rec.put("voidOverflow", Boolean.valueOf(voidOverflow));
                 rec.put("slots", slots);

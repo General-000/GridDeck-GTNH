@@ -10,6 +10,7 @@ public final class WirelessComputationEntry {
 
     public String teamId = "";
     public String teamName = "";
+    public String ownerName = "";
     public boolean wirelessEnabled = false;
     public boolean astralArrayActive = false;
     public long latestActivatedAstralArray = 0L;
@@ -42,6 +43,7 @@ public final class WirelessComputationEntry {
         Map<String, Object> m = new LinkedHashMap<String, Object>();
         m.put("teamId", teamId);
         m.put("teamName", teamName);
+        m.put("ownerName", ownerName);
         m.put("wirelessEnabled", Boolean.valueOf(wirelessEnabled));
         m.put("astralArrayActive", Boolean.valueOf(astralArrayActive));
         m.put("latestActivatedAstralArray", Long.valueOf(latestActivatedAstralArray));

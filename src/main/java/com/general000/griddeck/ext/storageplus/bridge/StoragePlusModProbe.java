@@ -32,10 +32,10 @@ import net.minecraftforge.fluids.Fluid;
 import net.minecraftforge.fluids.FluidStack;
 
 import com.general000.griddeck.core.spi.AssetRegistry;
+import com.general000.griddeck.core.util.ExtReflectUtil;
 import com.mojang.authlib.GameProfile;
 
 import cpw.mods.fml.common.Loader;
-import cpw.mods.fml.common.ModContainer;
 import cpw.mods.fml.common.registry.GameData;
 
 /**
@@ -90,18 +90,10 @@ public final class StoragePlusModProbe {
                 return "not_loaded";
             }
             String clean = modId.trim();
-            try {
-                Loader loader = Loader.instance();
-                if (loader != null) {
-                    Map<String, ModContainer> mods = loader.getIndexedModList();
-                    if (mods != null) {
-                        ModContainer mc = mods.get(clean);
-                        if (mc != null && mc.getVersion() != null && !mc.getVersion().trim().isEmpty()) {
-                            return mc.getVersion().trim();
-                        }
-                    }
-                }
-            } catch (Throwable ignored) {}
+            String ver = ExtReflectUtil.detectModVersion(clean);
+            if (ver != null && !ver.isEmpty()) {
+                return ver;
+            }
             return isModLoaded(clean) ? "unknown" : "not_loaded";
         }
     };
@@ -135,36 +127,16 @@ public final class StoragePlusModProbe {
             return null;
         }
         for (int i = 0; i < classNames.length; i++) {
-            String name = classNames[i];
-            if (name == null || name.isEmpty()) {
-                continue;
+            Class<?> c = ExtReflectUtil.loadClass(classNames[i]);
+            if (c != null) {
+                return c;
             }
-            try {
-                return Class.forName(name);
-            } catch (Throwable ignored) {}
         }
         return null;
     }
 
     public static Method findMethod(Class<?> cls, String name, Class<?>... paramTypes) {
-        if (cls == null || name == null || name.isEmpty()) {
-            return null;
-        }
-        try {
-            Method m = cls.getMethod(name, paramTypes);
-            m.setAccessible(true);
-            return m;
-        } catch (Throwable ignored) {}
-        Class<?> cur = cls;
-        while (cur != null && cur != Object.class) {
-            try {
-                Method m = cur.getDeclaredMethod(name, paramTypes);
-                m.setAccessible(true);
-                return m;
-            } catch (Throwable ignored) {}
-            cur = cur.getSuperclass();
-        }
-        return null;
+        return ExtReflectUtil.findMethod(cls, name, paramTypes);
     }
 
     public static Method findMethodByNameAndArity(Class<?> cls, String name, int arity) {
@@ -175,8 +147,7 @@ public final class StoragePlusModProbe {
             Method[] pub = cls.getMethods();
             for (int i = 0; i < pub.length; i++) {
                 if (name.equals(pub[i].getName()) && pub[i].getParameterTypes().length == arity) {
-                    pub[i].setAccessible(true);
-                    return pub[i];
+                    return ExtReflectUtil.findMethod(cls, name, pub[i].getParameterTypes());
                 }
             }
         } catch (Throwable ignored) {}
@@ -186,8 +157,7 @@ public final class StoragePlusModProbe {
                 Method[] decl = cur.getDeclaredMethods();
                 for (int i = 0; i < decl.length; i++) {
                     if (name.equals(decl[i].getName()) && decl[i].getParameterTypes().length == arity) {
-                        decl[i].setAccessible(true);
-                        return decl[i];
+                        return ExtReflectUtil.findMethod(cls, name, decl[i].getParameterTypes());
                     }
                 }
             } catch (Throwable ignored) {}
@@ -197,38 +167,28 @@ public final class StoragePlusModProbe {
     }
 
     public static Method findNoArgMethod(Class<?> cls, String... names) {
-        if (cls == null || names == null) {
-            return null;
-        }
-        for (int i = 0; i < names.length; i++) {
-            Method m = findMethod(cls, names[i]);
-            if (m != null) {
-                return m;
-            }
-        }
-        return null;
+        return ExtReflectUtil.findMethodAny(cls, names);
     }
 
     public static Field findField(Class<?> cls, String... names) {
-        if (cls == null || names == null) {
-            return null;
+        return ExtReflectUtil.findFieldAny(cls, names);
+    }
+
+    public static String extractTileOwner(TileEntity te) {
+        if (te == null) {
+            return "";
         }
-        for (int i = 0; i < names.length; i++) {
-            String name = names[i];
-            if (name == null || name.isEmpty()) {
-                continue;
-            }
-            Class<?> cur = cls;
-            while (cur != null && cur != Object.class) {
-                try {
-                    Field f = cur.getDeclaredField(name);
-                    f.setAccessible(true);
-                    return f;
-                } catch (Throwable ignored) {}
-                cur = cur.getSuperclass();
+        Object raw = readProp(
+            te,
+            new String[] { "getOwnerName", "getOwner", "getPlayerName", "getPlacedBy", "getOwnerUUID" },
+            new String[] { "ownerName", "owner", "playerName", "placedBy", "ownerUuid", "ownerUUID" });
+        if (raw != null) {
+            String s = asString(raw, "");
+            if (!s.isEmpty() && !s.contains("@")) {
+                return s;
             }
         }
-        return null;
+        return "";
     }
 
     public static Object invokeNoArg(Object target, String... methodNames) {

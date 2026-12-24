@@ -1,3 +1,6 @@
+import { tr } from '../../core/i18n';
+import { UiLang } from '../../core/panelRegistry';
+
 export interface DroneWaypoint {
   x: number;
   y: number;
@@ -50,17 +53,17 @@ export function isGroundRover(d: { vehicleClass?: string }): boolean {
   return (d.vehicleClass || '').toLowerCase() === 'ground';
 }
 
-export function droneModeLabel(mode: string, vehicleClass?: string): string {
+export function droneModeLabel(mode: string, vehicleClass?: string, lang?: UiLang): string {
   const gnd = (vehicleClass || '').toLowerCase() === 'ground';
   switch (mode) {
-    case 'direct_drive': return '直控驾驶中';
-    case 'moving': return gnd ? '驶往目标' : '飞往目标';
-    case 'patrol': return gnd ? '路径点巡航' : '多点巡航';
-    case 'returning': return '返航中';
-    case 'edge_hold': return '区块边缘制动';
-    case 'obstacle_hold': return '障碍/危险制动';
-    case 'low_battery': return '低电保护';
-    default: return gnd ? '驻车待命' : '悬停待命';
+    case 'direct_drive': return tr(lang, '直控驾驶中', 'Direct Drive');
+    case 'moving': return gnd ? tr(lang, '驶往目标', 'Driving') : tr(lang, '飞往目标', 'Flying');
+    case 'patrol': return gnd ? tr(lang, '路径点巡航', 'Waypoint Patrol') : tr(lang, '多点巡航', 'Patrolling');
+    case 'returning': return tr(lang, '返航中', 'Returning');
+    case 'edge_hold': return tr(lang, '区块边缘制动', 'Chunk Edge Hold');
+    case 'obstacle_hold': return tr(lang, '障碍/危险制动', 'Obstacle Hold');
+    case 'low_battery': return tr(lang, '低电保护', 'Low Battery');
+    default: return gnd ? tr(lang, '驻车待命', 'Parked') : tr(lang, '悬停待命', 'Hovering');
   }
 }
 

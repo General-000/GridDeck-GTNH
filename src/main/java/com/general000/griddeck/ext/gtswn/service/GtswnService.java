@@ -11,14 +11,15 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 
 import com.general000.griddeck.core.spi.GridDeckContext;
+import com.general000.griddeck.core.spi.SessionQuery;
 import com.general000.griddeck.ext.gtswn.bridge.GtswnBridge;
 
 /**
  * Pure-Java service layer for {@code ext.gtswn}.
  * <p>
  * Dispatches all world/registry reads and OP safety toggles onto the server main thread via
- * {@link GridDeckContext#runOnMainThread(Callable)}, enforces bounded sorting/filtering,
- * records audit events, and degrades gracefully when GTSWN runtime data is unavailable.
+ * {@link GridDeckContext#runOnMainThread(Callable)}, enforces strict multiplayer read/write
+ * isolation, records audit events, and surfaces explicit degraded errors on main-thread failure.
  */
 public final class GtswnService {
 
@@ -36,25 +37,43 @@ public final class GtswnService {
         this.bridge = bridge;
     }
 
+    private static final class MainResult<T> {
+        final boolean ok;
+        final T value;
+        final String error;
+
+        MainResult(boolean ok, T value, String error) {
+            this.ok = ok;
+            this.value = value;
+            this.error = error == null ? "" : error;
+        }
+    }
+
     /**
      * Aggregates summary KPIs, wireless EU snapshot/sparkline, quantum safety flag,
      * and counts of bound devices, quantum controllers/incorporations, and wireless nodes.
+     * Non-OP sessions are strictly scoped to their own (or guestOwner's) data.
      */
-    @SuppressWarnings("unchecked")
     public Map<String, Object> getOverview(
+        final String sessionId,
         final String callerUser,
+        final boolean op,
         final String requestedOwner,
         final String requestedUuid,
         final int historyLimit) {
 
         long t0 = System.nanoTime();
         final int hLimit = Math.max(1, Math.min(120, historyLimit > 0 ? historyLimit : DEFAULT_HISTORY_LIMIT));
+        final String effectiveOwner = op ? "" : resolveEffectiveOwner(sessionId, callerUser);
+        final String queryOwner = op ? requestedOwner : effectiveOwner;
+        final String queryUuid = op ? requestedUuid : null;
+        final String queryCaller = op ? callerUser : effectiveOwner;
 
-        Map<String, Object> raw = runMainSafe(new Callable<Map<String, Object>>() {
+        MainResult<Map<String, Object>> mainRes = runMainSafe(new Callable<Map<String, Object>>() {
             @Override
             public Map<String, Object> call() {
                 Map<String, Object> bundle = new LinkedHashMap<String, Object>();
-                bundle.put("wireless", bridge.readMonitorSnapshot(requestedOwner, requestedUuid, callerUser, hLimit));
+                bundle.put("wireless", bridge.readMonitorSnapshot(queryOwner, queryUuid, queryCaller, hLimit));
                 bundle.put("devices", bridge.readDeviceLedger(MAX_DEVICE_SCAN));
                 bundle.put("quantum", bridge.readQuantumState());
                 bundle.put("nodes", bridge.readWirelessNodes(DEFAULT_NODE_LIMIT));
@@ -62,6 +81,20 @@ public final class GtswnService {
             }
         });
 
+        if (!mainRes.ok) {
+            Map<String, Object> degraded = new LinkedHashMap<String, Object>();
+            degraded.put("ok", Boolean.FALSE);
+            degraded.put("degraded", Boolean.TRUE);
+            degraded.put("error", mainRes.error);
+            degraded.put("ts", Long.valueOf(System.currentTimeMillis()));
+            degraded.put("available", Boolean.valueOf(bridge.isAvailable()));
+            degraded.put("healthStatus", bridge.getHealthStatus());
+            degraded.put("detectedVersion", bridge.getDetectedVersion());
+            degraded.put("healthDetail", bridge.getHealthDetail());
+            return degraded;
+        }
+
+        Map<String, Object> raw = mainRes.value != null ? mainRes.value : new LinkedHashMap<String, Object>();
         Map<String, Object> wireless = asMap(raw.get("wireless"));
         if (wireless.isEmpty()) {
             wireless = defaultWirelessMap();
@@ -69,6 +102,14 @@ public final class GtswnService {
         List<Map<String, Object>> devices = asListOfMaps(raw.get("devices"));
         Map<String, Object> quantum = asMap(raw.get("quantum"));
         Map<String, Object> nodes = asMap(raw.get("nodes"));
+
+        // Enforce strict read isolation for non-OP sessions
+        if (!op) {
+            wireless = filterWirelessForOwner(wireless, effectiveOwner);
+            devices = filterByOwner(devices, effectiveOwner);
+            quantum = filterQuantumForOwner(quantum, effectiveOwner);
+            nodes = filterNodesForOwner(nodes, effectiveOwner);
+        }
 
         int running = 0;
         int idle = 0;
@@ -88,9 +129,7 @@ public final class GtswnService {
         }
 
         List<Map<String, Object>> profiles = asListOfMaps(wireless.get("profiles"));
-        boolean safetyEnabled = quantum.containsKey("safetyEnabled")
-            ? Boolean.TRUE.equals(quantum.get("safetyEnabled"))
-            : bridge.isQuantumSafetyEnabled();
+        boolean safetyEnabled = Boolean.TRUE.equals(quantum.get("safetyEnabled"));
 
         Map<String, Object> counts = new LinkedHashMap<String, Object>();
         counts.put("devices", Integer.valueOf(devices.size()));
@@ -118,6 +157,7 @@ public final class GtswnService {
 
         Map<String, Object> resp = new LinkedHashMap<String, Object>();
         resp.put("ok", Boolean.TRUE);
+        resp.put("degraded", Boolean.FALSE);
         resp.put("ts", Long.valueOf(System.currentTimeMillis()));
         resp.put("available", Boolean.valueOf(bridge.isAvailable()));
         resp.put("healthStatus", bridge.getHealthStatus());
@@ -133,8 +173,16 @@ public final class GtswnService {
     /**
      * Lists bound DIT factory machines sorted by {@code |inAvg| + |outAvg|} descending,
      * with optional substring search, state/favorite filter, and upper limit (capped at 200).
+     * Non-OP sessions see only devices owned by themselves (or their guestOwner).
      */
-    public Map<String, Object> listDevices(String query, String stateFilter, int limit) {
+    public Map<String, Object> listDevices(
+        String sessionId,
+        String callerUser,
+        boolean op,
+        String query,
+        String stateFilter,
+        int limit) {
+
         long t0 = System.nanoTime();
         int clampedLimit = Math.max(1, Math.min(MAX_DEVICES_RETURN, limit > 0 ? limit : MAX_DEVICES_RETURN));
         String q = query != null ? query.trim().toLowerCase(Locale.ROOT) : "";
@@ -143,12 +191,30 @@ public final class GtswnService {
             sf = "all";
         }
 
-        List<Map<String, Object>> allDevices = runMainListSafe(new Callable<List<Map<String, Object>>>() {
+        MainResult<List<Map<String, Object>>> mainRes = runMainSafe(new Callable<List<Map<String, Object>>>() {
             @Override
             public List<Map<String, Object>> call() {
                 return bridge.readDeviceLedger(MAX_DEVICE_SCAN);
             }
         });
+
+        if (!mainRes.ok) {
+            Map<String, Object> degraded = new LinkedHashMap<String, Object>();
+            degraded.put("ok", Boolean.FALSE);
+            degraded.put("degraded", Boolean.TRUE);
+            degraded.put("error", mainRes.error);
+            degraded.put("ts", Long.valueOf(System.currentTimeMillis()));
+            degraded.put("available", Boolean.valueOf(bridge.isAvailable()));
+            degraded.put("devices", new ArrayList<Map<String, Object>>());
+            return degraded;
+        }
+
+        List<Map<String, Object>> allDevices = mainRes.value != null
+            ? mainRes.value
+            : new ArrayList<Map<String, Object>>();
+        if (!op) {
+            allDevices = filterByOwner(allDevices, resolveEffectiveOwner(sessionId, callerUser));
+        }
 
         // Sort deterministically by |inAvg| + |outAvg| descending
         List<Map<String, Object>> sorted = new ArrayList<Map<String, Object>>(allDevices);
@@ -217,6 +283,7 @@ public final class GtswnService {
 
         Map<String, Object> resp = new LinkedHashMap<String, Object>();
         resp.put("ok", Boolean.TRUE);
+        resp.put("degraded", Boolean.FALSE);
         resp.put("ts", Long.valueOf(System.currentTimeMillis()));
         resp.put("available", Boolean.valueOf(bridge.isAvailable()));
         resp.put("total", Integer.valueOf(sorted.size()));
@@ -230,12 +297,18 @@ public final class GtswnService {
     /**
      * Returns ME Quantumization controllers, incorporations, security counts, safety flag,
      * and wireless cover node stats/samples.
+     * Non-OP sessions see only controllers, incorporations, and nodes owned by effectiveOwner.
      */
-    public Map<String, Object> getQuantumAndNodes(final int nodeLimit) {
+    public Map<String, Object> getQuantumAndNodes(
+        String sessionId,
+        String callerUser,
+        boolean op,
+        final int nodeLimit) {
+
         long t0 = System.nanoTime();
         final int cap = Math.max(1, Math.min(DEFAULT_NODE_LIMIT, nodeLimit > 0 ? nodeLimit : DEFAULT_NODE_LIMIT));
 
-        Map<String, Object> raw = runMainSafe(new Callable<Map<String, Object>>() {
+        MainResult<Map<String, Object>> mainRes = runMainSafe(new Callable<Map<String, Object>>() {
             @Override
             public Map<String, Object> call() {
                 Map<String, Object> bundle = new LinkedHashMap<String, Object>();
@@ -245,14 +318,29 @@ public final class GtswnService {
             }
         });
 
+        if (!mainRes.ok) {
+            Map<String, Object> degraded = new LinkedHashMap<String, Object>();
+            degraded.put("ok", Boolean.FALSE);
+            degraded.put("degraded", Boolean.TRUE);
+            degraded.put("error", mainRes.error);
+            degraded.put("ts", Long.valueOf(System.currentTimeMillis()));
+            degraded.put("available", Boolean.valueOf(bridge.isAvailable()));
+            return degraded;
+        }
+
+        Map<String, Object> raw = mainRes.value != null ? mainRes.value : new LinkedHashMap<String, Object>();
         Map<String, Object> quantum = asMap(raw.get("quantum"));
         Map<String, Object> nodes = asMap(raw.get("nodes"));
 
+        if (!op) {
+            String effectiveOwner = resolveEffectiveOwner(sessionId, callerUser);
+            quantum = filterQuantumForOwner(quantum, effectiveOwner);
+            nodes = filterNodesForOwner(nodes, effectiveOwner);
+        }
+
         List<Map<String, Object>> controllers = asListOfMaps(quantum.get("controllers"));
         List<Map<String, Object>> incorporations = asListOfMaps(quantum.get("incorporations"));
-        boolean safetyEnabled = quantum.containsKey("safetyEnabled")
-            ? Boolean.TRUE.equals(quantum.get("safetyEnabled"))
-            : bridge.isQuantumSafetyEnabled();
+        boolean safetyEnabled = Boolean.TRUE.equals(quantum.get("safetyEnabled"));
 
         if (nodes.isEmpty()) {
             nodes = defaultWirelessNodesMap();
@@ -262,6 +350,7 @@ public final class GtswnService {
 
         Map<String, Object> resp = new LinkedHashMap<String, Object>();
         resp.put("ok", Boolean.TRUE);
+        resp.put("degraded", Boolean.FALSE);
         resp.put("ts", Long.valueOf(System.currentTimeMillis()));
         resp.put("available", Boolean.valueOf(bridge.isAvailable()));
         resp.put("safetyEnabled", Boolean.valueOf(safetyEnabled));
@@ -277,7 +366,7 @@ public final class GtswnService {
 
     /** Read-only query for current GTSWN quantum safety status. */
     public Map<String, Object> getSafetyStatus() {
-        Map<String, Object> raw = runMainSafe(new Callable<Map<String, Object>>() {
+        MainResult<Map<String, Object>> mainRes = runMainSafe(new Callable<Map<String, Object>>() {
             @Override
             public Map<String, Object> call() {
                 Map<String, Object> m = new LinkedHashMap<String, Object>();
@@ -285,12 +374,20 @@ public final class GtswnService {
                 return m;
             }
         });
-        boolean enabled = raw.containsKey("safetyEnabled")
-            ? Boolean.TRUE.equals(raw.get("safetyEnabled"))
-            : bridge.isQuantumSafetyEnabled();
+        if (!mainRes.ok || mainRes.value == null || !mainRes.value.containsKey("safetyEnabled")) {
+            Map<String, Object> degraded = new LinkedHashMap<String, Object>();
+            degraded.put("ok", Boolean.FALSE);
+            degraded.put("degraded", Boolean.TRUE);
+            degraded.put("error", mainRes.ok ? "Missing safetyEnabled result" : mainRes.error);
+            degraded.put("ts", Long.valueOf(System.currentTimeMillis()));
+            degraded.put("available", Boolean.valueOf(bridge.isAvailable()));
+            return degraded;
+        }
+        boolean enabled = Boolean.TRUE.equals(mainRes.value.get("safetyEnabled"));
 
         Map<String, Object> resp = new LinkedHashMap<String, Object>();
         resp.put("ok", Boolean.TRUE);
+        resp.put("degraded", Boolean.FALSE);
         resp.put("ts", Long.valueOf(System.currentTimeMillis()));
         resp.put("available", Boolean.valueOf(bridge.isAvailable()));
         resp.put("safetyEnabled", Boolean.valueOf(enabled));
@@ -299,31 +396,49 @@ public final class GtswnService {
 
     /**
      * OP-only toggle for GTSWN quantum safety protection.
-     * Forbids non-OP and guest callers, executes on the server main thread, and writes an audit record.
+     * Forbids non-OP and guest sessions (via {@link SessionQuery#isGuest(String)}),
+     * executes on the server main thread, and writes an audit record (including denied attempts).
      */
-    public Map<String, Object> setSafety(final boolean enabled, final String username, final boolean op) {
+    public Map<String, Object> setSafety(
+        final String sessionId,
+        final boolean enabled,
+        final String username,
+        final boolean op) {
+
+        String actor = username != null ? username.trim() : "";
+        String auditActor = actor.isEmpty() ? "unknown" : actor;
+        if (isGuestSession(sessionId)) {
+            ctx.recordAudit("ext", auditActor, "gtswn.safety.denied", enabled ? "on" : "off", "guest_session");
+            throw new SecurityException("Guest session cannot modify GTSWN quantum safety");
+        }
         if (!op) {
+            ctx.recordAudit("ext", auditActor, "gtswn.safety.denied", enabled ? "on" : "off", "non_op");
             throw new SecurityException("OP permission required to toggle GTSWN quantum safety");
         }
-        String actor = username != null ? username.trim() : "";
-        if (actor.isEmpty() || "guest".equalsIgnoreCase(actor)) {
-            throw new SecurityException("Guest or unauthenticated session cannot modify GTSWN quantum safety");
+        if (actor.isEmpty()) {
+            ctx.recordAudit("ext", auditActor, "gtswn.safety.denied", enabled ? "on" : "off", "empty_actor");
+            throw new SecurityException("Unauthenticated session cannot modify GTSWN quantum safety");
         }
 
         final String safeActor = actor;
-        Map<String, Object> res = runMainSafe(new Callable<Map<String, Object>>() {
+        MainResult<Map<String, Object>> mainRes = runMainSafe(new Callable<Map<String, Object>>() {
             @Override
             public Map<String, Object> call() {
                 return bridge.setQuantumSafety(enabled, safeActor);
             }
         });
 
-        if (res.isEmpty()) {
+        Map<String, Object> res;
+        if (!mainRes.ok || mainRes.value == null || mainRes.value.isEmpty()) {
             res = new LinkedHashMap<String, Object>();
             res.put("ok", Boolean.FALSE);
-            res.put("enabled", Boolean.valueOf(bridge.isQuantumSafetyEnabled()));
+            res.put("degraded", Boolean.TRUE);
+            res.put("error", mainRes.ok ? "Empty main-thread result" : mainRes.error);
             res.put("method", "error");
-            res.put("message", "Main-thread execution unavailable");
+            res.put("message", mainRes.ok ? "Main-thread execution returned empty result" : mainRes.error);
+        } else {
+            res = new LinkedHashMap<String, Object>(mainRes.value);
+            res.put("degraded", Boolean.FALSE);
         }
 
         boolean ok = Boolean.TRUE.equals(res.get("ok"));
@@ -333,34 +448,127 @@ public final class GtswnService {
 
         ctx.recordAudit("ext", safeActor, "gtswn.safety", enabled ? "on" : "off", auditDetail);
 
-        Map<String, Object> resp = new LinkedHashMap<String, Object>(res);
-        resp.put("ts", Long.valueOf(System.currentTimeMillis()));
-        return resp;
+        res.put("ts", Long.valueOf(System.currentTimeMillis()));
+        return res;
+    }
+
+    // ---- Ownership & Isolation Helpers ----
+
+    private boolean isGuestSession(String sessionId) {
+        SessionQuery sq = ctx.sessions();
+        return sq != null && sessionId != null && sq.isGuest(sessionId);
+    }
+
+    private String resolveEffectiveOwner(String sessionId, String callerUser) {
+        SessionQuery sq = ctx.sessions();
+        if (sq != null && sessionId != null && sq.isGuest(sessionId)) {
+            String guestOwner = sq.getGuestOwner(sessionId);
+            return guestOwner != null ? guestOwner.trim() : "";
+        }
+        return callerUser != null ? callerUser.trim() : "";
+    }
+
+    private static boolean ownerMatches(String effectiveOwner, Object candidateOwner) {
+        if (effectiveOwner == null || effectiveOwner.isEmpty() || candidateOwner == null) {
+            return false;
+        }
+        String c = String.valueOf(candidateOwner).trim();
+        return !c.isEmpty() && effectiveOwner.equalsIgnoreCase(c);
+    }
+
+    private static Map<String, Object> filterWirelessForOwner(Map<String, Object> wireless, String effectiveOwner) {
+        List<Map<String, Object>> profiles = asListOfMaps(wireless.get("profiles"));
+        List<Map<String, Object>> ownedProfiles = new ArrayList<Map<String, Object>>();
+        for (int i = 0; i < profiles.size(); i++) {
+            Map<String, Object> p = profiles.get(i);
+            Object ownerObj = p.get("owner");
+            boolean matched = (ownerObj != null && !String.valueOf(ownerObj).trim().isEmpty())
+                ? ownerMatches(effectiveOwner, ownerObj)
+                : ownerMatches(effectiveOwner, p.get("name"));
+            if (matched) {
+                ownedProfiles.add(p);
+            }
+        }
+
+        if (!ownerMatches(effectiveOwner, wireless.get("owner"))) {
+            Map<String, Object> empty = defaultWirelessMap();
+            empty.put("available", wireless.containsKey("available") ? wireless.get("available") : Boolean.FALSE);
+            empty.put("profiles", ownedProfiles);
+            return empty;
+        }
+
+        Map<String, Object> filtered = new LinkedHashMap<String, Object>(wireless);
+        filtered.put("profiles", ownedProfiles);
+        return filtered;
+    }
+
+    private static List<Map<String, Object>> filterByOwner(List<Map<String, Object>> rows, String effectiveOwner) {
+        List<Map<String, Object>> out = new ArrayList<Map<String, Object>>();
+        for (int i = 0; i < rows.size(); i++) {
+            Map<String, Object> row = rows.get(i);
+            if (ownerMatches(effectiveOwner, row.get("owner"))) {
+                out.add(row);
+            }
+        }
+        return out;
+    }
+
+    private static Map<String, Object> filterQuantumForOwner(Map<String, Object> quantum, String effectiveOwner) {
+        List<Map<String, Object>> controllers = filterByOwner(asListOfMaps(quantum.get("controllers")), effectiveOwner);
+        List<Map<String, Object>> incorporations = filterByOwner(
+            asListOfMaps(quantum.get("incorporations")), effectiveOwner);
+        int onlineCount = 0;
+        for (int i = 0; i < controllers.size(); i++) {
+            if (Boolean.TRUE.equals(controllers.get(i).get("online"))) {
+                onlineCount++;
+            }
+        }
+        Map<String, Object> out = new LinkedHashMap<String, Object>(quantum);
+        out.put("controllers", controllers);
+        out.put("incorporations", incorporations);
+        out.put("controllerCount", Integer.valueOf(controllers.size()));
+        out.put("onlineControllerCount", Integer.valueOf(onlineCount));
+        out.put("incorporationCount", Integer.valueOf(incorporations.size()));
+        out.put("securityCount", Integer.valueOf(0));
+        return out;
+    }
+
+    private static Map<String, Object> filterNodesForOwner(Map<String, Object> nodesMap, String effectiveOwner) {
+        List<Map<String, Object>> allNodes = asListOfMaps(nodesMap.get("nodes"));
+        List<Map<String, Object>> owned = filterByOwner(allNodes, effectiveOwner);
+        int up = 0;
+        int down = 0;
+        int other = 0;
+        for (int i = 0; i < owned.size(); i++) {
+            String t = owned.get(i).get("type") != null
+                ? String.valueOf(owned.get(i).get("type")).trim().toUpperCase(Locale.ROOT)
+                : "";
+            if ("UPLINK".equals(t)) up++;
+            else if ("DOWNLINK".equals(t)) down++;
+            else other++;
+        }
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        out.put("totalCount", Integer.valueOf(owned.size()));
+        out.put("uplinkCount", Integer.valueOf(up));
+        out.put("downlinkCount", Integer.valueOf(down));
+        out.put("otherCount", Integer.valueOf(other));
+        out.put("sampled", Boolean.FALSE);
+        out.put("nodes", owned);
+        return out;
     }
 
     // ---- Filtering & Safe Main-Thread Helpers ----
 
-    private Map<String, Object> runMainSafe(Callable<Map<String, Object>> task) {
+    private <T> MainResult<T> runMainSafe(Callable<T> task) {
         try {
-            Map<String, Object> res = ctx.runOnMainThread(task).get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
-            return res != null ? res : new LinkedHashMap<String, Object>();
+            T res = ctx.runOnMainThread(task).get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+            return new MainResult<T>(true, res, "");
         } catch (Exception e) {
+            String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
             if (ctx.logger() != null) {
-                ctx.logger().debug("[ext.gtswn] Main-thread read fallback: {}", e.getMessage());
+                ctx.logger().warn("[ext.gtswn] Main-thread execution failed: {}", msg);
             }
-            return new LinkedHashMap<String, Object>();
-        }
-    }
-
-    private List<Map<String, Object>> runMainListSafe(Callable<List<Map<String, Object>>> task) {
-        try {
-            List<Map<String, Object>> res = ctx.runOnMainThread(task).get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
-            return res != null ? res : new ArrayList<Map<String, Object>>();
-        } catch (Exception e) {
-            if (ctx.logger() != null) {
-                ctx.logger().debug("[ext.gtswn] Main-thread list fallback: {}", e.getMessage());
-            }
-            return new ArrayList<Map<String, Object>>();
+            return new MainResult<T>(false, null, "Main-thread execution failed: " + msg);
         }
     }
 

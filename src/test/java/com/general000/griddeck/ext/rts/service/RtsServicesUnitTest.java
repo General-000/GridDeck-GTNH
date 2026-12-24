@@ -318,10 +318,14 @@ public final class RtsServicesUnitTest {
         RtsSandboxCoordinator coord = new RtsSandboxCoordinator(ctx, bridge, settings, reg);
         coord.start();
 
+        // sessA is owner Alice (r=16), sessB is Alice's GUEST (r=64), sessC is unrelated Charlie (denied!)
         Map<String, Object> openA = coord.handleViewOpen("sessA", "Alice", false, "fixed:node1");
-        Map<String, Object> openB = coord.handleViewOpen("sessB", "Bob", false, "fixed:node1");
+        Map<String, Object> openB = coord.handleViewOpen("sessB", "GuestOfAlice", false, "fixed:node1");
+        Map<String, Object> openC = coord.handleViewOpen("sessC", "Charlie", false, "fixed:node1");
         Assert.assertEquals(Boolean.TRUE, openA.get("ok"));
         Assert.assertEquals(Boolean.TRUE, openB.get("ok"));
+        Assert.assertEquals(Boolean.FALSE, openC.get("ok"));
+        Assert.assertEquals("forbidden", openC.get("code"));
         Assert.assertNotEquals(openA.get("topic"), openB.get("topic")); // D1-A distinct random topics
         Assert.assertEquals(Integer.valueOf(16), openA.get("effectiveRadius"));
         Assert.assertEquals(Integer.valueOf(64), openB.get("effectiveRadius"));
@@ -335,13 +339,17 @@ public final class RtsServicesUnitTest {
 
         // R7: Out-of-bounds inspect returns business error {ok:false, code:"out_of_bounds"} WITHOUT throwing!
         // Coordinate (20, 64, 0) is OUTSIDE sessA (r=16) but INSIDE sessB (r=64)!
-        Map<String, Object> inspA = coord.handleInspectBlock("sessA", "fixed:node1", viewA, 0, 20, 64, 0);
+        Map<String, Object> inspA = coord.handleInspectBlock("sessA", "Alice", false, "fixed:node1", viewA, 0, 20, 64, 0);
         Assert.assertEquals(Boolean.FALSE, inspA.get("ok"));
         Assert.assertEquals("out_of_bounds", inspA.get("code"));
 
-        Map<String, Object> inspB = coord.handleInspectBlock("sessB", "fixed:node1", viewB, 0, 20, 64, 0);
+        Map<String, Object> inspB = coord.handleInspectBlock("sessB", "GuestOfAlice", false, "fixed:node1", viewB, 0, 20, 64, 0);
         Assert.assertEquals(Boolean.TRUE, inspB.get("ok"));
         Assert.assertNotNull(inspB.get("block"));
+
+        Map<String, Object> inspC = coord.handleInspectBlock("sessC", "Charlie", false, "fixed:node1", null, 0, 0, 64, 0);
+        Assert.assertEquals(Boolean.FALSE, inspC.get("ok"));
+        Assert.assertEquals("forbidden", inspC.get("code"));
 
         // Run scan slice + pump and verify sessA receives NO outer-ring chunks beyond r=16
         coord.triggerScanSliceForTest(5_000_000L);
@@ -378,6 +386,7 @@ public final class RtsServicesUnitTest {
             a.anchorId = "fixed:node1";
             a.kind = "fixed";
             a.ownerExt = "rts";
+            a.ownerPlayer = "Alice";
             a.name = "Test Node T3";
             a.tier = 3;
             a.radius = Math.min(64, maxRadius);
@@ -474,8 +483,15 @@ public final class RtsServicesUnitTest {
             return new SessionQuery() {
                 @Override public int activeSessionCount() { return 2; }
                 @Override public boolean isSessionConnected(String sessionId) { return true; }
-                @Override public String getUsername(String sessionId) { return sessionId; }
+                @Override public String getUsername(String sessionId) {
+                    if ("sessA".equals(sessionId)) return "Alice";
+                    if ("sessB".equals(sessionId)) return "GuestOfAlice";
+                    return "Charlie";
+                }
                 @Override public boolean isOp(String sessionId) { return false; }
+                @Override public boolean isGuest(String sessionId) { return "sessB".equals(sessionId); }
+                @Override public String getRole(String sessionId) { return "sessB".equals(sessionId) ? "GUEST" : "OWNER"; }
+                @Override public String getGuestOwner(String sessionId) { return "sessB".equals(sessionId) ? "Alice" : ""; }
                 @Override public Collection<String> getSubscribers(String subTopic) {
                     return subscribedByTopic.getOrDefault(subTopic, Collections.<String>emptyList());
                 }

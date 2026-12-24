@@ -1,18 +1,12 @@
 package com.general000.griddeck.ext.rts.service;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.io.Reader;
-import java.io.Writer;
-import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
 import org.apache.logging.log4j.Logger;
 
+import com.general000.griddeck.core.util.AtomicJsonStore;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 
@@ -85,9 +79,8 @@ public final class RtsSettingsStore {
     }
 
     private void load() {
-        if (!file.isFile()) return;
-        try (Reader r = new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8)) {
-            Data loaded = GSON.fromJson(r, Data.class);
+        try {
+            Data loaded = AtomicJsonStore.readJsonWithFallback(file, Data.class, GSON);
             if (loaded != null) {
                 loaded.maxRadius = clamp(loaded.maxRadius, 8, 64);
                 loaded.maxMobileRadius = clamp(loaded.maxMobileRadius, 4, 32);
@@ -103,29 +96,8 @@ public final class RtsSettingsStore {
     }
 
     private void save() {
-        File parent = file.getParentFile();
-        if (parent != null && !parent.exists()) parent.mkdirs();
-        File tmp = new File(parent, file.getName() + ".tmp");
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(tmp), StandardCharsets.UTF_8)) {
-            GSON.toJson(data, w);
-        } catch (Exception e) {
-            if (log != null) log.warn("[ext.rts] Failed to write settings.json.tmp: {}", e.getMessage());
-            return;
-        }
-        if (file.exists() && !file.delete()) {
-            writeDirect();
-            tmp.delete();
-            return;
-        }
-        if (!tmp.renameTo(file)) {
-            writeDirect();
-            tmp.delete();
-        }
-    }
-
-    private void writeDirect() {
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(file), StandardCharsets.UTF_8)) {
-            GSON.toJson(data, w);
+        try {
+            AtomicJsonStore.writeJsonAtomic(file, data, GSON);
         } catch (Exception e) {
             if (log != null) log.warn("[ext.rts] Failed to save settings.json: {}", e.getMessage());
         }

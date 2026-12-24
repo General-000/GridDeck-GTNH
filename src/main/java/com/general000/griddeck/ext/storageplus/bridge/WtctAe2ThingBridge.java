@@ -16,6 +16,8 @@ import net.minecraft.world.WorldServer;
 
 import org.apache.logging.log4j.Logger;
 
+import com.general000.griddeck.core.util.LoadedChunkTeScanner;
+
 /**
  * Pure-reflection bridge for WTCT ({@code com.asdflj.wtct.*}) and AE2thing wireless/debug
  * facilities ({@code com.asdflj.ae2thing.*}).
@@ -355,45 +357,29 @@ public final class WtctAe2ThingBridge {
 
     private int[] scanWirelessDistributors(List<Map<String, Object>> out) {
         MinecraftServer server = StoragePlusModProbe.getServerSafe();
-        if (server == null || server.worldServers == null) {
+        if (server == null) {
             return new int[] { 0, 0 };
         }
-        int scanned = 0;
-        boolean truncated = false;
-        WorldServer[] worlds = server.worldServers;
-        outer:
-        for (int wi = 0; wi < worlds.length; wi++) {
-            WorldServer ws = worlds[wi];
-            if (ws == null || ws.loadedTileEntityList == null) {
-                continue;
+        LoadedChunkTeScanner.ScanResult scan = LoadedChunkTeScanner.scan(
+            server,
+            MAX_SCAN_TES,
+            te -> isWirelessDistributor(te));
+        boolean truncated = scan.truncated;
+        for (int i = 0; i < scan.tiles.size(); i++) {
+            if (out.size() >= MAX_DISTRIBUTORS) {
+                truncated = true;
+                break;
             }
-            int dim = ws.provider != null ? ws.provider.dimensionId : 0;
-            List<Object> snapshot = new ArrayList<Object>(ws.loadedTileEntityList);
-            for (int i = 0; i < snapshot.size(); i++) {
-                if (scanned >= MAX_SCAN_TES) {
-                    truncated = true;
-                    break outer;
-                }
-                scanned++;
-                Object obj = snapshot.get(i);
-                if (!(obj instanceof TileEntity)) {
-                    continue;
-                }
-                TileEntity te = (TileEntity) obj;
-                if (te.isInvalid() || !isWirelessDistributor(te)) {
-                    continue;
-                }
-                if (out.size() >= MAX_DISTRIBUTORS) {
-                    truncated = true;
-                    break outer;
-                }
-                Map<String, Object> entry = readWirelessDistributor(dim, te);
-                if (entry != null) {
-                    out.add(entry);
-                }
+            TileEntity te = scan.tiles.get(i);
+            int dim = (te.getWorldObj() != null && te.getWorldObj().provider != null)
+                ? te.getWorldObj().provider.dimensionId
+                : 0;
+            Map<String, Object> entry = readWirelessDistributor(dim, te);
+            if (entry != null) {
+                out.add(entry);
             }
         }
-        return new int[] { scanned, truncated ? 1 : 0 };
+        return new int[] { scan.scannedCount, truncated ? 1 : 0 };
     }
 
     private boolean isWirelessDistributor(TileEntity te) {
@@ -473,6 +459,7 @@ public final class WtctAe2ThingBridge {
             m.put("active", Boolean.valueOf(active));
             m.put("scanning", Boolean.valueOf(scanning));
             m.put("linkCount", Integer.valueOf(linkCount));
+            m.put("owner", StoragePlusModProbe.extractTileOwner(te));
             return m;
         } catch (Throwable ignored) {
             return null;

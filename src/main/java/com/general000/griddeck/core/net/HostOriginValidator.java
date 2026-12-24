@@ -1,7 +1,10 @@
 package com.general000.griddeck.core.net;
 
+import java.net.InetAddress;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
@@ -10,10 +13,33 @@ import com.general000.griddeck.core.config.CoreConfig;
 /**
  * Anti-DNS-rebinding and Cross-Site WebSocket Hijacking (CSWSH) validator for HTTP {@code Host}
  * and {@code Origin} headers.
- * Always allows loopback hosts ({@code 127.0.0.1}, {@code localhost}, {@code ::1}, {@code [::1]}),
- * explicit non-wildcard {@code bindHost}, and comma/semicolon-separated entries in {@code publicHosts}.
+ *
+ * <p>Security properties:
+ * <ul>
+ *   <li>Always allows loopback hosts ({@code 127.0.0.1}, {@code localhost}, canonicalized {@code ::1}),
+ *       explicit non-wildcard {@code bindHost}, and entries in {@code publicHosts}.</li>
+ *   <li>Canonicalizes IPv6 literals via {@link InetAddress#getByName(String)} ONLY after strict literal syntax
+ *       verification (zero DNS lookups).</li>
+ *   <li>Rejects blank/whitespace-only {@code Origin} headers, {@code "null"} origins, and non-HTTP(S) schemes.</li>
+ *   <li>Validates exact {@code host:effectivePort} authority matching between {@code Origin} and request {@code Host}
+ *       (or an explicit {@code publicHosts} entry including port if specified).</li>
+ * </ul>
  */
 public final class HostOriginValidator {
+
+    static final class Authority {
+        final String host;
+        final int port; // -1 if unspecified
+
+        Authority(String host, int port) {
+            this.host = host;
+            this.port = port;
+        }
+
+        int effectivePort(int defaultPort) {
+            return port > 0 ? port : defaultPort;
+        }
+    }
 
     private static final Set<String> LOOPBACK_HOSTS;
     private static final Set<String> WILDCARD_HOSTS;
@@ -22,24 +48,32 @@ public final class HostOriginValidator {
         Set<String> lb = new HashSet<String>();
         lb.add("127.0.0.1");
         lb.add("localhost");
-        lb.add("::1");
         lb.add("0:0:0:0:0:0:0:1");
         LOOPBACK_HOSTS = Collections.unmodifiableSet(lb);
 
         Set<String> wc = new HashSet<String>();
         wc.add("");
         wc.add("0.0.0.0");
-        wc.add("::");
         wc.add("0:0:0:0:0:0:0:0");
         wc.add("*");
         WILDCARD_HOSTS = Collections.unmodifiableSet(wc);
+    }
+
+    private static final class AllowedSnapshot {
+        final Set<String> hosts;
+        final List<Authority> publicAuthorities;
+
+        AllowedSnapshot(Set<String> hosts, List<Authority> publicAuthorities) {
+            this.hosts = hosts;
+            this.publicAuthorities = publicAuthorities;
+        }
     }
 
     private final CoreConfig config;
 
     private volatile String cachedBindHost;
     private volatile String cachedPublicHosts;
-    private volatile Set<String> cachedAllowedHosts;
+    private volatile AllowedSnapshot cachedSnapshot;
 
     public HostOriginValidator(CoreConfig config) {
         this.config = config;
@@ -51,93 +85,153 @@ public final class HostOriginValidator {
         String safePub = publicHosts == null ? "" : publicHosts;
         this.cachedBindHost = safeBind;
         this.cachedPublicHosts = safePub;
-        this.cachedAllowedHosts = buildAllowedHosts(safeBind, safePub);
+        this.cachedSnapshot = buildSnapshot(safeBind, safePub);
     }
 
     /**
      * Validates an HTTP {@code Host} header against loopback, explicit bindHost, and publicHosts.
      */
     public boolean isHostAllowed(String hostHeader) {
-        String normalized = parseHostAuthority(hostHeader);
-        if (normalized == null) {
+        Authority auth = parseAuthority(hostHeader);
+        if (auth == null) {
             return false;
         }
-        return getAllowedHosts().contains(normalized);
+        return getSnapshot().hosts.contains(auth.host);
     }
 
     /**
-     * Validates an optional HTTP {@code Origin} header.
-     * Returns {@code true} when {@code originHeader} is null or empty (non-browser or same-origin client).
-     * Rejects {@code "null"} origins, non-HTTP(S) schemes, and origins whose host is not whitelisted.
+     * Validates an optional HTTP {@code Origin} header without request Host context.
+     * Returns {@code true} when {@code originHeader} is {@code null} (header absent).
+     * Rejects blank/whitespace-only headers, {@code "null"} origins, non-HTTP(S) schemes, and disallowed hosts.
      */
     public boolean isOriginAllowed(String originHeader) {
+        return isOriginAllowed(originHeader, null);
+    }
+
+    /**
+     * Validates an optional HTTP {@code Origin} header with exact {@code host:effectivePort} authority matching
+     * against {@code requestHostHeader} (or an explicit {@code publicHosts} entry including port if specified).
+     *
+     * @param originHeader raw HTTP {@code Origin} header ({@code null} means header absent -&gt; allowed)
+     * @param requestHostHeader raw HTTP {@code Host} header from the same request (nullable for legacy callers)
+     */
+    public boolean isOriginAllowed(String originHeader, String requestHostHeader) {
         if (originHeader == null) {
             return true;
         }
         String trimmed = originHeader.trim();
+        // Reject blank / whitespace-only Origin headers explicitly
         if (trimmed.isEmpty()) {
-            return true;
+            return false;
         }
         if ("null".equalsIgnoreCase(trimmed)) {
             return false;
         }
         String lower = trimmed.toLowerCase(Locale.ROOT);
-        String authority;
+        int defaultPort;
+        String authorityStr;
         if (lower.startsWith("http://")) {
-            authority = trimmed.substring(7);
+            defaultPort = 80;
+            authorityStr = trimmed.substring(7);
         } else if (lower.startsWith("https://")) {
-            authority = trimmed.substring(8);
+            defaultPort = 443;
+            authorityStr = trimmed.substring(8);
         } else {
             return false;
         }
+
         // RFC 6454 Origin must not contain path, query, fragment, or userinfo
-        String normalized = parseHostAuthority(authority);
-        if (normalized == null) {
+        Authority originAuth = parseAuthority(authorityStr);
+        if (originAuth == null) {
             return false;
         }
-        return getAllowedHosts().contains(normalized);
+
+        AllowedSnapshot snap = getSnapshot();
+        if (!snap.hosts.contains(originAuth.host)) {
+            return false;
+        }
+
+        int originEffectivePort = originAuth.effectivePort(defaultPort);
+
+        // If no request Host header was provided (legacy 1-arg call), host allowlist check is sufficient
+        if (requestHostHeader == null) {
+            return true;
+        }
+        Authority reqAuth = parseAuthority(requestHostHeader);
+        if (reqAuth == null) {
+            return false;
+        }
+
+        // 1. Exact host:effectivePort match with request Host header
+        int reqEffectivePort = reqAuth.effectivePort(defaultPort);
+        if (originAuth.host.equals(reqAuth.host) && originEffectivePort == reqEffectivePort) {
+            return true;
+        }
+
+        // 2. Explicit publicHosts match (e.g. reverse proxy rewriting Host to 127.0.0.1:8090 while
+        //    browser sends Origin: https://grid.example.com or https://grid.example.com:8443)
+        for (Authority pub : snap.publicAuthorities) {
+            if (!pub.host.equals(originAuth.host)) {
+                continue;
+            }
+            if (pub.port > 0) {
+                if (originEffectivePort == pub.port) {
+                    return true;
+                }
+            } else {
+                // Host-only publicHosts entry matches standard HTTP/HTTPS ports or request port
+                if (originEffectivePort == 80 || originEffectivePort == 443 || originEffectivePort == reqEffectivePort) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
-    private Set<String> getAllowedHosts() {
+    private AllowedSnapshot getSnapshot() {
         if (config == null) {
-            return cachedAllowedHosts;
+            return cachedSnapshot;
         }
         String curBind = config.bindHost == null ? "" : config.bindHost;
         String curPub = config.publicHosts == null ? "" : config.publicHosts;
-        Set<String> snap = cachedAllowedHosts;
+        AllowedSnapshot snap = cachedSnapshot;
         if (snap != null && curBind.equals(cachedBindHost) && curPub.equals(cachedPublicHosts)) {
             return snap;
         }
-        Set<String> rebuilt = buildAllowedHosts(curBind, curPub);
+        AllowedSnapshot rebuilt = buildSnapshot(curBind, curPub);
         cachedBindHost = curBind;
         cachedPublicHosts = curPub;
-        cachedAllowedHosts = rebuilt;
+        cachedSnapshot = rebuilt;
         return rebuilt;
     }
 
-    private static Set<String> buildAllowedHosts(String bindHost, String publicHosts) {
+    private static AllowedSnapshot buildSnapshot(String bindHost, String publicHosts) {
         Set<String> allowed = new HashSet<String>(LOOPBACK_HOSTS);
-        String normBind = parseConfigHostEntry(bindHost);
-        if (normBind != null && !WILDCARD_HOSTS.contains(normBind)) {
-            allowed.add(normBind);
+        List<Authority> pubList = new ArrayList<Authority>();
+
+        Authority bindAuth = parseConfigAuthorityEntry(bindHost);
+        if (bindAuth != null && !WILDCARD_HOSTS.contains(bindAuth.host)) {
+            allowed.add(bindAuth.host);
         }
         if (publicHosts != null && !publicHosts.trim().isEmpty()) {
             String[] entries = publicHosts.split("[,;]");
             for (String raw : entries) {
-                String norm = parseConfigHostEntry(raw);
-                if (norm != null && !WILDCARD_HOSTS.contains(norm)) {
-                    allowed.add(norm);
+                Authority pubAuth = parseConfigAuthorityEntry(raw);
+                if (pubAuth != null && !WILDCARD_HOSTS.contains(pubAuth.host)) {
+                    allowed.add(pubAuth.host);
+                    pubList.add(pubAuth);
                 }
             }
         }
-        return Collections.unmodifiableSet(allowed);
+        return new AllowedSnapshot(Collections.unmodifiableSet(allowed), Collections.unmodifiableList(pubList));
     }
 
     /**
      * Parses a user-configured host entry (e.g. {@code grid.example.com}, {@code 192.168.1.10:8090},
-     * {@code https://grid.example.com/}, or {@code [::1]:8090}).
+     * {@code https://grid.example.com:8443/}, or {@code [::1]:8090}) preserving any explicit port.
      */
-    static String parseConfigHostEntry(String raw) {
+    static Authority parseConfigAuthorityEntry(String raw) {
         if (raw == null) {
             return null;
         }
@@ -167,14 +261,19 @@ public final class HostOriginValidator {
         if (frag >= 0) {
             s = s.substring(0, frag);
         }
-        return parseHostAuthority(s);
+        return parseAuthority(s);
+    }
+
+    static String parseConfigHostEntry(String raw) {
+        Authority a = parseConfigAuthorityEntry(raw);
+        return a != null ? a.host : null;
     }
 
     /**
-     * Strictly parses an authority {@code host} or {@code host:port} or {@code [ipv6]:port}
-     * and returns the lowercased host without brackets or port, or {@code null} if malformed.
+     * Strictly parses an authority {@code host}, {@code host:port}, or {@code [ipv6]:port}
+     * and returns the canonical host (IPv6 literals normalized without DNS) and optional port.
      */
-    static String parseHostAuthority(String raw) {
+    static Authority parseAuthority(String raw) {
         if (raw == null) {
             return null;
         }
@@ -194,50 +293,76 @@ public final class HostOriginValidator {
                 return null;
             }
             String ipv6 = s.substring(1, close).toLowerCase(Locale.ROOT);
-            if (!isValidIpv6Literal(ipv6)) {
+            String canonical = canonicalizeIpv6Literal(ipv6);
+            if (canonical == null) {
                 return null;
             }
             String rest = s.substring(close + 1);
+            int port = -1;
             if (!rest.isEmpty()) {
-                if (!rest.startsWith(":") || !isValidPort(rest.substring(1))) {
+                if (!rest.startsWith(":")) {
+                    return null;
+                }
+                port = parsePort(rest.substring(1));
+                if (port < 0) {
                     return null;
                 }
             }
-            return ipv6;
+            return new Authority(canonical, port);
         }
 
         int firstColon = s.indexOf(':');
         if (firstColon < 0) {
-            return s.toLowerCase(Locale.ROOT);
+            return new Authority(s.toLowerCase(Locale.ROOT), -1);
         }
         int lastColon = s.lastIndexOf(':');
         if (firstColon == lastColon) {
-            // host:port
             String host = s.substring(0, firstColon);
-            String port = s.substring(firstColon + 1);
-            if (host.isEmpty() || !isValidPort(port)) {
+            int port = parsePort(s.substring(firstColon + 1));
+            if (host.isEmpty() || port < 0) {
                 return null;
             }
-            return host.toLowerCase(Locale.ROOT);
+            return new Authority(host.toLowerCase(Locale.ROOT), port);
         }
-        // Multiple colons: bare IPv6 address (e.g. ::1)
-        String lowerIpv6 = s.toLowerCase(Locale.ROOT);
-        return isValidIpv6Literal(lowerIpv6) ? lowerIpv6 : null;
+        // Multiple colons: bare IPv6 literal (e.g. ::1)
+        String canonical = canonicalizeIpv6Literal(s.toLowerCase(Locale.ROOT));
+        return canonical != null ? new Authority(canonical, -1) : null;
     }
 
-    private static boolean isValidPort(String portStr) {
+    static String parseHostAuthority(String raw) {
+        Authority a = parseAuthority(raw);
+        return a != null ? a.host : null;
+    }
+
+    /**
+     * Canonicalizes a verified IPv6 literal via {@link InetAddress#getByName(String)} without ever
+     * triggering DNS lookups (all characters are strictly verified as IPv6 literal syntax first).
+     */
+    public static String canonicalizeIpv6Literal(String ipv6) {
+        if (!isValidIpv6Literal(ipv6)) {
+            return null;
+        }
+        try {
+            InetAddress addr = InetAddress.getByName(ipv6);
+            return addr.getHostAddress().toLowerCase(Locale.ROOT);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static int parsePort(String portStr) {
         if (portStr == null || portStr.isEmpty() || portStr.length() > 5) {
-            return false;
+            return -1;
         }
         int val = 0;
         for (int i = 0; i < portStr.length(); i++) {
             char c = portStr.charAt(i);
             if (c < '0' || c > '9') {
-                return false;
+                return -1;
             }
             val = val * 10 + (c - '0');
         }
-        return val >= 1 && val <= 65535;
+        return (val >= 1 && val <= 65535) ? val : -1;
     }
 
     private static boolean isValidIpv6Literal(String ipv6) {

@@ -1,17 +1,45 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
+import { t, tr } from '../core/i18n';
+import { UiLang } from '../core/panelRegistry';
+import { applyThemeToDocument, loadUiPrefs, saveUiPrefs } from '../core/uiPrefs';
 
 interface Props {
   allowLocalNoAuth: boolean;
   modVersion: string;
+  lang?: UiLang;
+  onChangeLang?: (lang: UiLang) => void;
   onLoggedIn: () => void;
 }
 
-export function LoginView({ allowLocalNoAuth, modVersion, onLoggedIn }: Props) {
+interface AuthResponse {
+  ok?: boolean;
+  message?: string;
+}
+
+export function LoginView({ allowLocalNoAuth, modVersion, lang, onChangeLang, onLoggedIn }: Props) {
+  const [activeLang, setActiveLang] = useState<UiLang>(() => lang ?? loadUiPrefs().lang);
   const [mode, setMode] = useState<'code' | 'password' | 'token'>('code');
   const [username, setUsername] = useState('');
   const [secret, setSecret] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (lang) {
+      setActiveLang(lang);
+    }
+  }, [lang]);
+
+  function switchLang(next: UiLang) {
+    setActiveLang(next);
+    if (onChangeLang) {
+      onChangeLang(next);
+    } else {
+      const nextPrefs = { ...loadUiPrefs(), lang: next };
+      saveUiPrefs(nextPrefs);
+      applyThemeToDocument(nextPrefs);
+    }
+  }
 
   async function submit(e: Event) {
     e.preventDefault();
@@ -29,14 +57,14 @@ export function LoginView({ allowLocalNoAuth, modVersion, onLoggedIn }: Props) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
-      const data = await resp.json();
+      const data = (await resp.json()) as AuthResponse;
       if (!resp.ok || !data.ok) {
-        setError(data.message || '登录失败');
+        setError(data.message || t(activeLang, 'login.errFailed'));
       } else {
         onLoggedIn();
       }
     } catch {
-      setError('无法连接 GridDeck 服务端');
+      setError(t(activeLang, 'login.errUnreachable'));
     } finally {
       setBusy(false);
     }
@@ -46,17 +74,22 @@ export function LoginView({ allowLocalNoAuth, modVersion, onLoggedIn }: Props) {
     setError('');
     setBusy(true);
     try {
-      const resp = await fetch('/api/auth/login', {
+      const resp = await fetch('/api/auth/local', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-GridDeck-Intent': 'local'
+        },
         body: JSON.stringify({ mode: 'local' })
       });
-      const data = await resp.json();
+      const data = (await resp.json()) as AuthResponse;
       if (!resp.ok || !data.ok) {
-        setError(data.message || '本地免密登录不可用');
+        setError(data.message || t(activeLang, 'login.errLocalUnavailable'));
       } else {
         onLoggedIn();
       }
+    } catch {
+      setError(t(activeLang, 'login.errUnreachable'));
     } finally {
       setBusy(false);
     }
@@ -68,8 +101,25 @@ export function LoginView({ allowLocalNoAuth, modVersion, onLoggedIn }: Props) {
         <div class="gt-voltage-strip" />
         <div class="login-rivets">
           <span class="login-bolt" />
-          <span>网格中枢控制台 · GTNH 2.9.0+</span>
-          <span class="login-bolt" />
+          <span>{t(activeLang, 'login.banner')}</span>
+          <div class="gd-seg" role="group" aria-label={t(activeLang, 'shell.language')}>
+            <button
+              type="button"
+              class={`gd-seg-btn ${activeLang === 'zh' ? 'active' : ''}`}
+              style="padding:2px 6px"
+              onClick={() => switchLang('zh')}
+            >
+              中
+            </button>
+            <button
+              type="button"
+              class={`gd-seg-btn ${activeLang === 'en' ? 'active' : ''}`}
+              style="padding:2px 6px"
+              onClick={() => switchLang('en')}
+            >
+              EN
+            </button>
+          </div>
         </div>
 
         <div class="login-body">
@@ -86,10 +136,10 @@ export function LoginView({ allowLocalNoAuth, modVersion, onLoggedIn }: Props) {
             </div>
             <div>
               <div style="font-size:1.21rem;font-weight:800;color:var(--text);letter-spacing:0.02em">
-                GridDeck 网格中枢
+                {t(activeLang, 'login.title')}
               </div>
               <div class="muted mono-sm" style="font-size:0.85rem">
-                工业基地控制终端 · v{modVersion}
+                {t(activeLang, 'login.subtitle')} · v{modVersion}
               </div>
             </div>
           </div>
@@ -103,7 +153,7 @@ export function LoginView({ allowLocalNoAuth, modVersion, onLoggedIn }: Props) {
                 setError('');
               }}
             >
-              登录码
+              {t(activeLang, 'login.mode.code')}
             </button>
             <button
               type="button"
@@ -113,7 +163,7 @@ export function LoginView({ allowLocalNoAuth, modVersion, onLoggedIn }: Props) {
                 setError('');
               }}
             >
-              长期密码
+              {t(activeLang, 'login.mode.password')}
             </button>
             <button
               type="button"
@@ -123,26 +173,32 @@ export function LoginView({ allowLocalNoAuth, modVersion, onLoggedIn }: Props) {
                 setError('');
               }}
             >
-              访问令牌
+              {t(activeLang, 'login.mode.token')}
             </button>
           </div>
 
           <form onSubmit={submit}>
             {mode !== 'token' && (
               <div class="field">
-                <label class="muted" style="font-weight:600">玩家名</label>
+                <label class="muted" style="font-weight:600">
+                  {t(activeLang, 'login.username')}
+                </label>
                 <input
                   type="text"
                   value={username}
                   onInput={(e) => setUsername((e.target as HTMLInputElement).value)}
-                  placeholder="例如 Starshards456"
+                  placeholder={t(activeLang, 'login.usernamePlaceholder')}
                   required
                 />
               </div>
             )}
             <div class="field">
               <label class="muted" style="font-weight:600">
-                {mode === 'code' ? '6 位一次性登录码' : mode === 'password' ? '登录密码' : '主人 / 访客令牌'}
+                {mode === 'code'
+                  ? t(activeLang, 'login.secret.code')
+                  : mode === 'password'
+                    ? t(activeLang, 'login.secret.password')
+                    : t(activeLang, 'login.secret.token')}
               </label>
               <input
                 type={mode === 'code' ? 'text' : 'password'}
@@ -150,10 +206,10 @@ export function LoginView({ allowLocalNoAuth, modVersion, onLoggedIn }: Props) {
                 onInput={(e) => setSecret((e.target as HTMLInputElement).value)}
                 placeholder={
                   mode === 'code'
-                    ? '游戏内输入 /gd code 获取'
+                    ? t(activeLang, 'login.placeholder.code')
                     : mode === 'password'
-                      ? '输入 /gd passwd 设置的密码'
-                      : '粘贴 gdo_... 或 gdg_... 令牌'
+                      ? t(activeLang, 'login.placeholder.password')
+                      : t(activeLang, 'login.placeholder.token')
                 }
                 required
               />
@@ -161,6 +217,7 @@ export function LoginView({ allowLocalNoAuth, modVersion, onLoggedIn }: Props) {
 
             {error && (
               <div
+                role="alert"
                 style="color:var(--red);background:rgba(239,100,97,0.12);border:1px solid rgba(239,100,97,0.45);border-radius:3px;padding:7px 10px;margin:6px 0 12px;font-size:0.92rem"
               >
                 {error}
@@ -169,11 +226,11 @@ export function LoginView({ allowLocalNoAuth, modVersion, onLoggedIn }: Props) {
 
             <div class="row" style="margin-top:4px">
               <button type="submit" class="btn accent" style="flex:1;padding:7px 12px" disabled={busy}>
-                {busy ? '正在鉴权…' : '接入中枢终端'}
+                {busy ? t(activeLang, 'login.busy') : t(activeLang, 'login.submit')}
               </button>
               {allowLocalNoAuth && (
                 <button type="button" class="btn" disabled={busy} onClick={localDirect}>
-                  单人免密直连
+                  {t(activeLang, 'login.localDirect')}
                 </button>
               )}
             </div>
@@ -181,16 +238,36 @@ export function LoginView({ allowLocalNoAuth, modVersion, onLoggedIn }: Props) {
 
           <div class="login-hint-box">
             {mode === 'code' ? (
-              <span>
-                在游戏聊天栏输入 <code>/gd code</code>（或在控制台输入 <code>gd code 玩家名</code>）即可生成 5 分钟有效登录码。
-              </span>
+              activeLang === 'en' ? (
+                <span>
+                  Run <code>/gd code</code> in-game chat (or <code>gd code &lt;player&gt;</code> in server console) to generate a 5-minute login code.
+                </span>
+              ) : (
+                <span>
+                  在游戏聊天栏输入 <code>/gd code</code>（或在控制台输入 <code>gd code 玩家名</code>）即可生成 5 分钟有效登录码。
+                </span>
+              )
             ) : mode === 'password' ? (
-              <span>
-                在游戏内执行 <code>/gd passwd 你的密码</code> 设置长期登录密码（PBKDF2 哈希落盘）。
-              </span>
+              activeLang === 'en' ? (
+                <span>
+                  Set a long-term password in-game via <code>/gd passwd &lt;password&gt;</code>, or manage it online in Settings after login via <code>POST /api/auth/password</code> (stored with PBKDF2 hashing).
+                </span>
+              ) : (
+                <span>
+                  在游戏内执行 <code>/gd passwd 你的密码</code> 设置长期登录密码；登录后也可在「设置」中通过 <code>POST /api/auth/password</code> 在线设置或修改密码（PBKDF2 哈希落盘）。
+                </span>
+              )
             ) : (
               <span>
-                在游戏内执行 <code>/gd token</code> 或 <code>/gd token guest 访客名</code> 签发只读/主人令牌。
+                {tr(
+                  activeLang,
+                  '在游戏内执行 ',
+                  'Run '
+                )}
+                <code>/gd token</code>
+                {tr(activeLang, ' 或 ', ' or ')}
+                <code>{tr(activeLang, '/gd token guest 访客名', '/gd token guest <guestName>')}</code>
+                {tr(activeLang, ' 签发只读/主人令牌。', ' in-game to issue a read-only or owner token.')}
               </span>
             )}
           </div>

@@ -1,14 +1,7 @@
 package com.general000.griddeck.ext.monitor.service;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.io.Reader;
-import java.io.Writer;
 import java.math.BigDecimal;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -26,6 +19,7 @@ import java.util.function.LongSupplier;
 
 import com.general000.griddeck.core.spi.ContractResult;
 import com.general000.griddeck.core.spi.GridDeckContext;
+import com.general000.griddeck.core.util.AtomicJsonStore;
 import com.general000.griddeck.ext.monitor.model.MonitorBinding;
 import com.general000.griddeck.ext.monitor.model.MonitorSamplePoint;
 import com.google.gson.Gson;
@@ -47,6 +41,7 @@ public final class MonitorBindingService {
     public static final int MAX_HISTORY_POINTS = 240;
     public static final String FILE_NAME = "bindings.json";
     public static final String CONTRACT_AE_STORAGE = "ae.storage.query.v1";
+    public static final String CONTRACT_AE_STORAGE_BATCH = "ae.storage.query_batch.v1";
     public static final String CONTRACT_GT_POWER = "gt.power.query.v1";
     public static final String CONTRACT_AE_POWER = "ae.power.query.v1";
 
@@ -117,24 +112,32 @@ public final class MonitorBindingService {
     }
 
     public Map<String, Object> listBindings() {
+        return listBindings(null, true, "OP", "");
+    }
+
+    public Map<String, Object> listBindings(String actor, boolean isOp, String role, String guestOwner) {
+        String effectiveReadOwner = resolveEffectiveReadOwner(actor, isOp, role, guestOwner);
         List<Map<String, Object>> rows;
-        int total;
+        int totalVisible;
         synchronized (this) {
-            total = bindings.size();
-            rows = new ArrayList<Map<String, Object>>(total);
+            rows = new ArrayList<Map<String, Object>>(bindings.size());
             for (MonitorBinding b : bindings.values()) {
+                if (!canAccessBinding(b, effectiveReadOwner, isOp)) {
+                    continue;
+                }
                 RingState rs = histories.get(b.id);
                 rows.add(toBindingSummaryMap(b, rs));
             }
+            totalVisible = rows.size();
         }
-        recordCacheCount(total);
+        recordCacheCount(totalCount());
 
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("ok", Boolean.TRUE);
-        out.put("total", Integer.valueOf(total));
+        out.put("total", Integer.valueOf(totalVisible));
         out.put("maxBindings", Integer.valueOf(MAX_BINDINGS));
         out.put("maxPoints", Integer.valueOf(MAX_HISTORY_POINTS));
-        out.put("aeAvailable", Boolean.valueOf(isContractAvailable(CONTRACT_AE_STORAGE)));
+        out.put("aeAvailable", Boolean.valueOf(isAeStorageAvailable()));
         out.put("gtAvailable", Boolean.valueOf(isContractAvailable(CONTRACT_GT_POWER)));
         out.put("bindings", rows);
         return out;
@@ -157,6 +160,12 @@ public final class MonitorBindingService {
         if (("ae_item".equals(normSource) || "ae_fluid".equals(normSource)) && normTargetKey.isEmpty()) {
             throw new IllegalArgumentException("AE 监控源 (" + normSource + ") 必须提供 targetKey");
         }
+        if ("gt_wireless_eu".equals(normSource) && !isOp && notBlank(normTargetKey)) {
+            String cleanActor = safeStr(actor).trim();
+            if (cleanActor.isEmpty() || !normTargetKey.equalsIgnoreCase(cleanActor)) {
+                throw new SecurityException("非 OP 玩家仅可绑定自己的 GT 无线电网");
+            }
+        }
         String normUnit = notBlank(unit) ? truncate(unit.trim(), 24) : defaultUnitFor(normSource);
         double normTargetVal = sanitizeTargetValue(targetValue);
         String normName = truncate(name.trim(), 80);
@@ -166,9 +175,8 @@ public final class MonitorBindingService {
         boolean updated;
         MonitorBinding saved;
         if (existing != null) {
-            if (!isOp && notBlank(existing.owner) && notBlank(actor)
-                && !existing.owner.equalsIgnoreCase(actor.trim())) {
-                throw new SecurityException("仅绑定创建者 (" + existing.owner + ") 或 OP 可修改此监控绑定");
+            if (!canAccessBinding(existing, actor, isOp)) {
+                throw new SecurityException("仅绑定创建者或 OP 可修改此监控绑定");
             }
             boolean sourceChanged = !existing.sourceType.equals(normSource)
                 || !safeStr(existing.bridgeId).equals(normBridge)
@@ -230,9 +238,8 @@ public final class MonitorBindingService {
         if (existing == null) {
             throw new IllegalArgumentException("未找到指定监控绑定: " + id);
         }
-        if (!isOp && notBlank(existing.owner) && notBlank(actor)
-            && !existing.owner.equalsIgnoreCase(actor.trim())) {
-            throw new SecurityException("仅绑定创建者 (" + existing.owner + ") 或 OP 可删除此监控绑定");
+        if (!canAccessBinding(existing, actor, isOp)) {
+            throw new SecurityException("仅绑定创建者或 OP 可删除此监控绑定");
         }
         bindings.remove(key);
         histories.remove(key);
@@ -247,14 +254,20 @@ public final class MonitorBindingService {
     }
 
     public Map<String, Object> previewBinding(String id) {
-        return previewBinding(id, false);
+        return previewBinding(id, false, null, true, "OP", "");
     }
 
     public Map<String, Object> previewBinding(String id, boolean forceSample) {
+        return previewBinding(id, forceSample, null, true, "OP", "");
+    }
+
+    public Map<String, Object> previewBinding(String id, boolean forceSample, String actor, boolean isOp,
+        String role, String guestOwner) {
         if (!notBlank(id)) {
             throw new IllegalArgumentException("缺少监控绑定 id");
         }
         String key = id.trim();
+        String effectiveReadOwner = resolveEffectiveReadOwner(actor, isOp, role, guestOwner);
         MonitorBinding bindingCopy;
         boolean needSample;
         synchronized (this) {
@@ -262,13 +275,16 @@ public final class MonitorBindingService {
             if (b == null) {
                 throw new IllegalArgumentException("未找到指定监控绑定: " + id);
             }
+            if (!canAccessBinding(b, effectiveReadOwner, isOp)) {
+                throw new SecurityException("无权查看其他玩家的监控绑定或历史数据");
+            }
             bindingCopy = b.copy();
             RingState rs = histories.get(key);
             needSample = forceSample || rs == null || rs.ring.isEmpty();
         }
 
         if (needSample) {
-            sampleSingleBinding(bindingCopy, new HashMap<String, Map<?, ?>>());
+            sampleSingleBinding(bindingCopy, new HashMap<String, Map<?, ?>>(), actor, isOp, role, guestOwner);
         }
 
         List<MonitorSamplePoint> snapshotPoints;
@@ -337,11 +353,23 @@ public final class MonitorBindingService {
 
     /**
      * Background sampler invoked periodically via {@code ctx.scheduleAsync("monitor_sample", ..., 10000L)}.
-     * Immediately no-ops when no bindings exist.
+     * Immediately no-ops when no bindings exist, scanning is paused, or zero WebSocket sessions are active.
      *
      * @return number of bindings successfully sampled in this cycle
      */
     public int sampleAllBindings() {
+        return sampleAllBindings(false);
+    }
+
+    public int sampleAllBindings(boolean ignoreHibernation) {
+        if (!ignoreHibernation && ctx != null) {
+            if (ctx.isScanningPaused()) {
+                return 0;
+            }
+            if (ctx.sessions() != null && ctx.sessions().activeSessionCount() == 0) {
+                return 0;
+            }
+        }
         List<MonitorBinding> snapshot;
         synchronized (this) {
             if (bindings.isEmpty()) {
@@ -355,9 +383,14 @@ public final class MonitorBindingService {
 
         long t0 = System.nanoTime();
         Map<String, Map<?, ?>> cycleCache = new HashMap<String, Map<?, ?>>();
+        prefetchAeStorageBatches(snapshot, cycleCache);
+
         int sampled = 0;
         for (int i = 0; i < snapshot.size(); i++) {
-            if (sampleSingleBinding(snapshot.get(i), cycleCache)) {
+            MonitorBinding b = snapshot.get(i);
+            boolean ownerIsOp = !notBlank(b.owner);
+            String actor = notBlank(b.owner) ? b.owner.trim() : "ext:monitor";
+            if (sampleSingleBinding(b, cycleCache, actor, ownerIsOp, ownerIsOp ? "OP" : "OWNER", "")) {
                 sampled++;
             }
         }
@@ -367,11 +400,11 @@ public final class MonitorBindingService {
 
     public Map<String, Object> refreshOps() {
         synchronized (this) {
-            if (file != null && file.isFile()) {
+            if (file != null && (file.isFile() || AtomicJsonStore.backupFile(file).isFile())) {
                 loadLocked();
             }
         }
-        int sampled = sampleAllBindings();
+        int sampled = sampleAllBindings(true);
         int total = totalCount();
         recordCacheCount(total);
 
@@ -379,7 +412,7 @@ public final class MonitorBindingService {
         out.put("ok", Boolean.TRUE);
         out.put("bindings", Integer.valueOf(total));
         out.put("sampled", Integer.valueOf(sampled));
-        out.put("aeAvailable", Boolean.valueOf(isContractAvailable(CONTRACT_AE_STORAGE)));
+        out.put("aeAvailable", Boolean.valueOf(isAeStorageAvailable()));
         out.put("gtAvailable", Boolean.valueOf(isContractAvailable(CONTRACT_GT_POWER)));
         return out;
     }
@@ -399,9 +432,10 @@ public final class MonitorBindingService {
 
     // ---- Sampling & Contract Calls ----
 
-    private boolean sampleSingleBinding(MonitorBinding binding, Map<String, Map<?, ?>> cycleCache) {
+    private boolean sampleSingleBinding(MonitorBinding binding, Map<String, Map<?, ?>> cycleCache,
+        String actor, boolean isOp, String role, String guestOwner) {
         if (binding == null) return false;
-        SampleOutcome outcome = fetchMetricValue(binding, cycleCache);
+        SampleOutcome outcome = fetchMetricValue(binding, cycleCache, actor, isOp, role, guestOwner);
         long now = clockMs.getAsLong();
 
         synchronized (this) {
@@ -423,17 +457,120 @@ public final class MonitorBindingService {
         }
     }
 
-    private SampleOutcome fetchMetricValue(MonitorBinding b, Map<String, Map<?, ?>> cycleCache) {
+    private void prefetchAeStorageBatches(List<MonitorBinding> snapshot, Map<String, Map<?, ?>> cycleCache) {
+        if (!isContractAvailable(CONTRACT_AE_STORAGE_BATCH) || snapshot == null || snapshot.isEmpty()) {
+            return;
+        }
+        Map<String, Set<String>> groupedKeys = new LinkedHashMap<String, Set<String>>();
+        Map<String, String> groupBridge = new HashMap<String, String>();
+        Map<String, String> groupOwner = new HashMap<String, String>();
+
+        for (int i = 0; i < snapshot.size(); i++) {
+            MonitorBinding b = snapshot.get(i);
+            if (b == null) continue;
+            if (!"ae_item".equals(b.sourceType) && !"ae_fluid".equals(b.sourceType)) continue;
+            if (!notBlank(b.targetKey)) continue;
+            String owner = safeStr(b.owner).trim();
+            String bridgeId = safeStr(b.bridgeId).trim();
+            String gk = owner.toLowerCase(Locale.ROOT) + "|" + bridgeId;
+            Set<String> keys = groupedKeys.get(gk);
+            if (keys == null) {
+                keys = new LinkedHashSet<String>();
+                groupedKeys.put(gk, keys);
+                groupBridge.put(gk, bridgeId);
+                groupOwner.put(gk, owner);
+            }
+            String tk = b.targetKey.trim();
+            keys.add(tk);
+            if ("ae_fluid".equals(b.sourceType) && !tk.contains(":")) {
+                keys.add("fluid:" + tk);
+            }
+        }
+
+        for (Map.Entry<String, Set<String>> e : groupedKeys.entrySet()) {
+            String gk = e.getKey();
+            String bridgeId = groupBridge.get(gk);
+            String owner = groupOwner.get(gk);
+            boolean ownerIsOp = !notBlank(owner);
+            String actor = ownerIsOp ? "ext:monitor" : owner;
+            List<String> keyList = new ArrayList<String>(e.getValue());
+
+            Map<String, Object> req = new LinkedHashMap<String, Object>();
+            if (notBlank(bridgeId)) {
+                req.put("bridgeId", bridgeId);
+            }
+            req.put("keys", keyList);
+            attachActorIdentity(req, actor, ownerIsOp, ownerIsOp ? "OP" : "OWNER", "");
+
+            Map<?, ?> data = invokeContractMap(CONTRACT_AE_STORAGE_BATCH, req);
+            if (data == null) {
+                continue;
+            }
+            Map<String, Map<?, ?>> parsed = parseAeBatchResults(data);
+            for (int i = 0; i < keyList.size(); i++) {
+                String k = keyList.get(i);
+                Map<?, ?> row = parsed.get(k);
+                if (row == null) {
+                    Map<String, Object> miss = new LinkedHashMap<String, Object>();
+                    miss.put("found", Boolean.FALSE);
+                    miss.put("count", Long.valueOf(0L));
+                    row = miss;
+                }
+                String ck = aeStorageCacheKey(bridgeId, k, actor, ownerIsOp);
+                cycleCache.put(ck, row);
+            }
+        }
+    }
+
+    private static Map<String, Map<?, ?>> parseAeBatchResults(Map<?, ?> data) {
+        Map<String, Map<?, ?>> out = new LinkedHashMap<String, Map<?, ?>>();
+        Object resultsObj = data.containsKey("results") ? data.get("results")
+            : (data.containsKey("items") ? data.get("items") : data.get("counts"));
+        if (resultsObj instanceof Map) {
+            Map<?, ?> rm = (Map<?, ?>) resultsObj;
+            for (Map.Entry<?, ?> entry : rm.entrySet()) {
+                if (entry.getKey() == null) continue;
+                String k = String.valueOf(entry.getKey());
+                Object v = entry.getValue();
+                if (v instanceof Map) {
+                    out.put(k, (Map<?, ?>) v);
+                } else if (v instanceof Number) {
+                    Map<String, Object> m = new LinkedHashMap<String, Object>();
+                    long c = ((Number) v).longValue();
+                    m.put("found", Boolean.valueOf(c > 0L));
+                    m.put("count", Long.valueOf(c));
+                    out.put(k, m);
+                }
+            }
+        } else if (resultsObj instanceof List) {
+            List<?> list = (List<?>) resultsObj;
+            for (int i = 0; i < list.size(); i++) {
+                Object item = list.get(i);
+                if (!(item instanceof Map)) continue;
+                Map<?, ?> m = (Map<?, ?>) item;
+                Object kObj = m.get("key");
+                if (kObj != null && notBlank(String.valueOf(kObj))) {
+                    out.put(String.valueOf(kObj).trim(), m);
+                }
+            }
+        }
+        return out;
+    }
+
+    private SampleOutcome fetchMetricValue(MonitorBinding b, Map<String, Map<?, ?>> cycleCache,
+        String actor, boolean isOp, String role, String guestOwner) {
         String st = b.sourceType;
         if ("ae_item".equals(st)) {
-            return queryAeStorageValue(b.bridgeId, b.targetKey, false, cycleCache);
+            return queryAeStorageValue(b.bridgeId, b.targetKey, false, cycleCache, actor, isOp, role, guestOwner);
         }
         if ("ae_fluid".equals(st)) {
-            return queryAeStorageValue(b.bridgeId, b.targetKey, true, cycleCache);
+            return queryAeStorageValue(b.bridgeId, b.targetKey, true, cycleCache, actor, isOp, role, guestOwner);
         }
         if ("gt_wireless_eu".equals(st)) {
-            String owner = notBlank(b.targetKey) ? b.targetKey : b.owner;
-            Map<?, ?> snap = queryGtPowerCached(owner, b.bridgeId, cycleCache);
+            String owner = isOp
+                ? (notBlank(b.targetKey) ? b.targetKey.trim() : safeStr(b.owner).trim())
+                : resolveEffectiveReadOwner(notBlank(b.owner) ? b.owner : actor, false, role, guestOwner);
+            Map<?, ?> snap = queryGtPowerCached(owner, b.bridgeId, cycleCache, actor, isOp, role, guestOwner);
             if (snap == null) return SampleOutcome.unavailable();
             Map<?, ?> wireless = asMap(snap.get("wireless"));
             if (wireless != null) {
@@ -443,7 +580,7 @@ public final class MonitorBindingService {
             return new SampleOutcome(true, parseDoubleFlexible(snap.get("storedEu"), 0.0D));
         }
         if ("gt_lsc_fill".equals(st)) {
-            Map<?, ?> snap = queryGtPowerCached(b.owner, b.bridgeId, cycleCache);
+            Map<?, ?> snap = queryGtPowerCached(b.owner, b.bridgeId, cycleCache, actor, isOp, role, guestOwner);
             if (snap == null) return SampleOutcome.unavailable();
             Map<?, ?> lsc = asMap(snap.get("lsc"));
             if (lsc != null) {
@@ -456,7 +593,7 @@ public final class MonitorBindingService {
             return new SampleOutcome(true, parseDoubleFlexible(snap.get("fillPct"), 0.0D));
         }
         if ("gt_lsc_net".equals(st)) {
-            Map<?, ?> snap = queryGtPowerCached(b.owner, b.bridgeId, cycleCache);
+            Map<?, ?> snap = queryGtPowerCached(b.owner, b.bridgeId, cycleCache, actor, isOp, role, guestOwner);
             if (snap == null) return SampleOutcome.unavailable();
             Map<?, ?> lsc = asMap(snap.get("lsc"));
             if (lsc != null) {
@@ -474,7 +611,7 @@ public final class MonitorBindingService {
             return new SampleOutcome(true, parseDoubleFlexible(snap.get("netEuPerTick"), 0.0D));
         }
         if ("ae_power_usage".equals(st)) {
-            Map<?, ?> gtSnap = queryGtPowerCached(b.owner, b.bridgeId, cycleCache);
+            Map<?, ?> gtSnap = queryGtPowerCached(b.owner, b.bridgeId, cycleCache, actor, isOp, role, guestOwner);
             if (gtSnap != null) {
                 Map<?, ?> ae = asMap(gtSnap.get("ae"));
                 if (ae != null && !Boolean.FALSE.equals(ae.get("available"))) {
@@ -482,7 +619,7 @@ public final class MonitorBindingService {
                         "avgUsageAePerTick", "avgPowerUsage", "avgUsage", "usage"));
                 }
             }
-            Map<?, ?> aePower = queryAePowerCached(b.bridgeId, cycleCache);
+            Map<?, ?> aePower = queryAePowerCached(b.bridgeId, cycleCache, actor, isOp, role, guestOwner);
             if (aePower != null && !Boolean.FALSE.equals(aePower.get("available"))) {
                 return new SampleOutcome(true, firstDouble(aePower,
                     "avgUsageAePerTick", "avgPowerUsage", "avgUsage", "usage"));
@@ -493,18 +630,18 @@ public final class MonitorBindingService {
     }
 
     private SampleOutcome queryAeStorageValue(String bridgeId, String targetKey, boolean fluid,
-        Map<String, Map<?, ?>> cycleCache) {
-        if (!notBlank(targetKey) || !isContractAvailable(CONTRACT_AE_STORAGE)) {
+        Map<String, Map<?, ?>> cycleCache, String actor, boolean isOp, String role, String guestOwner) {
+        if (!notBlank(targetKey) || !isAeStorageAvailable()) {
             return SampleOutcome.unavailable();
         }
         String key = targetKey.trim();
-        Map<?, ?> data = queryAeStorageCached(bridgeId, key, cycleCache);
+        Map<?, ?> data = queryAeStorageCached(bridgeId, key, cycleCache, actor, isOp, role, guestOwner);
         if (data == null) {
             return SampleOutcome.unavailable();
         }
         boolean found = Boolean.TRUE.equals(data.get("found"));
         if (!found && fluid && !key.contains(":")) {
-            Map<?, ?> prefixed = queryAeStorageCached(bridgeId, "fluid:" + key, cycleCache);
+            Map<?, ?> prefixed = queryAeStorageCached(bridgeId, "fluid:" + key, cycleCache, actor, isOp, role, guestOwner);
             if (prefixed != null && Boolean.TRUE.equals(prefixed.get("found"))) {
                 data = prefixed;
             }
@@ -512,8 +649,9 @@ public final class MonitorBindingService {
         return new SampleOutcome(true, parseDoubleFlexible(data.get("count"), 0.0D));
     }
 
-    private Map<?, ?> queryAeStorageCached(String bridgeId, String key, Map<String, Map<?, ?>> cycleCache) {
-        String ck = "ae_storage:" + safeStr(bridgeId) + "|" + key;
+    private Map<?, ?> queryAeStorageCached(String bridgeId, String key, Map<String, Map<?, ?>> cycleCache,
+        String actor, boolean isOp, String role, String guestOwner) {
+        String ck = aeStorageCacheKey(bridgeId, key, actor, isOp);
         if (cycleCache.containsKey(ck)) {
             return cycleCache.get(ck);
         }
@@ -526,13 +664,18 @@ public final class MonitorBindingService {
             req.put("bridgeId", bridgeId.trim());
         }
         req.put("key", key);
+        attachActorIdentity(req, actor, isOp, role, guestOwner);
         Map<?, ?> res = invokeContractMap(CONTRACT_AE_STORAGE, req);
         cycleCache.put(ck, res);
         return res;
     }
 
-    private Map<?, ?> queryGtPowerCached(String owner, String bridgeId, Map<String, Map<?, ?>> cycleCache) {
-        String ck = "gt_power:" + safeStr(owner) + "|" + safeStr(bridgeId);
+    private Map<?, ?> queryGtPowerCached(String owner, String bridgeId, Map<String, Map<?, ?>> cycleCache,
+        String actor, boolean isOp, String role, String guestOwner) {
+        String effectiveOwner = isOp ? safeStr(owner).trim() : resolveEffectiveReadOwner(actor, false, role, guestOwner);
+        String ck = isOp && effectiveOwner.isEmpty()
+            ? ("gt_power:" + safeStr(bridgeId).trim() + "|op")
+            : ("gt_power:" + safeStr(bridgeId).trim() + "|" + effectiveOwner.toLowerCase(Locale.ROOT) + "|" + isOp);
         if (cycleCache.containsKey(ck)) {
             return cycleCache.get(ck);
         }
@@ -541,19 +684,21 @@ public final class MonitorBindingService {
             return null;
         }
         Map<String, Object> req = new LinkedHashMap<String, Object>();
-        if (notBlank(owner)) {
-            req.put("owner", owner.trim());
+        if (notBlank(effectiveOwner)) {
+            req.put("owner", effectiveOwner);
         }
         if (notBlank(bridgeId)) {
             req.put("bridgeId", bridgeId.trim());
         }
+        attachActorIdentity(req, actor, isOp, role, guestOwner);
         Map<?, ?> res = invokeContractMap(CONTRACT_GT_POWER, req);
         cycleCache.put(ck, res);
         return res;
     }
 
-    private Map<?, ?> queryAePowerCached(String bridgeId, Map<String, Map<?, ?>> cycleCache) {
-        String ck = "ae_power:" + safeStr(bridgeId);
+    private Map<?, ?> queryAePowerCached(String bridgeId, Map<String, Map<?, ?>> cycleCache,
+        String actor, boolean isOp, String role, String guestOwner) {
+        String ck = "ae_power:" + safeStr(bridgeId).trim() + "|" + safeStr(actor).trim().toLowerCase(Locale.ROOT) + "|" + isOp;
         if (cycleCache.containsKey(ck)) {
             return cycleCache.get(ck);
         }
@@ -565,6 +710,7 @@ public final class MonitorBindingService {
         if (notBlank(bridgeId)) {
             req.put("bridgeId", bridgeId.trim());
         }
+        attachActorIdentity(req, actor, isOp, role, guestOwner);
         Map<?, ?> res = invokeContractMap(CONTRACT_AE_POWER, req);
         cycleCache.put(ck, res);
         return res;
@@ -577,6 +723,7 @@ public final class MonitorBindingService {
                 return (Map<?, ?>) cr.getData();
             }
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (ctx != null && ctx.logger() != null) {
                 ctx.logger().debug("[ext.monitor] Contract {} degraded: {}", contractKey, t.getMessage());
             }
@@ -584,8 +731,47 @@ public final class MonitorBindingService {
         return null;
     }
 
+    private boolean isAeStorageAvailable() {
+        return isContractAvailable(CONTRACT_AE_STORAGE_BATCH) || isContractAvailable(CONTRACT_AE_STORAGE);
+    }
+
     private boolean isContractAvailable(String contractKey) {
         return ctx != null && ctx.contracts() != null && ctx.contracts().isAvailable(contractKey);
+    }
+
+    private static String aeStorageCacheKey(String bridgeId, String key, String actor, boolean isOp) {
+        return "ae_storage:" + safeStr(bridgeId).trim() + "|" + safeStr(key).trim()
+            + "|" + safeStr(actor).trim().toLowerCase(Locale.ROOT) + "|" + isOp;
+    }
+
+    private static void attachActorIdentity(Map<String, Object> req, String actor, boolean isOp,
+        String role, String guestOwner) {
+        if (notBlank(actor)) {
+            req.put("actor", actor.trim());
+        }
+        req.put("op", Boolean.valueOf(isOp));
+        req.put("role", notBlank(role) ? role.trim() : (isOp ? "OP" : "OWNER"));
+        if (notBlank(guestOwner)) {
+            req.put("guestOwner", guestOwner.trim());
+        }
+    }
+
+    private static String resolveEffectiveReadOwner(String actor, boolean isOp, String role, String guestOwner) {
+        if (isOp) {
+            return "";
+        }
+        if ("GUEST".equalsIgnoreCase(safeStr(role).trim())) {
+            return safeStr(guestOwner).trim();
+        }
+        return safeStr(actor).trim();
+    }
+
+    private static boolean canAccessBinding(MonitorBinding b, String effectiveActor, boolean isOp) {
+        if (isOp) {
+            return true;
+        }
+        return b != null && notBlank(b.owner) && notBlank(effectiveActor)
+            && b.owner.equalsIgnoreCase(effectiveActor.trim());
     }
 
     // ---- View & Chart Mapping ----
@@ -707,11 +893,11 @@ public final class MonitorBindingService {
 
     private void loadLocked() {
         bindings.clear();
-        if (file == null || !file.isFile()) {
+        if (file == null) {
             return;
         }
-        try (Reader r = new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8)) {
-            FilePayload fp = GSON.fromJson(r, FilePayload.class);
+        try {
+            FilePayload fp = AtomicJsonStore.readJsonWithFallback(file, FilePayload.class, GSON);
             if (fp != null && fp.bindings != null) {
                 for (int i = 0; i < fp.bindings.size() && bindings.size() < MAX_BINDINGS; i++) {
                     MonitorBinding b = fp.bindings.get(i);
@@ -743,33 +929,8 @@ public final class MonitorBindingService {
         if (file == null) return;
         FilePayload fp = new FilePayload();
         fp.bindings = new ArrayList<MonitorBinding>(bindings.values());
-        File parent = file.getParentFile();
-        if (parent != null && !parent.exists()) {
-            parent.mkdirs();
-        }
-        File tmp = new File(parent, file.getName() + ".tmp");
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(tmp), StandardCharsets.UTF_8)) {
-            GSON.toJson(fp, w);
-        } catch (Exception e) {
-            if (ctx != null && ctx.logger() != null) {
-                ctx.logger().warn("[ext.monitor] Failed to write bindings tmp file: {}", e.getMessage());
-            }
-            return;
-        }
-        if (file.exists() && !file.delete()) {
-            writeDirect(fp);
-            tmp.delete();
-            return;
-        }
-        if (!tmp.renameTo(file)) {
-            writeDirect(fp);
-            tmp.delete();
-        }
-    }
-
-    private void writeDirect(FilePayload fp) {
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(file), StandardCharsets.UTF_8)) {
-            GSON.toJson(fp, w);
+        try {
+            AtomicJsonStore.writeJsonAtomic(file, fp, GSON);
         } catch (Exception e) {
             if (ctx != null && ctx.logger() != null) {
                 ctx.logger().warn("[ext.monitor] Failed to write bindings file: {}", e.getMessage());

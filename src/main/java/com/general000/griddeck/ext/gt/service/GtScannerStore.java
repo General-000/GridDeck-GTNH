@@ -1,13 +1,6 @@
 package com.general000.griddeck.ext.gt.service;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.io.Reader;
-import java.io.Writer;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -15,8 +8,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.general000.griddeck.core.spi.GridDeckContext;
+import com.general000.griddeck.core.util.AtomicJsonStore;
 import com.general000.griddeck.ext.gt.bridge.GtWorldBridge;
 import com.general000.griddeck.ext.gt.model.GtActionResult;
 import com.general000.griddeck.ext.gt.model.GtBlockInspectResult;
@@ -62,6 +57,7 @@ public final class GtScannerStore {
     private final GridDeckContext ctx;
     private final GtWorldBridge bridge;
     private final Map<String, ScannerBookmark> bookmarks = new LinkedHashMap<String, ScannerBookmark>();
+    private final AtomicBoolean dirty = new AtomicBoolean(false);
 
     private File resolvedDir;
     private File file;
@@ -92,6 +88,10 @@ public final class GtScannerStore {
             ScannerBookmark existing = findByCoordLocked(dim, x, y, z);
             long now = System.currentTimeMillis();
             if (existing != null) {
+                if (notBlank(existing.owner) && (!notBlank(owner) || !existing.owner.equalsIgnoreCase(owner))) {
+                    return new InGameScanResult(false, false, null,
+                        "该坐标已被玩家 " + existing.owner + " 收藏，仅所有者或 OP 可更新");
+                }
                 boolean labelMatchedOldBlock = !notBlank(existing.label)
                     || existing.label.equals(existing.blockName);
                 existing.category = cat;
@@ -103,7 +103,8 @@ public final class GtScannerStore {
                     existing.iconKey = inspected.iconKey;
                 }
                 existing.updatedAt = now;
-                saveLocked();
+                // Mark dirty for async flush (never perform synchronous disk I/O on main thread during ItemLinkScanner.onItemUse)
+                dirty.set(true);
                 return new InGameScanResult(true, true, existing.copy(), "已更新书签");
             }
 
@@ -127,9 +128,24 @@ public final class GtScannerStore {
             created.updatedAt = now;
 
             bookmarks.put(created.id, created);
-            saveLocked();
+            // Defer disk persistence to async dirty flush so server tick never blocks on disk I/O
+            dirty.set(true);
             ctx.recordCacheCount("scanner_bookmarks", bookmarks.size());
             return new InGameScanResult(true, false, created.copy(), "已收藏书签");
+        }
+    }
+
+    public boolean isDirty() {
+        return dirty.get();
+    }
+
+    public void flushIfDirty() {
+        if (!dirty.compareAndSet(true, false)) {
+            return;
+        }
+        synchronized (this) {
+            ensureLoaded();
+            saveLocked();
         }
     }
 
@@ -152,26 +168,36 @@ public final class GtScannerStore {
 
     public synchronized void flush() {
         ensureLoaded();
+        dirty.set(false);
         saveLocked();
     }
 
     public Map<String, Object> listBookmarks(String categoryFilter, String query, Integer dimFilter,
         boolean includeLive) throws Exception {
+        return listBookmarks(categoryFilter, query, dimFilter, includeLive, null, true, "OP", "");
+    }
+
+    public Map<String, Object> listBookmarks(String categoryFilter, String query, Integer dimFilter,
+        boolean includeLive, String actor, boolean isOp, String role, String guestOwner) throws Exception {
         List<ScannerBookmark> matched;
-        int totalAll;
+        int totalVisible = 0;
         int lscCount = 0;
         int gtCount = 0;
         int aeCount = 0;
         int otherCount = 0;
 
+        String effectiveOwner = resolveEffectiveOwner(actor, isOp, role, guestOwner);
         String normCat = normalizeCategoryFilter(categoryFilter);
         String q = notBlank(query) ? query.trim().toLowerCase(Locale.ROOT) : null;
 
         synchronized (this) {
             ensureLoaded();
-            totalAll = bookmarks.size();
             matched = new ArrayList<ScannerBookmark>();
             for (ScannerBookmark bm : bookmarks.values()) {
+                if (!canAccessBookmark(bm, effectiveOwner, isOp)) {
+                    continue;
+                }
+                totalVisible++;
                 String cat = normalizeCategory(bm.category);
                 if ("lsc".equals(cat)) lscCount++;
                 else if ("gt_machine".equals(cat)) gtCount++;
@@ -214,7 +240,7 @@ public final class GtScannerStore {
         }
 
         Map<String, Object> counts = new LinkedHashMap<String, Object>();
-        counts.put("all", Integer.valueOf(totalAll));
+        counts.put("all", Integer.valueOf(totalVisible));
         counts.put("lsc", Integer.valueOf(lscCount));
         counts.put("gt_machine", Integer.valueOf(gtCount));
         counts.put("ae_node", Integer.valueOf(aeCount));
@@ -222,7 +248,7 @@ public final class GtScannerStore {
 
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("ok", Boolean.TRUE);
-        out.put("total", Integer.valueOf(totalAll));
+        out.put("total", Integer.valueOf(totalVisible));
         out.put("filtered", Integer.valueOf(rows.size()));
         out.put("maxBookmarks", Integer.valueOf(MAX_BOOKMARKS));
         out.put("counts", counts);
@@ -232,6 +258,11 @@ public final class GtScannerStore {
 
     public Map<String, Object> addBookmark(int dim, int x, int y, int z, String label, String category,
         String actor) throws Exception {
+        return addBookmark(dim, x, y, z, label, category, actor, false);
+    }
+
+    public Map<String, Object> addBookmark(int dim, int x, int y, int z, String label, String category,
+        String actor, boolean isOp) throws Exception {
         if (y < 0 || y > 255) {
             throw new IllegalArgumentException("Y 坐标必须在 0..255 范围内");
         }
@@ -256,6 +287,7 @@ public final class GtScannerStore {
             ScannerBookmark existing = findByCoordLocked(dim, x, y, z);
             long now = System.currentTimeMillis();
             if (existing != null) {
+                checkModifyPermission(existing, actor, isOp, "更新");
                 existing.label = finalLabel;
                 existing.category = finalCat;
                 if (inspected.loaded && notBlank(inspected.displayName)) {
@@ -423,9 +455,9 @@ public final class GtScannerStore {
 
     private void loadLocked() {
         bookmarks.clear();
-        if (file == null || !file.isFile()) return;
-        try (Reader r = new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8)) {
-            FilePayload fp = GSON.fromJson(r, FilePayload.class);
+        if (file == null) return;
+        try {
+            FilePayload fp = AtomicJsonStore.readJsonWithFallback(file, FilePayload.class, GSON);
             if (fp != null && fp.bookmarks != null) {
                 for (int i = 0; i < fp.bookmarks.size() && bookmarks.size() < MAX_BOOKMARKS; i++) {
                     ScannerBookmark bm = fp.bookmarks.get(i);
@@ -447,34 +479,11 @@ public final class GtScannerStore {
         if (file == null) return;
         FilePayload fp = new FilePayload();
         fp.bookmarks = new ArrayList<ScannerBookmark>(bookmarks.values());
-        File parent = file.getParentFile();
-        if (parent != null && !parent.exists()) {
-            parent.mkdirs();
-        }
-        File tmp = new File(parent, file.getName() + ".tmp");
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(tmp), StandardCharsets.UTF_8)) {
-            GSON.toJson(fp, w);
+        try {
+            AtomicJsonStore.writeJsonAtomic(file, fp, GSON);
+            dirty.set(false);
         } catch (Exception e) {
-            if (ctx != null && ctx.logger() != null) {
-                ctx.logger().warn("[ext.gt] Failed to write scanner tmp file: {}", e.getMessage());
-            }
-            return;
-        }
-        if (file.exists() && !file.delete()) {
-            writeDirect(fp);
-            tmp.delete();
-            return;
-        }
-        if (!tmp.renameTo(file)) {
-            writeDirect(fp);
-            tmp.delete();
-        }
-    }
-
-    private void writeDirect(FilePayload fp) {
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(file), StandardCharsets.UTF_8)) {
-            GSON.toJson(fp, w);
-        } catch (Exception e) {
+            dirty.set(true);
             if (ctx != null && ctx.logger() != null) {
                 ctx.logger().warn("[ext.gt] Failed to write scanner file: {}", e.getMessage());
             }
@@ -492,10 +501,28 @@ public final class GtScannerStore {
         return null;
     }
 
+    private static String resolveEffectiveOwner(String actor, boolean isOp, String role, String guestOwner) {
+        if (isOp) {
+            return "";
+        }
+        if ("GUEST".equalsIgnoreCase(role != null ? role.trim() : "")) {
+            return guestOwner != null ? guestOwner.trim() : "";
+        }
+        return actor != null ? actor.trim() : "";
+    }
+
+    private static boolean canAccessBookmark(ScannerBookmark bm, String effectiveOwner, boolean isOp) {
+        if (isOp) {
+            return true;
+        }
+        return bm != null && notBlank(bm.owner) && notBlank(effectiveOwner)
+            && bm.owner.trim().equalsIgnoreCase(effectiveOwner.trim());
+    }
+
     private static void checkModifyPermission(ScannerBookmark bm, String actor, boolean isOp, String actionLabel) {
         if (isOp) return;
-        if (notBlank(bm.owner) && (actor == null || !bm.owner.equalsIgnoreCase(actor.trim()))) {
-            throw new SecurityException("仅书签创建者 (" + bm.owner + ") 或 OP 可" + actionLabel + "此书签");
+        if (!notBlank(bm.owner) || !notBlank(actor) || !bm.owner.equalsIgnoreCase(actor.trim())) {
+            throw new SecurityException("仅书签创建者或 OP 可" + actionLabel + "此书签");
         }
     }
 

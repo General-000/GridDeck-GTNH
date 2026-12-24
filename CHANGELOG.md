@@ -1,9 +1,62 @@
 # Changelog
 
 > **TL;DR（最近 3 版速览）**
-> - **`v2.5.1 (Beta)`**：彻底打通 `compat.serverOnlyMode = true` 纯服务端模式下的 **AE2 无方块自动电网发现**（扫描已加载 `IGridHost`/`TileController` 并按 `IGrid` 去重）与 **3D RTS 沙盘虚拟坐标锚点**（自动生成出生点节点 + 网页「+ 坐标节点」新建/改名/删除）；同步在 `README.md` 明确熟人服 `OP / OWNER / GUEST` 权限边界，并在 `docs/COMPATIBILITY_v2.5.md` 落盘全部 20 条实机反射桥与 14 个拓展模组版本兼容矩阵。
-> - **`v2.5.0 (Beta)`**：上线 **Wave A–D 可选社区拓展生态全家桶（8 个零硬依赖扩展、覆盖 14 个大型/中大型 GTNH 拓展模组）**——装了自动激活、没装自动休眠隐藏，零影响纯原版 GTNH 2.9.0（零新增方块/实体、纯反射桥）。
-> - **`v2.4.0 (Beta)`**：修复 `.gitignore` 吞源码导致 CI 失败并升级 CI 至 JDK 25 + 补 MIT `LICENSE`；补齐安全三件套（Host/Origin 校验、安全头/CSP、持久化 JSONL 审计）；新增 `compat.serverOnlyMode`；收紧默认预算至 `1.0 / 0.5ms` 并上线每扩展 MSPT 账单、反射桥自检与侧栏简洁模式。
+> - **`v2.6.0`**：全栈生产级安全与工程大升级——上线**永久严格多人隔离模型**（非可伪造 `guest:<owner>:<alias>` + 声明式 `AccessMode` + 全站无主资源默认仅 OP + 个人 AI 密钥无落盘服务端透传代理）、**反代/SSRF/SecretVault 纵深加固**、**Core API `v4` 与共享 `core.util.*` 工具集**（`LoadedChunkTeScanner` 跨维度非 Tick TE 公平扫描、`AtomicJsonStore` 原子落盘、`OutboundUrlGuard` DNS SSRF 防护）、**TypeScript 零 `any` 严格校验 + Vitest 前端测试套件**、**Gradle `buildWebSpa` 自动构建与发布流水线**及完整双语运维/SPI 文档。
+> - **`v2.5.1 (Beta)`**：彻底打通 `compat.serverOnlyMode = true` 纯服务端模式下的 **AE2 无方块自动电网发现**与 **3D RTS 沙盘虚拟坐标锚点**；落盘 20 条实机反射桥与 14 个拓展模组兼容矩阵。
+> - **`v2.5.0 (Beta)`**：上线 **Wave A–D 可选社区拓展生态全家桶（8 个零硬依赖扩展、覆盖 14 个大型/中大型 GTNH 拓展模组）**——装了自动激活、没装自动休眠隐藏，零影响纯原版 GTNH 2.9.0。
+
+---
+
+## [2.6.0] - 2026-12-24 (永久严格多人隔离 · 纵深安全与反刷物加固 · Core API v4 · 前端严格类型与单测 · 全自动构建与文档升级)
+
+### Security & Permanent Strict Multiplayer Isolation
+- **永久严格多人隔离模型 (`NetworkRegistry` + `SessionQuery` + 全站内置/可选扩展)**：
+  - 非 OP 玩家（`OWNER`）与访客（`GUEST`）严格禁止读取或修改其他玩家/队伍的 AE 网络、GT 机器、存储、任务、RTS 视野/标记、工业计划、遥测监视器、蓝图、抽屉、核反应堆与载具编队；**未分配归属的资源默认仅 OP 可见/可操作**，直至 OP 在管理控制台显式指派所有者。
+  - **非可伪造访客规范身份 (`AuthLayer` + `SessionQuery`)**：访客令牌统一生成命名空间身份 `guest:<owner>:<alias>`，仅可只读访问其签发主人（`guestOwner`）归属或显式规范白名单授权的资源，杜绝同名跨主人伪造与宽泛通配符越权。
+  - **显式声明式路由鉴权 (`AccessMode` + `MessageRouter`)**：新增 `AccessMode.READ_ONLY` / `WRITE_OWNER` / `ADMIN_OP`，由 Core 路由层在分发至扩展前集中强制执行（未声明接口默认按 `WRITE_OWNER` 保护），彻底取代脆弱的动作名后缀猜测。
+- **个人 AI 密钥无落盘服务端透传代理 (`ext.ai` + 离线严格 CSP)**：
+  - 全站 HTML 严格保持离线 CSP（`connect-src 'self' ws: wss:`），不再由浏览器直接外联第三方 LLM 域；个人 API Key 改为经认证会话按单次请求透传至服务端代理转发，**服务端绝不落盘、不缓存、不打印明文密钥**，并统一经由 `OutboundUrlGuard` DNS 解析 SSRF 护栏校验。
+- **反代、网络边界与认证深度加固 (`WebServerLayer` + `HostOriginValidator` + `HttpStaticHandler` + `AuthLayer`)**：
+  - `HostOriginValidator` 升级为精确 `host:effectivePort` 权威比对与无 DNS 查询 IPv6 规范化，严格拒绝空白/`"null"` Origin 与非 HTTP(S) 协议，并支持 `publicHosts` 携带显式端口。
+  - `WebServerLayer` 强制全局 128 / 单 IP 16 连接上限、HTTP 15s / WS 90s 空闲断开、未认证 WS 10s 超时与 4 KiB 帧上限、Ping 125 B 与分片重组上限（4 MiB / 256 片）；**仅当 TCP 对端 IP 命中 `core.network.trustedProxyIps` 时才采信 `X-Forwarded-*` 头**，且检测到任意代理头时强制禁用本地免密登录。
+  - `AuthLayer` 强化一次性登录码原子单次消费与 5 次输错锁定、PBKDF2 恒定时间虚拟哈希防用户名枚举、令牌 O(1) 哈希查表与上限限制、撤销令牌即时踢线、以及 `/api/health` 脱敏与 `/api/assets/icons` 强制鉴权；PBKDF2 密码校验下沉至工作线程池避免阻塞 Netty EventLoop。
+  - `CoreCryptoUtil` 新增流式 `JsonReader` 最大嵌套深度检查（默认 32 层），防御深层嵌套 JSON 引发 `StackOverflowError` DoS。
+- **DNS 解析 SSRF 护栏与 `SecretVault` Fail-Closed 加固 (`OutboundUrlGuard` + `SecretVault`)**：
+  - 所有出站 HTTP(S)（LLM 节点、Webhook、AI 个人代理）统一经 `OutboundUrlGuard` 解析全部 DNS 记录并拦截回环、RFC1918 内网、CGNAT (`100.64.0.0/10`)、云元数据/链路本地 (`169.254.0.0/16`、`fe80::/10`)、IPv6 ULA/映射地址及 GridDeck 自身端口；本机 Ollama 等内网端点可通过 `core.network.outboundAllowedHosts` 精确白名单（如 `127.0.0.1:11434`）按需放行。
+  - `SecretVault` 优先读取 `GRIDDECK_MASTER_KEY` 环境变量（32 字节 Base64），自动对新建 `secrets.master.key` 施加仅属主可读写权限（POSIX `0600` / Windows ACL），并在已有主密钥文件损坏或无法解码时**强制 Fail-Closed 锁定且绝不覆写原文件**。
+- **默认最小权限收敛与热重载 (`CoreConfig` + `CommandGridDeck`)**：
+  - 专用服默认关闭网页远程服务端控制台（`core.ops.serverConsoleEnabled = false`）、本地免密登录（`core.auth.allowLocalNoAuth = false`）与平台演示扩展 `ext.example`（`defaultEnabled = false`）。
+  - 新增 OP 命令 **`/gd config reload`**，支持免重启热重载 `publicHosts`、`trustedProxyIps`、`outboundAllowedHosts`、`secureCookie`、`serverConsoleEnabled`、`scanCadence` 及 Tick 预算；`/gd sync` 收紧为 OP 专属（全服 60 秒冷却）；`/gd passwd` 增加服务端日志留痕提示并推荐在 Web 界面改密。
+
+### Anti-Dupe & Data Integrity
+- **全站崩溃安全原子落盘 (`AtomicJsonStore`)**：Core 配置、令牌、网络 ACL、密钥保险库与各扩展持久化状态统一采用 `tmp` + `FileDescriptor.sync()` + `.bak` + `Files.move(REPLACE_EXISTING)` 原子替换与 `.bak` 自动兜底恢复，杜绝异常断电导致 JSON 截断或数据丢失。
+- **物品/样板/任务事务原子化加固**：进一步加固 AE2 物料提取/注入、三栏样板工作台跨接口物理迁移与 `ext.quest` Virtual Escrow 提交/领奖路径的并发互斥与失败回滚，杜绝竞争刷物或丢物；加强蓝图/文件读写的规范路径与防符号链接校验。
+
+### Performance, Concurrency & Core API v4
+- **Core API 升级至 `v4` (`GridDeckContext` + `core.util.*`)**：
+  - 全部新增 SPI 方法均以向后兼容 `default` 方法提供（`canAccessNetwork`、`canAccessNetworkByActor`、`listAccessibleNetworkIds`、`scanCadenceMs`、`isScanningPaused`、`outboundAllowedHosts`、`serverPort`、`registerHandler(..., AccessMode, ...)`）。
+  - 抽离 7 个跨扩展共享纯 Java / MC 服务端工具类至 `com.general000.griddeck.core.util.*`：
+    - `LoadedChunkTeScanner`：直接遍历 `ChunkProviderServer.loadedChunks` -> `chunk.chunkTileEntityMap` 并采用跨维度水平衡配额分配，既可完整发现不参与 Tick（`canUpdate() == false`）的 AE2 `TileCableBus` / `AEBaseTile` 与抽屉方块，又可避免主世界挤占个人维度（如 DIM 180）与空间站配额。
+    - `ExtReflectUtil`（有界反射缓存且绝不吞没 `VirtualMachineError`）、`ExtCommandUtil`（MC 1.7.10 命令结果与红色错误组件双重判定）、`AtomicJsonStore`、`JsonParams`、`CoreCryptoUtil`、`OutboundUrlGuard`。
+- **并发与扫描治理**：全站尊重 `core.ops.scanCadence`（`1s` / `5s` / `paused`）与零订阅休眠回调，避免无网页会话或暂停扫描时的无谓主线程开销。
+
+### MC 1.7.10 & GTNH 2.9.0 Compatibility
+- **`verifyCoreBoundary` 编译期客户端隔离门禁扩容 (`build.gradle.kts`)**：在 `ext/<id>/` 下除 `bridge/` 笼外全面禁止直接导入 `net.minecraft.client.`、`org.lwjgl.` 与 `betterquesting.`（同步扩展至 `core/`），从编译期彻底杜绝无头专用服加载触发 `NoClassDefFoundError`。
+- **精确兼容指标修正**：修正 `ext.tst`（**7 大星系戴森球**）与 `ext.dh`（**6 大线程池实时监控**）的统计与文档口径；保持全项目在 JDK 25 + Jabel 下 100% 输出 Java 8 兼容字节码。
+
+### Frontend, TypeScript Strictness & i18n
+- **零 `any` 严格 TypeScript 与 Vitest 前端单元测试 (`web/`)**：全站前端代码通过 `tsc --noEmit`（`strict: true` 且零 `any`），新增 `npm test`（Vitest + happy-dom）自动化前端测试套件。
+- **单一事实来源版本号注入**：`web/vite.config.ts` 读取 Gradle/CI 传入的 `GRIDDECK_VERSION` 注入 `__APP_VERSION__`，彻底消除前后端版本脱节。
+- **完整中英双语与隔离体验**：补齐前端全模块 `zh-CN` / `en-US` 文案，个人 AI 代理模式与严格隔离空态/权限提示全面适配。
+
+### Build, CI/CD, Licensing & Documentation
+- **Gradle 自动集成 Web SPA 构建 (`build.gradle.kts`)**：新增跨平台增量任务 `buildWebSpa`（自动识别 Windows `npm.cmd` / Linux & macOS `npm`，缺失 `node_modules` 时自动执行 `npm ci`，随后执行 `typecheck` 与 `build` 并透传 `GRIDDECK_VERSION`），接入 `processResources` 硬门禁（校验 `assets/griddeck/web/index.html` 存在且未陈旧，支持 `-PskipWebBuild`）。
+- **合规分发声明 (`META-INF/LICENSE` & `META-INF/THIRD-PARTY-NOTICES.txt`)**：正式构建 JAR 自动打入根目录 MIT `LICENSE` 以及包含 Preact 与 Three.js 完整原文许可的 `META-INF/THIRD-PARTY-NOTICES.txt`。
+- **Spotless & CI/CD 流水线升级 (`gtnhShared/spotless.gradle` + `.github/workflows/build.yml` + `release.yml`)**：
+  - 移除 `spotless.gradle` 中指向不存在分支 `origin/master` 的 `ratchetFrom`，避免 `spotlessCheck` 在 `origin/main` 仓库报错。
+  - `build.yml` 升级为 `npm ci` + `npm run typecheck` + `npm test` + `npm run build`、精确匹配 `griddeck-${VERSION}.jar`、强校验 Web SPA / `META-INF/LICENSE` / `THIRD-PARTY-NOTICES.txt` / 零 FaultTest 泄露，并将 `griddeck-release-jar`（含 `SHA256SUMS.txt`）与 `griddeck-faulttest-jar` 分离上传。
+  - 新增 `.github/workflows/release.yml`：推送 `v*` 标签自动校验 Tag 与 `build.gradle.kts`、`web/package.json` 版本三方一致，执行全栈测试与构建并自动发布 GitHub Release（仅附带正式 JAR 与 `SHA256SUMS.txt`）。
+- **文档全面升级**：修复 `README.md` 失效锚点与过期数字，新增英文主文档 [README.en.md](README.en.md)、[docs/COMPATIBILITY_v2.6.md](docs/COMPATIBILITY_v2.6.md)、[docs/DEPLOYMENT_REVERSE_PROXY.md](docs/DEPLOYMENT_REVERSE_PROXY.md)、[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) 与 [docs/EXTENSION_SPI.md](docs/EXTENSION_SPI.md)。
 
 ---
 
@@ -32,14 +85,14 @@
 ### Added (Wave B–D — 8 个可选社区拓展扩展 · 覆盖 14 个大型/中大型 Mod)
 - **`ext.gtswn`（`gtswn` · 无线与量子网）**：独立「无线与量子网」面板 + 电力页摘要卡。接入无线电网存储/收支曲线、多 Profile 监控、`DeviceManager` 运行设备功率明细、量子网络控制器/并网/安全模块拓扑与在线无线传输节点，支持 OP 切换安全保护模式并审计落盘。
 - **`ext.gtnl`（`sciencenotleisure` · GTNL 无线蒸汽与 ME）**：渐进嵌入电力页与 AE 拓扑页。监控全服/队伍无限蒸汽储量与速率曲线、无线电网监视器明细、`WirelessNetworkManager` 无线 ME 节点批量暂停/恢复（非访客+审计）及星辰/科技升级树进度。
-- **`ext.tst`（`TwistSpaceTechnology` · TST 戴森球与无线算力）**：渐进嵌入电力页。展示 8 大星系戴森球太阳帆/节点/发电功率利用与超限自毁预警（联动 `alerts.emit.v1` 推送告警），以及全服无线算力网络上传/下载/裕度与星辰阵列状态。
+- **`ext.tst`（`TwistSpaceTechnology` · TST 戴森球与无线算力）**：渐进嵌入电力页。展示 7 大星系戴森球太阳帆/节点/发电功率利用与超限自毁预警（联动 `alerts.emit.v1` 推送告警），以及全服无线算力网络上传/下载/裕度与星辰阵列状态。
 - **`ext.gtmb`（`gtmb` · 喵蓝图库门户）**：独立「喵蓝图库」面板。读取服务器蓝图库并支持 **Three.js 3D 体素预览 + 2D 分层切片查看**、**BOM 清单实时比对 AE 库存缺口**（一键跳转 AE 下单或计划器）、活跃建造/拆除作业进度、OP 崩溃恢复凭证审计与在线限速/配额配置（安全红线：绝不从网页端盲目触发世界放置）。
 - **`ext.storage_plus`（`functionalstorage` / `ae2patterngen` / `aeinfinitycell` / `ae2thing` / `wtct` · 抽屉与 AE2 仓储拓展，OR 语义激活）**：
   - 独立「抽屉与自适应仓储」面板：扫描已加载区块 FunctionalStorage 抽屉/控制器/压缩抽屉与装满率，支持非访客远程锁定/解锁。
   - 样板工作台嵌入 **AE2PatternGen 虚拟样板批量生成与配方表浏览**。
   - AE 拓扑页嵌入 **无限磁盘磁盘占用/UUID 审计** 与 **WTCT / AE2Things 无线终端与磁盘映射**。
 - **`ext.gtsr`（`gtsr` · 蒸汽枢纽终端）**：独立「蒸汽枢纽终端」面板。完整网页化呈现蒸汽枢纽阵列与联机节点（支持安全写操作：重命名、输入/输出模式切换、流速/容量阈值调节）、奇点钻井枢纽启停、蒸汽矿物物流集群与 TCDS 流量设定点控制。
-- **`ext.dh`（`distanthorizons` · DH 远景运维台）**：在管理控制台动态注入 OP 专属第 10 标签页「DH 远景运维」。实时监测 7 大线程池负载与队列、在线玩家远景同步队列与共享带宽、59 维度 `DistantHorizons.sqlite`（含 WAL/SHM）只读磁盘容量与信标分布，支持在线启停预生成并热调线程与带宽配置。
+- **`ext.dh`（`distanthorizons` · DH 远景运维台）**：在管理控制台动态注入 OP 专属第 10 标签页「DH 远景运维」。实时监测 6 大线程池负载与队列、在线玩家远景同步队列与共享带宽、59 维度 `DistantHorizons.sqlite`（含 WAL/SHM）只读磁盘容量与信标分布，支持在线启停预生成并热调线程与带宽配置。
 - **`ext.addons`（`programmablehatches` / `MessTech` / `123technology` · 特色拓展遥测包，OR 语义激活）**：
   - **MessTech 核反应堆熔毁安全横幅**（嵌入电力页与 GT 机器页）：实时监测最热页面温度与熔毁倒计时，提供两步确认制远程紧急停堆（SCRAM）。
   - **ProgrammableHatches 样板总线/输入总线/双接口诊断卡**（嵌入 AE 拓扑页与 GT 机器页）。

@@ -30,13 +30,21 @@ public final class RtsAeBridgeService {
     }
 
     public Map<String, Object> getStatus(String anchorId) {
+        return getStatus(null, "", true, anchorId);
+    }
+
+    public Map<String, Object> getStatus(String sessionId, String username, boolean isOp, String anchorId) {
         boolean queryAvail = ctx.contracts() != null && ctx.contracts().isAvailable(CONTRACT_QUERY);
         boolean craftAvail = ctx.contracts() != null && ctx.contracts().isAvailable(CONTRACT_CRAFT);
         boolean requireMod = settingsStore.snapshot().requireNodeToolModules;
         boolean hasMod = false;
         if (anchorId != null && !anchorId.isEmpty()) {
             RtsAnchorInfo anchor = anchorRegistry.findAnchor(anchorId);
-            hasMod = anchor != null && anchor.modules != null && anchor.modules.contains(MOD_AELINK);
+            String role = RtsAnchorRegistry.resolveRole(ctx, sessionId, isOp);
+            String guestOwner = RtsAnchorRegistry.resolveGuestOwner(ctx, sessionId);
+            if (anchor != null && RtsAnchorRegistry.canAccessAnchor(anchor, username, isOp, role, guestOwner, false)) {
+                hasMod = anchor.modules != null && anchor.modules.contains(MOD_AELINK);
+            }
         }
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("ok", Boolean.TRUE);
@@ -50,12 +58,29 @@ public final class RtsAeBridgeService {
     }
 
     public Map<String, Object> queryStorage(String anchorId, String bridgeId, String key) {
-        Map<String, Object> gate = checkGate(anchorId, CONTRACT_QUERY);
+        return queryStorage(null, "", true, anchorId, bridgeId, key);
+    }
+
+    public Map<String, Object> queryStorage(String sessionId, String username, boolean isOp,
+        String anchorId, String bridgeId, String key) {
+        String role = RtsAnchorRegistry.resolveRole(ctx, sessionId, isOp);
+        String guestOwner = RtsAnchorRegistry.resolveGuestOwner(ctx, sessionId);
+        Map<String, Object> gate = checkGate(anchorId, CONTRACT_QUERY, username, isOp, role, guestOwner, false);
         if (gate != null) return gate;
 
+        String cleanBridge = bridgeId != null ? bridgeId.trim() : "";
+        if (!cleanBridge.isEmpty()
+            && !ctx.canAccessNetworkByActor(username, isOp, role, guestOwner, cleanBridge, false)) {
+            return err("forbidden", "无权查询目标 AE 网络库存");
+        }
+
         Map<String, Object> req = new LinkedHashMap<String, Object>();
-        if (bridgeId != null && !bridgeId.trim().isEmpty()) req.put("bridgeId", bridgeId.trim());
+        if (!cleanBridge.isEmpty()) req.put("bridgeId", cleanBridge);
         if (key != null && !key.trim().isEmpty()) req.put("key", key.trim());
+        req.put("actor", username != null ? username : "");
+        req.put("op", Boolean.valueOf(isOp && !"GUEST".equalsIgnoreCase(role)));
+        req.put("role", role);
+        req.put("guestOwner", guestOwner);
 
         try {
             ContractResult r = ctx.contracts().call(CONTRACT_QUERY, req, 2_500L).get(3, TimeUnit.SECONDS);
@@ -67,8 +92,16 @@ public final class RtsAeBridgeService {
 
     public Map<String, Object> orderRestock(String anchorId, String bridgeId, String key, long amount,
         boolean ignoreMissing, boolean liteMode, String username, String sourceLabel) {
+        return orderRestock(null, username, false, anchorId, bridgeId, key, amount, ignoreMissing, liteMode, sourceLabel);
+    }
 
-        Map<String, Object> gate = checkGate(anchorId, CONTRACT_CRAFT);
+    public Map<String, Object> orderRestock(String sessionId, String username, boolean isOp,
+        String anchorId, String bridgeId, String key, long amount,
+        boolean ignoreMissing, boolean liteMode, String sourceLabel) {
+
+        String role = RtsAnchorRegistry.resolveRole(ctx, sessionId, isOp);
+        String guestOwner = RtsAnchorRegistry.resolveGuestOwner(ctx, sessionId);
+        Map<String, Object> gate = checkGate(anchorId, CONTRACT_CRAFT, username, isOp, role, guestOwner, true);
         if (gate != null) return gate;
 
         if (key == null || key.trim().isEmpty()) {
@@ -78,13 +111,23 @@ public final class RtsAeBridgeService {
             return err("bad_request", "补货数量必须在 1..1,000,000 范围内");
         }
 
+        String cleanBridge = bridgeId != null ? bridgeId.trim() : "";
+        if (!cleanBridge.isEmpty()
+            && !ctx.canAccessNetworkByActor(username, isOp, role, guestOwner, cleanBridge, true)) {
+            return err("forbidden", "无权向目标 AE 网络提交补货下单");
+        }
+
         Map<String, Object> req = new LinkedHashMap<String, Object>();
         req.put("action", "request");
-        if (bridgeId != null && !bridgeId.trim().isEmpty()) req.put("bridgeId", bridgeId.trim());
+        if (!cleanBridge.isEmpty()) req.put("bridgeId", cleanBridge);
         req.put("key", key.trim());
         req.put("amount", Long.valueOf(amount));
         req.put("ignoreMissing", Boolean.valueOf(ignoreMissing));
         req.put("liteMode", Boolean.valueOf(liteMode));
+        req.put("actor", username != null ? username : "");
+        req.put("op", Boolean.valueOf(isOp && !"GUEST".equalsIgnoreCase(role)));
+        req.put("role", role);
+        req.put("guestOwner", guestOwner);
         req.put("requester", "rts:" + username + (sourceLabel != null && !sourceLabel.isEmpty() ? ("@" + sourceLabel) : ""));
 
         try {
@@ -99,13 +142,28 @@ public final class RtsAeBridgeService {
         }
     }
 
-    private Map<String, Object> checkGate(String anchorId, String contractKey) {
+    private Map<String, Object> checkGate(String anchorId, String contractKey,
+        String username, boolean isOp, String role, String guestOwner, boolean writeAccess) {
         if (ctx.contracts() == null || !ctx.contracts().isAvailable(contractKey)) {
             return err("ae_unavailable", "AE 终端扩展 (ext.ae) 当前未启用或契约不可用");
         }
+        boolean hasAnchorId = anchorId != null && !anchorId.trim().isEmpty();
+        RtsAnchorInfo anchor = hasAnchorId ? anchorRegistry.findAnchor(anchorId.trim()) : null;
+        if (hasAnchorId) {
+            if (anchor == null) {
+                return err("not_found", "未找到指定的 RTS 节点");
+            }
+            if (!RtsAnchorRegistry.canAccessAnchor(anchor, username, isOp, role, guestOwner, writeAccess)) {
+                return err("forbidden", writeAccess
+                    ? "无权通过该 RTS 节点发起 AE 补货下单"
+                    : "无权通过该 RTS 节点查询 AE 库存");
+            }
+        } else if (!isOp || "GUEST".equalsIgnoreCase(role)) {
+            return err("bad_request", "必须指定您有权限访问的 RTS 节点 anchorId");
+        }
+
         RtsSettingsStore.Data cfg = settingsStore.snapshot();
         if (cfg.requireNodeToolModules) {
-            RtsAnchorInfo anchor = (anchorId != null && !anchorId.isEmpty()) ? anchorRegistry.findAnchor(anchorId) : null;
             if (anchor == null) {
                 return err("not_found", "未找到指定的 RTS 节点");
             }

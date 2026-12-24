@@ -240,6 +240,7 @@ public final class Gt5uReflectAdapter implements GtMachineAdapter {
 
             return info;
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (log != null) {
                 log.debug("[ext.rts] GT5U inspect fallback at ({},{},{}): {}",
                     Integer.valueOf(x), Integer.valueOf(y), Integer.valueOf(z), t.getMessage());
@@ -270,7 +271,9 @@ public final class Gt5uReflectAdapter implements GtMachineAdapter {
                         }
                     }
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
         }
         String iconKey = "item:" + regName + ":" + meta;
         if (assets != null) {
@@ -366,6 +369,7 @@ public final class Gt5uReflectAdapter implements GtMachineAdapter {
             String newStatus = refreshed != null ? refreshed.status : "idle";
             return RtsControlResult.ok(x, y, z, "已执行 " + action, newStatus);
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (log != null) {
                 log.warn("[ext.rts] GT5U executeAction({}) failed at ({},{},{}): {}",
                     action, Integer.valueOf(x), Integer.valueOf(y), Integer.valueOf(z), t.getMessage());
@@ -378,7 +382,8 @@ public final class Gt5uReflectAdapter implements GtMachineAdapter {
         if (m == null || target == null) return null;
         try {
             return m.invoke(target);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return null;
         }
     }
@@ -412,7 +417,8 @@ public final class Gt5uReflectAdapter implements GtMachineAdapter {
         if (f == null || target == null) return def;
         try {
             return f.getBoolean(target);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return def;
         }
     }
@@ -421,7 +427,8 @@ public final class Gt5uReflectAdapter implements GtMachineAdapter {
         if (f == null || target == null) return def;
         try {
             return f.getInt(target);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return def;
         }
     }
@@ -430,7 +437,8 @@ public final class Gt5uReflectAdapter implements GtMachineAdapter {
         if (f == null || target == null) return def;
         try {
             return f.getLong(target);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return def;
         }
     }

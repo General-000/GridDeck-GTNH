@@ -73,9 +73,41 @@ public class WebSocketFragmentationTest {
         try {
             assertNull(reassembler.onText(f1));
             assertNull(reassembler.onContinuation(f2));
+            assertTrue(reassembler.wasOverflowed());
         } finally {
             f1.release();
             f2.release();
+        }
+    }
+
+    @Test
+    public void testUtf8ByteCapAndMaxFragmentCapTriggerOverflow() {
+        // Multi-byte UTF-8: 4 Chinese chars = 12 bytes > 10 byte cap
+        WebServerLayer.FrameReassembler utf8Cap = new WebServerLayer.FrameReassembler(10);
+        TextWebSocketFrame cjk = new TextWebSocketFrame(true, 0, "工业高炉");
+        try {
+            assertNull(utf8Cap.onText(cjk));
+            assertTrue(utf8Cap.wasOverflowed());
+        } finally {
+            cjk.release();
+        }
+
+        // Fragment count cap (> 4 fragments triggers overflow)
+        WebServerLayer.FrameReassembler fragCap = new WebServerLayer.FrameReassembler(1024, 4);
+        TextWebSocketFrame start = new TextWebSocketFrame(false, 0, "a");
+        try {
+            assertNull(fragCap.onText(start));
+            for (int i = 0; i < 4; i++) {
+                ContinuationWebSocketFrame cont = new ContinuationWebSocketFrame(i == 3, 0, "b");
+                try {
+                    assertNull(fragCap.onContinuation(cont));
+                } finally {
+                    cont.release();
+                }
+            }
+            assertTrue(fragCap.wasOverflowed());
+        } finally {
+            start.release();
         }
     }
 }

@@ -8,10 +8,10 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.MalformedURLException;
 import java.net.URI;
-import java.net.URISyntaxException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -19,6 +19,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
+import com.general000.griddeck.core.util.OutboundUrlGuard;
 import com.general000.griddeck.ext.alerts.model.AlertRecord;
 import com.google.gson.Gson;
 
@@ -41,19 +42,33 @@ public interface WebhookDispatcher {
      */
     Map<String, Object> dispatch(String url, String template, AlertRecord record);
 
+    default Map<String, Object> dispatch(String url, String template, AlertRecord record,
+        Collection<String> allowedHosts, int serverPort) {
+        return dispatch(url, template, record);
+    }
+
     static WebhookDispatcher defaultHttp() {
         return new HttpWebhookDispatcher();
     }
 
     /**
-     * Strictly validates a Webhook URL.
-     * Permits {@code https://} with a non-empty host OR loopback {@code http://127.0.0.1} / {@code http://localhost}
-     * (and IPv6 loopback {@code http://[::1]}). Rejects external plaintext {@code http://} and non-HTTP schemes.
+     * Strictly validates a Webhook URL using {@link OutboundUrlGuard} (HTTPS-only by default,
+     * DNS-resolved SSRF protection against loopback, RFC1918, CGNAT, metadata, and self-port).
      *
      * @return trimmed valid URL
-     * @throws IllegalArgumentException if the URL is invalid or violates the transport security policy
+     * @throws IllegalArgumentException if the URL syntax is invalid
+     * @throws SecurityException if the URL violates SSRF policy
      */
     static String validateWebhookUrl(String rawUrl) {
+        return validateWebhookUrl(rawUrl, Collections.<String>emptyList(), 8090, null);
+    }
+
+    static String validateWebhookUrl(String rawUrl, Collection<String> allowedHosts, int serverPort) {
+        return validateWebhookUrl(rawUrl, allowedHosts, serverPort, null);
+    }
+
+    static String validateWebhookUrl(String rawUrl, Collection<String> allowedHosts, int serverPort,
+        OutboundUrlGuard.DnsResolver dnsResolver) {
         if (rawUrl == null || rawUrl.trim().isEmpty()) {
             throw new IllegalArgumentException("Webhook URL 不能为空");
         }
@@ -67,32 +82,9 @@ public interface WebhookDispatcher {
                 throw new IllegalArgumentException("Webhook URL 不能包含空白或控制字符");
             }
         }
-        URI uri;
-        try {
-            uri = new URI(trimmed);
-        } catch (URISyntaxException e) {
-            throw new IllegalArgumentException("Webhook URL 格式无效: " + e.getMessage());
-        }
-        String scheme = uri.getScheme();
-        if (scheme == null || scheme.isEmpty()) {
-            throw new IllegalArgumentException("Webhook URL 缺少协议头（仅支持 https:// 或本机回环 http://）");
-        }
-        String host = uri.getHost();
-        if (host == null || host.isEmpty()) {
-            throw new IllegalArgumentException("Webhook URL 缺少有效主机名");
-        }
-        if ("http".equalsIgnoreCase(scheme)) {
-            boolean loopback = "127.0.0.1".equals(host)
-                || "localhost".equalsIgnoreCase(host)
-                || "::1".equals(host)
-                || "[::1]".equals(host);
-            if (!loopback) {
-                throw new IllegalArgumentException(
-                    "外部 Webhook 必须使用 https://（明文 http:// 仅允许本机回环 127.0.0.1 或 localhost）");
-            }
-        } else if (!"https".equalsIgnoreCase(scheme)) {
-            throw new IllegalArgumentException("不支持的 Webhook 协议: " + scheme + "（仅允许 https 或本机回环 http）");
-        }
+        URI uri = dnsResolver != null
+            ? OutboundUrlGuard.validateAndResolve(trimmed, allowedHosts, serverPort, dnsResolver)
+            : OutboundUrlGuard.validateAndResolve(trimmed, allowedHosts, serverPort);
         try {
             uri.toURL();
         } catch (MalformedURLException e) {
@@ -102,10 +94,14 @@ public interface WebhookDispatcher {
     }
 
     static boolean isValidWebhookUrl(String rawUrl) {
+        return isValidWebhookUrl(rawUrl, Collections.<String>emptyList(), 8090);
+    }
+
+    static boolean isValidWebhookUrl(String rawUrl, Collection<String> allowedHosts, int serverPort) {
         try {
-            validateWebhookUrl(rawUrl);
+            validateWebhookUrl(rawUrl, allowedHosts, serverPort);
             return true;
-        } catch (IllegalArgumentException e) {
+        } catch (RuntimeException e) {
             return false;
         }
     }
@@ -216,10 +212,16 @@ public interface WebhookDispatcher {
 
         @Override
         public Map<String, Object> dispatch(String url, String template, AlertRecord record) {
+            return dispatch(url, template, record, Collections.<String>emptyList(), 8090);
+        }
+
+        @Override
+        public Map<String, Object> dispatch(String url, String template, AlertRecord record,
+            Collection<String> allowedHosts, int serverPort) {
             String validUrl;
             try {
-                validUrl = WebhookDispatcher.validateWebhookUrl(url);
-            } catch (IllegalArgumentException e) {
+                validUrl = WebhookDispatcher.validateWebhookUrl(url, allowedHosts, serverPort);
+            } catch (RuntimeException e) {
                 return result(false, 0, e.getMessage());
             }
 
@@ -243,7 +245,7 @@ public interface WebhookDispatcher {
                 conn.setInstanceFollowRedirects(false);
                 conn.setDoOutput(true);
                 conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-                conn.setRequestProperty("User-Agent", "GridDeck-GTNH-Alerts/2.0");
+                conn.setRequestProperty("User-Agent", "GridDeck-GTNH-Alerts/2.6");
                 conn.setFixedLengthStreamingMode(bodyBytes.length);
 
                 try (OutputStream os = conn.getOutputStream()) {

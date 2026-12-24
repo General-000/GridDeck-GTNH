@@ -1,22 +1,23 @@
 package com.general000.griddeck.ext.ae.bridge.impl;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Base64;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Pattern;
 
+import net.minecraft.entity.item.EntityItem;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.IInventory;
@@ -41,6 +42,7 @@ import net.minecraftforge.oredict.ShapelessOreRecipe;
 import org.apache.logging.log4j.Logger;
 
 import com.general000.griddeck.core.spi.AssetRegistry;
+import com.general000.griddeck.core.util.ExtReflectUtil;
 import com.general000.griddeck.ext.ae.bridge.AeWorkbenchBridge;
 import com.general000.griddeck.ext.ae.bridge.block.AeNetworkAnchor;
 import com.general000.griddeck.ext.ae.bridge.block.BridgeAnchorRegistry;
@@ -52,6 +54,7 @@ import com.general000.griddeck.ext.ae.model.AeTerminalAccess;
 import com.general000.griddeck.ext.ae.model.AeWorkbenchCraftResult;
 import com.general000.griddeck.ext.ae.model.AeWorkbenchPreview;
 import com.general000.griddeck.ext.ae.model.AeWorkbenchSlot;
+import com.general000.griddeck.ext.ae.service.AeGuard;
 import com.general000.griddeck.ext.ae.service.AeWorkbenchTransaction;
 
 import appeng.api.AEApi;
@@ -61,6 +64,7 @@ import appeng.api.networking.IGrid;
 import appeng.api.networking.IGridHost;
 import appeng.api.networking.IGridNode;
 import appeng.api.networking.crafting.ICraftingPatternDetails;
+import appeng.api.networking.security.BaseActionSource;
 import appeng.api.networking.storage.IStorageGrid;
 import appeng.api.parts.ICraftingTerminal;
 import appeng.api.parts.IInterfaceTerminal;
@@ -72,7 +76,6 @@ import appeng.api.storage.data.IAEFluidStack;
 import appeng.api.storage.data.IAEItemStack;
 import appeng.api.storage.data.IAEStack;
 import appeng.api.storage.data.IAEStackType;
-import appeng.api.storage.data.IItemList;
 import appeng.api.util.DimensionalCoord;
 import appeng.api.util.IInterfaceViewable;
 import cpw.mods.fml.common.registry.GameRegistry;
@@ -84,48 +87,103 @@ import cpw.mods.fml.common.registry.GameRegistry;
  */
 public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
 
-    private static final Pattern MC_COLOR = Pattern.compile("\u00A7[0-9A-FK-ORa-fk-or]");
-    private static final long CACHE_TTL_MS = 10L * 60L * 1000L; // 10-minute auto rebuild TTL
+    private static final long MAX_PATTERN_STACK_COUNT = SlotInput.MAX_PATTERN_SLOT_COUNT;
 
-    private static final Container DUMMY_CONTAINER = new Container() {
-        @Override
-        public boolean canInteractWith(EntityPlayer player) {
-            return false;
+    /** Lazy holder avoids initializing vanilla MC Container when instantiating bridge in pure-Java unit tests. */
+    private static final class DummyContainerHolder {
+        static final Container INSTANCE = new Container() {
+            @Override
+            public boolean canInteractWith(EntityPlayer player) {
+                return false;
+            }
+        };
+    }
+
+    /** Immutable pure-Java stack descriptor used by off-main-thread recipe/catalog search. */
+    private static final class IndexedStackInfo {
+        final String key;
+        final String iconKey;
+        final String regName;
+        final int meta;
+        final String enName;
+        final long count;
+
+        IndexedStackInfo(String key, String iconKey, String regName, int meta, String enName, long count) {
+            this.key = key;
+            this.iconKey = iconKey;
+            this.regName = regName;
+            this.meta = meta;
+            this.enName = enName;
+            this.count = Math.max(1L, count);
         }
-    };
+    }
 
     private static final class IndexedRecipe {
-        int id;
-        ItemStack output;
-        String outKey;
-        String outIconKey;
-        String outEnName;
-        String outRegName;
-        boolean shapeless;
-        int width;
-        int height;
-        // Up to 9 slots; each slot holds candidate ItemStacks (length > 1 for OreDict)
-        List<ItemStack>[] slotCandidates;
+        final int id;
+        final IndexedStackInfo output;
+        final boolean shapeless;
+        final List<IndexedStackInfo>[] slotCandidates;
+
+        IndexedRecipe(int id, IndexedStackInfo output, boolean shapeless, List<IndexedStackInfo>[] slotCandidates) {
+            this.id = id;
+            this.output = output;
+            this.shapeless = shapeless;
+            this.slotCandidates = slotCandidates;
+        }
     }
 
     private static final class IndexedCatalogItem {
-        String key;
-        String iconKey;
-        String enName;
-        String regName;
-        String modId;
-        int meta;
-        String stackType; // "item" | "fluid"
-        String unit;
+        final String key;
+        final String iconKey;
+        final String enName;
+        final String regName;
+        final String modId;
+        final int meta;
+        final String stackType; // "item" | "fluid"
+        final String unit;
+
+        IndexedCatalogItem(String key, String iconKey, String enName, String regName, String modId, int meta,
+            String stackType, String unit) {
+            this.key = key;
+            this.iconKey = iconKey;
+            this.enName = enName;
+            this.regName = regName;
+            this.modId = modId;
+            this.meta = meta;
+            this.stackType = stackType;
+            this.unit = unit;
+        }
+    }
+
+    private static final class CatalogSnapshot {
+        final List<IndexedRecipe> recipes;
+        final List<IndexedCatalogItem> catalog;
+
+        CatalogSnapshot(List<IndexedRecipe> recipes, List<IndexedCatalogItem> catalog) {
+            this.recipes = Collections.unmodifiableList(recipes);
+            this.catalog = Collections.unmodifiableList(catalog);
+        }
+    }
+
+    private static final class CatalogBuildState {
+        int phase = 0; // 0=recipes, 1=items, 2=fluids, 3=done
+        List<IRecipe> recipes;
+        int recipeIdx = 0;
+        int nextRecipeId = 0;
+        Iterator<?> itemIter;
+        List<Fluid> fluids;
+        int fluidIdx = 0;
+        final List<IndexedRecipe> builtRecipes = new ArrayList<IndexedRecipe>();
+        final Map<String, IndexedCatalogItem> builtCatalog = new LinkedHashMap<String, IndexedCatalogItem>();
     }
 
     private final boolean hasUltimatePattern;
     private final boolean hasInterfaces;
     private final Logger log;
 
-    private volatile List<IndexedRecipe> cachedRecipes;
-    private volatile List<IndexedCatalogItem> cachedCatalog;
-    private volatile long cacheBuiltAt;
+    private final Object catalogBuildLock = new Object();
+    private volatile CatalogSnapshot catalogSnapshot;
+    private CatalogBuildState activeBuildState;
 
     public Ae2_9x_WorkbenchBridge(boolean hasUltimatePattern, boolean hasInterfaces, Logger log) {
         this.hasUltimatePattern = hasUltimatePattern;
@@ -201,51 +259,49 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
         IMEMonitor<IAEItemStack> itemMon = getItemMonitor(sg);
         World world = te.getWorldObj();
 
-        InventoryCrafting inv = new InventoryCrafting(DUMMY_CONTAINER, 3, 3);
+        InventoryCrafting inv = new InventoryCrafting(DummyContainerHolder.INSTANCE, 3, 3);
         Map<String, Integer> neededPerBatch = new LinkedHashMap<String, Integer>();
         Map<String, Long> availByKey = new HashMap<String, Long>();
         Map<String, Boolean> reusableByKey = new HashMap<String, Boolean>();
-        List<ItemStack> resolvedGridStacks = new ArrayList<ItemStack>(9);
-        for (int i = 0; i < 9; i++) resolvedGridStacks.add(null);
 
-        if (slots != null) {
-            for (SlotInput si : slots) {
-                if (si == null || si.slot < 0 || si.slot > 8 || si.key == null || si.key.trim().isEmpty()) continue;
-                IAEItemStack aeItem = resolveItemStack(itemMon, si.key.trim());
-                if (aeItem == null) continue;
-                ItemStack single = aeItem.getItemStack();
-                if (single == null || single.getItem() == null) continue;
-                single.stackSize = 1;
-                inv.setInventorySlotContents(si.slot, single);
-                resolvedGridStacks.set(si.slot, single);
+        List<SlotInput> deduped = deduplicateGridSlots(slots);
+        for (int idx = 0; idx < deduped.size(); idx++) {
+            SlotInput si = deduped.get(idx);
+            IAEItemStack aeItem = resolveItemStack(itemMon, si.key.trim(), false);
+            if (aeItem == null) continue;
+            ItemStack single = aeItem.getItemStack();
+            if (single == null || single.getItem() == null) continue;
+            single.stackSize = 1;
+            inv.setInventorySlotContents(si.slot, single);
 
-                String canonKey = buildItemKey(aeItem);
-                long avail = findItemCount(itemMon, aeItem);
-                availByKey.put(canonKey, Long.valueOf(avail));
-                neededPerBatch.put(canonKey, Integer.valueOf(neededPerBatch.getOrDefault(canonKey, Integer.valueOf(0)).intValue() + 1));
+            String canonKey = AeStackKeyUtil.buildItemKey(aeItem);
+            long avail = findItemCount(itemMon, aeItem);
+            availByKey.put(canonKey, Long.valueOf(avail));
+            Integer prevNeed = neededPerBatch.get(canonKey);
+            neededPerBatch.put(canonKey, Integer.valueOf((prevNeed != null ? prevNeed.intValue() : 0) + 1));
 
-                AeWorkbenchSlot ws = new AeWorkbenchSlot();
-                ws.slot = si.slot;
-                ws.key = canonKey;
-                StackMeta m = describeItemStack(single, canonKey, assets);
-                ws.displayName = m.displayName;
-                ws.enName = m.enName;
-                ws.iconKey = m.iconKey;
-                ws.count = 1L;
-                ws.availableInMe = avail;
-                preview.resolvedSlots.add(ws);
+            AeWorkbenchSlot ws = new AeWorkbenchSlot();
+            ws.slot = si.slot;
+            ws.key = canonKey;
+            StackMeta m = describeItemStack(single, assets);
+            ws.displayName = m.displayName;
+            ws.enName = m.enName;
+            ws.iconKey = m.iconKey;
+            ws.count = 1L;
+            ws.availableInMe = avail;
+            preview.resolvedSlots.add(ws);
 
-                // Check container / GT tool return preview
-                if (single.getItem().hasContainerItem(single)) {
-                    try {
-                        ItemStack container = single.getItem().getContainerItem(single.copy());
-                        if (container != null && container.getItem() != null) {
-                            preview.containersReturned.add(toStackRef(container, assets));
-                            if (container.getItem() == single.getItem()) {
-                                reusableByKey.put(canonKey, Boolean.TRUE);
-                            }
+            if (single.getItem().hasContainerItem(single)) {
+                try {
+                    ItemStack container = single.getItem().getContainerItem(single.copy());
+                    if (container != null && container.getItem() != null) {
+                        preview.containersReturned.add(toStackRef(container, assets));
+                        if (container.getItem() == single.getItem()) {
+                            reusableByKey.put(canonKey, Boolean.TRUE);
                         }
-                    } catch (Throwable ignored) {}
+                    }
+                } catch (Throwable t) {
+                    AeGuard.warnOnce(log, "wb.previewContainer", "Item.getContainerItem failed during preview", t);
                 }
             }
         }
@@ -261,14 +317,14 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
 
         long maxCraft = Long.MAX_VALUE;
         for (Map.Entry<String, Integer> e : neededPerBatch.entrySet()) {
-            long avail = availByKey.getOrDefault(e.getKey(), Long.valueOf(0L)).longValue();
+            Long aObj = availByKey.get(e.getKey());
+            long avail = aObj != null ? aObj.longValue() : 0L;
             int per = e.getValue().intValue();
             if (avail < per) {
                 maxCraft = 0L;
                 break;
             }
             if (Boolean.TRUE.equals(reusableByKey.get(e.getKey()))) {
-                // Reusable tool (damageable): at least 1 batch craftable if present; cap at 64
                 maxCraft = Math.min(maxCraft, 64L);
             } else {
                 maxCraft = Math.min(maxCraft, avail / per);
@@ -291,26 +347,28 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
             res.message = "AE2 物品存储监控不可用";
             return res;
         }
-        World world = te.getWorldObj();
+        final World world = te.getWorldObj();
 
-        InventoryCrafting inv = new InventoryCrafting(DUMMY_CONTAINER, 3, 3);
-        List<AeWorkbenchTransaction.IngredientReq<IAEItemStack>> rawReqs = new ArrayList<AeWorkbenchTransaction.IngredientReq<IAEItemStack>>();
+        InventoryCrafting inv = new InventoryCrafting(DummyContainerHolder.INSTANCE, 3, 3);
+        List<AeWorkbenchTransaction.IngredientReq<IAEItemStack>> rawReqs =
+            new ArrayList<AeWorkbenchTransaction.IngredientReq<IAEItemStack>>();
 
-        if (slots != null) {
-            for (SlotInput si : slots) {
-                if (si == null || si.slot < 0 || si.slot > 8 || si.key == null || si.key.trim().isEmpty()) continue;
-                IAEItemStack aeItem = resolveItemStack(itemMon, si.key.trim());
-                if (aeItem == null) {
-                    res.ok = false;
-                    res.message = "ME 存储中未找到原料: " + si.key;
-                    return res;
-                }
-                ItemStack single = aeItem.getItemStack();
-                if (single == null || single.getItem() == null) continue;
-                single.stackSize = 1;
-                inv.setInventorySlotContents(si.slot, single);
-                rawReqs.add(new AeWorkbenchTransaction.IngredientReq<IAEItemStack>(buildItemKey(aeItem), aeItem.copy(), 1L));
+        // Deduplicate client slots by index 0..8 BEFORE placing into grid or ingredient requirements!
+        List<SlotInput> deduped = deduplicateGridSlots(slots);
+        for (int idx = 0; idx < deduped.size(); idx++) {
+            SlotInput si = deduped.get(idx);
+            IAEItemStack aeItem = resolveItemStack(itemMon, si.key.trim(), false);
+            if (aeItem == null) {
+                res.ok = false;
+                res.message = "ME 存储中未找到原料: " + si.key;
+                return res;
             }
+            ItemStack single = aeItem.getItemStack();
+            if (single == null || single.getItem() == null) continue;
+            single.stackSize = 1;
+            inv.setInventorySlotContents(si.slot, single);
+            rawReqs.add(new AeWorkbenchTransaction.IngredientReq<IAEItemStack>(
+                si.slot, AeStackKeyUtil.buildItemKey(aeItem), aeItem.copy(), 1L));
         }
 
         ItemStack outStack = CraftingManager.getInstance().findMatchingRecipe(inv, world);
@@ -362,8 +420,9 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
             @Override
             public IAEItemStack getContainerItemAfterCraft(IAEItemStack singleConsumed) {
                 if (singleConsumed == null) return null;
-                ItemStack is = singleConsumed.getItemStack();
-                if (is == null || is.getItem() == null) return null;
+                ItemStack raw = singleConsumed.getItemStack();
+                if (raw == null || raw.getItem() == null) return null;
+                ItemStack is = raw.copy();
                 is.stackSize = 1;
                 if (!is.getItem().hasContainerItem(is)) return null;
                 try {
@@ -372,9 +431,20 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
                         return null;
                     }
                     return AEApi.instance().storage().createItemStack(container);
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    AeGuard.warnOnce(log, "wb.craftContainer", "Item.getContainerItem failed during craft", t);
                     return null;
                 }
+            }
+
+            @Override
+            public long getStackSize(IAEItemStack stack) {
+                return stack != null ? Math.max(1L, stack.getStackSize()) : 1L;
+            }
+
+            @Override
+            public void dropLeftoverInWorld(IAEItemStack stack, long amount) {
+                dropStackAtBridge(te, world, stack, amount);
             }
         };
 
@@ -394,119 +464,214 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
         return res;
     }
 
-    @Override
-    public List<AeRecipeSummary> searchRecipesOnMainThread(String bridgeId, String query, int limit,
-        AssetRegistry assets) {
-        ensureCachesFresh();
-        int cap = Math.max(1, Math.min(60, limit <= 0 ? 30 : limit));
-        String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
-
-        AeNetworkAnchor te = BridgeAnchorRegistry.get(bridgeId);
-        IGrid grid = (te != null && te.isBridgeActive()) ? te.getActiveGrid() : null;
-        IStorageGrid sg = grid != null ? grid.getCache(IStorageGrid.class) : null;
-        IMEMonitor<IAEItemStack> itemMon = getItemMonitor(sg);
-        Map<String, IAEItemStack> meStockByIconKey = buildMeStockLookup(itemMon);
-
-        List<AeRecipeSummary> matches = new ArrayList<AeRecipeSummary>();
-        List<IndexedRecipe> recipes = cachedRecipes;
-        if (recipes == null) return matches;
-
-        for (IndexedRecipe ir : recipes) {
-            String zhName = (assets != null && ir.outIconKey != null) ? assets.getLocalizedName(ir.outIconKey) : null;
-            String displayName = (zhName != null && !zhName.isEmpty()) ? zhName : ir.outEnName;
-            if (!q.isEmpty()) {
-                boolean hit = containsLower(displayName, q) || containsLower(ir.outEnName, q) || containsLower(ir.outRegName, q);
-                if (!hit) continue;
+    private void dropStackAtBridge(AeNetworkAnchor te, World world, IAEItemStack stack, long amount) {
+        if (world == null || world.isRemote || stack == null || amount <= 0L) {
+            return;
+        }
+        ItemStack base = stack.getItemStack();
+        if (base == null || base.getItem() == null) {
+            return;
+        }
+        int maxStack = Math.max(1, base.getMaxStackSize());
+        long remaining = amount;
+        double dx = te.getPosX() + 0.5D;
+        double dy = te.getPosY() + 1.0D;
+        double dz = te.getPosZ() + 0.5D;
+        while (remaining > 0L) {
+            int dropCount = (int) Math.min(remaining, maxStack);
+            ItemStack drop = base.copy();
+            drop.stackSize = dropCount;
+            try {
+                EntityItem entity = new EntityItem(world, dx, dy, dz, drop);
+                entity.delayBeforeCanPickup = 10;
+                world.spawnEntityInWorld(entity);
+            } catch (Throwable t) {
+                AeGuard.warnOnce(log, "wb.dropOverflow", "Failed spawning overflow EntityItem at bridge", t);
+                break;
             }
+            remaining -= dropCount;
+        }
+    }
 
-            AeRecipeSummary sum = new AeRecipeSummary();
-            sum.recipeId = ir.id;
-            sum.shapeless = ir.shapeless;
-            sum.output = toStackRef(ir.output, assets);
-
-            boolean allInStock = true;
-            Map<String, Integer> neededMap = new HashMap<String, Integer>();
-            for (int slot = 0; slot < 9; slot++) {
-                List<ItemStack> cands = ir.slotCandidates[slot];
-                if (cands == null || cands.isEmpty()) continue;
-
-                // Pick the best candidate: prefer one currently in ME with highest stock!
-                ItemStack chosen = cands.get(0);
-                long bestAvail = 0L;
-                String chosenKey = null;
-                for (ItemStack cand : cands) {
-                    if (cand == null || cand.getItem() == null) continue;
-                    String ik = buildIconKey(cand);
-                    IAEItemStack inMe = meStockByIconKey.get(ik);
-                    if (inMe != null && inMe.getStackSize() > bestAvail) {
-                        bestAvail = inMe.getStackSize();
-                        chosen = inMe.getItemStack();
-                        chosenKey = buildItemKey(inMe);
-                    }
-                }
-                if (chosen == null || chosen.getItem() == null) continue;
-                int safeMeta = chosen.getItemDamage() == OreDictionary.WILDCARD_VALUE ? 0 : chosen.getItemDamage();
-                ItemStack displayStack = new ItemStack(chosen.getItem(), 1, safeMeta);
-                if (chosen.hasTagCompound()) {
-                    displayStack.setTagCompound((NBTTagCompound) chosen.getTagCompound().copy());
-                }
-                if (chosenKey == null) {
-                    chosenKey = "item:" + getItemRegistryName(displayStack.getItem()) + "@" + safeMeta;
-                }
-
-                AeWorkbenchSlot ws = new AeWorkbenchSlot();
-                ws.slot = slot;
-                ws.key = chosenKey;
-                StackMeta sm = describeItemStack(displayStack, chosenKey, assets);
-                ws.displayName = sm.displayName;
-                ws.enName = sm.enName;
-                ws.iconKey = sm.iconKey;
-                ws.count = 1L;
-                ws.availableInMe = bestAvail;
-                sum.grid.add(ws);
-
-                int prevNeed = neededMap.getOrDefault(chosenKey, Integer.valueOf(0)).intValue() + 1;
-                neededMap.put(chosenKey, Integer.valueOf(prevNeed));
-                if (bestAvail < prevNeed) {
-                    allInStock = false;
-                }
+    /**
+     * Deduplicates client-supplied crafting grid slots by index {@code 0..8} (last-write-wins),
+     * matching {@link InventoryCrafting#setInventorySlotContents(int, ItemStack)}.
+     */
+    public static List<SlotInput> deduplicateGridSlots(List<SlotInput> slots) {
+        if (slots == null || slots.isEmpty()) {
+            return Collections.emptyList();
+        }
+        SlotInput[] bySlot = new SlotInput[9];
+        for (int i = 0; i < slots.size(); i++) {
+            SlotInput si = slots.get(i);
+            if (si == null || si.slot < 0 || si.slot > 8 || si.key == null || si.key.trim().isEmpty()) {
+                continue;
             }
-            sum.craftableInMe = allInStock && !sum.grid.isEmpty();
-            matches.add(sum);
-            if (matches.size() >= cap * 3) {
-                break; // bound scan work
+            bySlot[si.slot] = si;
+        }
+        List<SlotInput> out = new ArrayList<SlotInput>(9);
+        for (int s = 0; s < 9; s++) {
+            if (bySlot[s] != null) {
+                out.add(bySlot[s]);
             }
         }
+        return out;
+    }
 
-        // Prioritize craftable-in-ME recipes first
-        Collections.sort(matches, new Comparator<AeRecipeSummary>() {
-            @Override
-            public int compare(AeRecipeSummary a, AeRecipeSummary b) {
-                if (a.craftableInMe != b.craftableInMe) return a.craftableInMe ? -1 : 1;
-                return a.output.displayName.compareToIgnoreCase(b.output.displayName);
-            }
-        });
-        return matches.size() > cap ? matches.subList(0, cap) : matches;
+    // ---- Cooperative Sliced Catalog Indexing & Off-Main-Thread Search ----
+
+    @Override
+    public boolean supportsOffThreadCatalogSearch() {
+        return true;
     }
 
     @Override
-    public List<AeCatalogEntry> searchCatalogOnMainThread(String bridgeId, String query, String stackType, int limit,
-        AssetRegistry assets) {
-        ensureCachesFresh();
+    public boolean isCatalogReady() {
+        return catalogSnapshot != null;
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public boolean buildCatalogSlice(int maxSteps) {
+        if (catalogSnapshot != null) {
+            return true;
+        }
+        int budget = Math.max(16, maxSteps);
+        synchronized (catalogBuildLock) {
+            if (catalogSnapshot != null) {
+                return true;
+            }
+            if (activeBuildState == null) {
+                activeBuildState = new CatalogBuildState();
+                List<IRecipe> rawRecipes = CraftingManager.getInstance().getRecipeList();
+                activeBuildState.recipes = rawRecipes != null
+                    ? new ArrayList<IRecipe>(rawRecipes) : Collections.<IRecipe>emptyList();
+                activeBuildState.itemIter = Item.itemRegistry.iterator();
+                Map<String, Fluid> fluidMap = FluidRegistry.getRegisteredFluids();
+                activeBuildState.fluids = fluidMap != null
+                    ? new ArrayList<Fluid>(fluidMap.values()) : Collections.<Fluid>emptyList();
+            }
+
+            CatalogBuildState st = activeBuildState;
+            int processed = 0;
+
+            while (processed < budget && st.phase < 3) {
+                if (st.phase == 0) {
+                    if (st.recipeIdx >= st.recipes.size()) {
+                        st.phase = 1;
+                        continue;
+                    }
+                    IRecipe recipe = st.recipes.get(st.recipeIdx++);
+                    processed++;
+                    if (recipe == null) continue;
+                    ItemStack out = null;
+                    try {
+                        out = recipe.getRecipeOutput();
+                    } catch (Throwable t) {
+                        AeGuard.warnOnce(log, "catalog.recipeOut", "IRecipe.getRecipeOutput failed during indexing", t);
+                    }
+                    if (out == null || out.getItem() == null || out.stackSize <= 0) continue;
+                    addCatalogItem(st.builtCatalog, out);
+                    IndexedRecipe ir = extractIndexedRecipe(st.nextRecipeId++, recipe, out, st.builtCatalog);
+                    if (ir != null) {
+                        st.builtRecipes.add(ir);
+                    }
+                } else if (st.phase == 1) {
+                    if (st.itemIter == null || !st.itemIter.hasNext()) {
+                        st.phase = 2;
+                        continue;
+                    }
+                    Object obj = st.itemIter.next();
+                    processed++;
+                    if (!(obj instanceof Item)) continue;
+                    Item item = (Item) obj;
+                    try {
+                        addCatalogItem(st.builtCatalog, new ItemStack(item, 1, 0));
+                    } catch (Throwable t) {
+                        AeGuard.warnOnce(log, "catalog.itemReg", "Indexing registered item failed", t);
+                    }
+                } else if (st.phase == 2) {
+                    if (st.fluidIdx >= st.fluids.size()) {
+                        st.phase = 3;
+                        break;
+                    }
+                    Fluid fl = st.fluids.get(st.fluidIdx++);
+                    processed++;
+                    if (fl == null || fl.getName() == null) continue;
+                    String key = "fluid:" + fl.getName();
+                    if (st.builtCatalog.containsKey(key)) continue;
+                    String enName = "";
+                    try {
+                        enName = AeStackKeyUtil.stripColor(fl.getLocalizedName(new FluidStack(fl, 1000)));
+                    } catch (Throwable t) {
+                        AeGuard.warnOnce(log, "catalog.fluidName", "Fluid.getLocalizedName failed during indexing", t);
+                    }
+                    if (enName == null || enName.isEmpty()) enName = fl.getName();
+                    st.builtCatalog.put(key, new IndexedCatalogItem(
+                        key, key, enName, fl.getName(), "fluid", 0, "fluid", "mB"));
+                }
+            }
+
+            if (st.phase >= 3) {
+                CatalogSnapshot published = new CatalogSnapshot(
+                    st.builtRecipes, new ArrayList<IndexedCatalogItem>(st.builtCatalog.values()));
+                this.catalogSnapshot = published;
+                this.activeBuildState = null;
+                if (log != null) {
+                    log.info("[ext.ae] Indexed {} crafting recipes and {} catalog entries (static cache; OP catalog.reload to refresh).",
+                        Integer.valueOf(published.recipes.size()), Integer.valueOf(published.catalog.size()));
+                }
+                return true;
+            }
+            return false;
+        }
+    }
+
+    private void ensureCatalogBuiltBlocking() {
+        while (!buildCatalogSlice(Integer.MAX_VALUE / 4)) {
+            // Finishes in single pass when called directly via legacy main-thread API
+        }
+    }
+
+    @Override
+    public Map<String, MeStockBrief> snapshotMeStockForRecipesOnMainThread(String bridgeId) {
+        Map<String, MeStockBrief> map = new HashMap<String, MeStockBrief>();
+        AeNetworkAnchor te = BridgeAnchorRegistry.get(bridgeId);
+        IGrid grid = (te != null && te.isBridgeActive()) ? te.getActiveGrid() : null;
+        IStorageGrid sg = grid != null ? grid.getCache(IStorageGrid.class) : null;
+        IMEMonitor<IAEItemStack> mon = getItemMonitor(sg);
+        if (mon == null || mon.getStorageList() == null) {
+            return map;
+        }
+        for (IAEItemStack st : mon.getStorageList()) {
+            if (st == null || st.getStackSize() <= 0L) continue;
+            ItemStack is = st.getItemStack();
+            if (is == null || is.getItem() == null) continue;
+            String ik = AeStackKeyUtil.buildIconKey(is);
+            MeStockBrief prev = map.get(ik);
+            if (prev == null || st.getStackSize() > prev.count) {
+                map.put(ik, new MeStockBrief(AeStackKeyUtil.buildItemKey(st), ik, st.getStackSize()));
+            }
+        }
+        return map;
+    }
+
+    @Override
+    public List<AeCatalogEntry> readMeCatalogEntriesOnMainThread(String bridgeId, String query, String stackType,
+        int limit, AssetRegistry assets) {
         int cap = Math.max(1, Math.min(80, limit <= 0 ? 40 : limit));
         String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
-        String wantType = (stackType == null || stackType.trim().isEmpty()) ? "all" : stackType.trim().toLowerCase(Locale.ROOT);
+        String wantType = (stackType == null || stackType.trim().isEmpty())
+            ? "all" : stackType.trim().toLowerCase(Locale.ROOT);
+        Map<String, AeCatalogEntry> found = new LinkedHashMap<String, AeCatalogEntry>();
 
-        Map<String, AeCatalogEntry> merged = new LinkedHashMap<String, AeCatalogEntry>();
-
-        // 1. Add all ME stock entries first (exact meta + NBT + live stock count!)
         AeNetworkAnchor te = BridgeAnchorRegistry.get(bridgeId);
         IGrid grid = (te != null && te.isBridgeActive()) ? te.getActiveGrid() : null;
         IStorageGrid sg = grid != null ? grid.getCache(IStorageGrid.class) : null;
         if (sg != null) {
             for (IAEStackType<?> st : AEStackTypeRegistry.getSortedTypes()) {
                 if (st == null) continue;
-                String tid = normalizeTypeId(st.getId());
+                String tid = AeStackKeyUtil.normalizeTypeId(st.getId());
                 if (!"all".equals(wantType) && !wantType.equals(tid)) continue;
                 IMEMonitor<?> mon = sg.getMEMonitor(st);
                 if (mon == null || mon.getStorageList() == null) continue;
@@ -517,17 +682,121 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
                     AeCatalogEntry ce = catalogFromAeStack(stack, tid, assets);
                     if (ce == null) continue;
                     if (!q.isEmpty() && !matchesCatalogQuery(ce, q)) continue;
-                    merged.put(ce.key, ce);
-                    if (merged.size() >= cap) break;
+                    found.put(ce.key, ce);
+                    if (found.size() >= cap) break;
                 }
-                if (merged.size() >= cap) break;
+                if (found.size() >= cap) break;
+            }
+        }
+        return new ArrayList<AeCatalogEntry>(found.values());
+    }
+
+    @Override
+    public List<AeRecipeSummary> searchRecipesOffThread(Map<String, MeStockBrief> meStock, String query, int limit,
+        AssetRegistry assets) {
+        CatalogSnapshot snap = catalogSnapshot;
+        if (snap == null) {
+            return Collections.emptyList();
+        }
+        int cap = Math.max(1, Math.min(60, limit <= 0 ? 30 : limit));
+        String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+        Map<String, MeStockBrief> stockMap = meStock != null ? meStock : Collections.<String, MeStockBrief>emptyMap();
+
+        List<AeRecipeSummary> matches = new ArrayList<AeRecipeSummary>();
+        for (int rIdx = 0; rIdx < snap.recipes.size(); rIdx++) {
+            IndexedRecipe ir = snap.recipes.get(rIdx);
+            String zhName = (assets != null && ir.output.iconKey != null) ? assets.getLocalizedName(ir.output.iconKey) : null;
+            String displayName = (zhName != null && !zhName.isEmpty()) ? zhName : ir.output.enName;
+            if (!q.isEmpty()) {
+                boolean hit = containsLower(displayName, q)
+                    || containsLower(ir.output.enName, q)
+                    || containsLower(ir.output.regName, q);
+                if (!hit) continue;
+            }
+
+            AeRecipeSummary sum = new AeRecipeSummary();
+            sum.recipeId = ir.id;
+            sum.shapeless = ir.shapeless;
+            sum.output = toStackRefFromIndexed(ir.output, assets);
+
+            boolean allInStock = true;
+            Map<String, Integer> neededMap = new HashMap<String, Integer>();
+            for (int slot = 0; slot < 9; slot++) {
+                List<IndexedStackInfo> cands = ir.slotCandidates[slot];
+                if (cands == null || cands.isEmpty()) continue;
+
+                IndexedStackInfo chosen = cands.get(0);
+                long bestAvail = 0L;
+                String chosenKey = chosen.key;
+                for (int ci = 0; ci < cands.size(); ci++) {
+                    IndexedStackInfo cand = cands.get(ci);
+                    MeStockBrief inMe = stockMap.get(cand.iconKey);
+                    if (inMe != null && inMe.count > bestAvail) {
+                        bestAvail = inMe.count;
+                        chosen = cand;
+                        chosenKey = inMe.key;
+                    }
+                }
+
+                AeWorkbenchSlot ws = new AeWorkbenchSlot();
+                ws.slot = slot;
+                ws.key = chosenKey;
+                String slotZh = resolveLocalizedOffThread(chosen.iconKey, "item", chosen.regName, chosen.meta, assets);
+                ws.displayName = (slotZh != null && !slotZh.isEmpty()) ? slotZh : chosen.enName;
+                ws.enName = chosen.enName;
+                ws.iconKey = chosen.iconKey;
+                ws.count = 1L;
+                ws.availableInMe = bestAvail;
+                sum.grid.add(ws);
+
+                Integer prevNeed = neededMap.get(chosenKey);
+                int nextNeed = (prevNeed != null ? prevNeed.intValue() : 0) + 1;
+                neededMap.put(chosenKey, Integer.valueOf(nextNeed));
+                if (bestAvail < nextNeed) {
+                    allInStock = false;
+                }
+            }
+            sum.craftableInMe = allInStock && !sum.grid.isEmpty();
+            matches.add(sum);
+            if (matches.size() >= cap * 3) {
+                break;
             }
         }
 
-        // 2. Supplement from global game Item + Fluid registry (allows encoding patterns with 0 stock!)
-        List<IndexedCatalogItem> global = cachedCatalog;
-        if (global != null && merged.size() < cap) {
-            for (IndexedCatalogItem ci : global) {
+        Collections.sort(matches, new Comparator<AeRecipeSummary>() {
+            @Override
+            public int compare(AeRecipeSummary a, AeRecipeSummary b) {
+                if (a.craftableInMe != b.craftableInMe) return a.craftableInMe ? -1 : 1;
+                return AeStackKeyUtil.safeString(a.output != null ? a.output.displayName : "")
+                    .compareToIgnoreCase(AeStackKeyUtil.safeString(b.output != null ? b.output.displayName : ""));
+            }
+        });
+        return matches.size() > cap ? new ArrayList<AeRecipeSummary>(matches.subList(0, cap)) : matches;
+    }
+
+    @Override
+    public List<AeCatalogEntry> searchCatalogOffThread(List<AeCatalogEntry> meEntries, String query, String stackType,
+        int limit, AssetRegistry assets) {
+        int cap = Math.max(1, Math.min(80, limit <= 0 ? 40 : limit));
+        String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+        String wantType = (stackType == null || stackType.trim().isEmpty())
+            ? "all" : stackType.trim().toLowerCase(Locale.ROOT);
+
+        Map<String, AeCatalogEntry> merged = new LinkedHashMap<String, AeCatalogEntry>();
+        if (meEntries != null) {
+            for (int i = 0; i < meEntries.size() && merged.size() < cap; i++) {
+                AeCatalogEntry ce = meEntries.get(i);
+                if (ce != null && ce.key != null) {
+                    merged.put(ce.key, ce);
+                }
+            }
+        }
+
+        CatalogSnapshot snap = catalogSnapshot;
+        if (snap != null && merged.size() < cap) {
+            List<IndexedCatalogItem> global = snap.catalog;
+            for (int i = 0; i < global.size() && merged.size() < cap; i++) {
+                IndexedCatalogItem ci = global.get(i);
                 if (!"all".equals(wantType) && !wantType.equals(ci.stackType)) continue;
                 if (merged.containsKey(ci.key)) continue;
                 String zh = (assets != null && ci.iconKey != null) ? assets.getLocalizedName(ci.iconKey) : null;
@@ -537,9 +806,10 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
                     continue;
                 }
                 if (assets != null && ci.iconKey != null && ci.regName != null) {
-                    assets.registerIconDescriptor(ci.iconKey, "fluid".equals(ci.stackType) ? "fluid" : "item", ci.regName, ci.meta);
+                    String kind = "fluid".equals(ci.stackType) ? "fluid" : "item";
+                    assets.registerIconDescriptor(ci.iconKey, kind, ci.regName, ci.meta);
                     if (zh == null || zh.isEmpty()) {
-                        assets.requestLocalizedName(ci.iconKey, "fluid".equals(ci.stackType) ? "fluid" : "item", ci.regName, ci.meta);
+                        assets.requestLocalizedName(ci.iconKey, kind, ci.regName, ci.meta);
                     }
                 }
                 AeCatalogEntry ce = new AeCatalogEntry();
@@ -554,18 +824,36 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
                 ce.unit = ci.unit;
                 ce.inStock = 0L;
                 merged.put(ce.key, ce);
-                if (merged.size() >= cap) break;
             }
         }
         return new ArrayList<AeCatalogEntry>(merged.values());
     }
 
     @Override
-    public void invalidateCatalogCache() {
-        this.cachedRecipes = null;
-        this.cachedCatalog = null;
-        this.cacheBuiltAt = 0L;
+    public List<AeRecipeSummary> searchRecipesOnMainThread(String bridgeId, String query, int limit,
+        AssetRegistry assets) {
+        ensureCatalogBuiltBlocking();
+        Map<String, MeStockBrief> stock = snapshotMeStockForRecipesOnMainThread(bridgeId);
+        return searchRecipesOffThread(stock, query, limit, assets);
     }
+
+    @Override
+    public List<AeCatalogEntry> searchCatalogOnMainThread(String bridgeId, String query, String stackType, int limit,
+        AssetRegistry assets) {
+        ensureCatalogBuiltBlocking();
+        List<AeCatalogEntry> meEntries = readMeCatalogEntriesOnMainThread(bridgeId, query, stackType, limit, assets);
+        return searchCatalogOffThread(meEntries, query, stackType, limit, assets);
+    }
+
+    @Override
+    public void invalidateCatalogCache() {
+        synchronized (catalogBuildLock) {
+            this.catalogSnapshot = null;
+            this.activeBuildState = null;
+        }
+    }
+
+    // ---- Pattern Encoding, Overwrite, Swap, Stash/Pop ----
 
     @Override
     public AePatternEncodeResult encodePatternOnMainThread(String bridgeId, String mode, List<SlotInput> inputs,
@@ -583,10 +871,19 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
             return res;
         }
 
-        boolean isCrafting = "crafting".equalsIgnoreCase(mode);
         boolean toInterface = "interface".equalsIgnoreCase(destination);
 
-        // 1. Validate target ME interface & free slot BEFORE consuming any Blank Pattern!
+        // 1. Build and self-validate encoded pattern via shared helper BEFORE deducting any Blank Pattern!
+        BuiltPattern built = buildValidatedPatternStack(
+            sg, itemMon, world, mode, inputs, outputs, substitute, beSubstitute, author);
+        if (built.stack == null) {
+            res.encoded = false;
+            res.message = built.error;
+            return res;
+        }
+        ItemStack encodedStack = built.stack;
+
+        // 2. Validate target ME interface & valid empty slot BEFORE deducting any Blank Pattern!
         IInterfaceViewable targetIv = null;
         IInventory targetInv = null;
         int targetFreeSlot = -1;
@@ -609,139 +906,17 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
                 res.message = "目标 ME 接口不支持写入样板";
                 return res;
             }
-            targetFreeSlot = findFirstEmptySlot(targetInv);
+            targetFreeSlot = findFirstEmptySlot(targetInv, encodedStack);
             if (targetFreeSlot < 0) {
                 res.encoded = false;
-                res.message = "目标 ME 接口已满，没有空样板槽位";
+                res.message = "目标 ME 接口已满或槽位不接受该类型样板";
                 return res;
             }
-            targetIvName = stripColor(safeString(targetIv.getName()));
+            targetIvName = AeStackKeyUtil.stripColor(AeStackKeyUtil.safeString(targetIv.getName()));
             if (targetIvName.isEmpty()) targetIvName = "ME 接口";
         }
 
-        // 2. Build encoded ItemStack & exact GTNH 2.9.0 NBT (matching PatternEncodingHelper.encode!)
-        ItemStack encodedStack;
-        NBTTagCompound encodedTag = new NBTTagCompound();
-        NBTTagList inTag = new NBTTagList();
-        NBTTagList outTag = new NBTTagList();
-
-        if (isCrafting) {
-            encodedStack = AEApi.instance().definitions().items().encodedPattern().maybeStack(1).orNull();
-            if (encodedStack == null) {
-                res.encoded = false;
-                res.message = "无法创建 AE2 编码样板物品";
-                return res;
-            }
-            InventoryCrafting inv = new InventoryCrafting(DUMMY_CONTAINER, 3, 3);
-            IAEStack<?>[] gridAe = new IAEStack<?>[9];
-            if (inputs != null) {
-                for (SlotInput si : inputs) {
-                    if (si == null || si.slot < 0 || si.slot > 8 || si.key == null || si.key.trim().isEmpty()) continue;
-                    IAEItemStack ae = resolveItemStack(itemMon, si.key.trim());
-                    if (ae == null) {
-                        res.encoded = false;
-                        res.message = "无法解析原料: " + si.key;
-                        return res;
-                    }
-                    ae = ae.copy();
-                    ae.setStackSize(1L);
-                    gridAe[si.slot] = ae;
-                    ItemStack is = ae.getItemStack();
-                    is.stackSize = 1;
-                    inv.setInventorySlotContents(si.slot, is);
-                }
-            }
-            ItemStack matchedOut = CraftingManager.getInstance().findMatchingRecipe(inv, world);
-            if (matchedOut == null || matchedOut.getItem() == null || matchedOut.stackSize <= 0) {
-                res.encoded = false;
-                res.message = "工作台样板的 3×3 摆法无有效合成配方";
-                return res;
-            }
-            for (int i = 0; i < 9; i++) {
-                inTag.appendTag(gridAe[i] != null ? gridAe[i].toNBTGeneric() : new NBTTagCompound());
-            }
-            IAEItemStack outAe = AEApi.instance().storage().createItemStack(matchedOut.copy());
-            outTag.appendTag(outAe.toNBTGeneric());
-            encodedTag.setBoolean("crafting", true);
-        } else {
-            boolean hasFluidOrGeneric = false;
-            List<IAEStack<?>> resolvedIns = new ArrayList<IAEStack<?>>();
-            List<IAEStack<?>> resolvedOuts = new ArrayList<IAEStack<?>>();
-
-            if (inputs != null) {
-                for (SlotInput si : inputs) {
-                    if (si == null || si.key == null || si.key.trim().isEmpty()) continue;
-                    IAEStack<?> ae = resolveAnyStack(sg, si.key.trim(), si.count);
-                    if (ae == null) {
-                        res.encoded = false;
-                        res.message = "无法解析处理原料: " + si.key;
-                        return res;
-                    }
-                    if (!ae.isItem()) hasFluidOrGeneric = true;
-                    resolvedIns.add(ae);
-                }
-            }
-            if (outputs != null) {
-                for (SlotInput so : outputs) {
-                    if (so == null || so.key == null || so.key.trim().isEmpty()) continue;
-                    IAEStack<?> ae = resolveAnyStack(sg, so.key.trim(), so.count);
-                    if (ae == null) {
-                        res.encoded = false;
-                        res.message = "无法解析处理产物: " + so.key;
-                        return res;
-                    }
-                    if (!ae.isItem()) hasFluidOrGeneric = true;
-                    resolvedOuts.add(ae);
-                }
-            }
-            if (resolvedIns.isEmpty() || resolvedOuts.isEmpty()) {
-                res.encoded = false;
-                res.message = "处理样板必须至少包含 1 个原料和 1 个产物";
-                return res;
-            }
-
-            if (hasUltimatePattern) {
-                encodedStack = AEApi.instance().definitions().items().encodedUltimatePattern().maybeStack(1).orNull();
-            } else {
-                if (hasFluidOrGeneric) {
-                    res.encoded = false;
-                    res.message = "当前 AE2 版本未探测到多态流体处理样板 (encodedUltimatePattern)";
-                    return res;
-                }
-                encodedStack = AEApi.instance().definitions().items().encodedPattern().maybeStack(1).orNull();
-            }
-            if (encodedStack == null) {
-                res.encoded = false;
-                res.message = "无法创建 AE2 处理样板物品";
-                return res;
-            }
-            for (IAEStack<?> inAe : resolvedIns) {
-                inTag.appendTag(inAe.toNBTGeneric());
-            }
-            for (IAEStack<?> outAe : resolvedOuts) {
-                outTag.appendTag(outAe.toNBTGeneric());
-            }
-            encodedTag.setBoolean("crafting", false);
-        }
-
-        encodedTag.setTag("in", inTag);
-        encodedTag.setTag("out", outTag);
-        encodedTag.setBoolean("substitute", substitute);
-        encodedTag.setBoolean("beSubstitute", beSubstitute);
-        if (author != null && !author.trim().isEmpty()) {
-            encodedTag.setString("author", author.trim());
-        }
-        encodedStack.setTagCompound(encodedTag);
-
-        // 3. Self-validate encoded pattern via AE2's own ICraftingPatternItem BEFORE deducting Blank Pattern!
-        if (!(encodedStack.getItem() instanceof ICraftingPatternItem)
-            || ((ICraftingPatternItem) encodedStack.getItem()).getPatternForItem(encodedStack, world) == null) {
-            res.encoded = false;
-            res.message = "样板编码自检未通过（AE2 拒绝解析），未扣除空白样板";
-            return res;
-        }
-
-        // 4. Verify storage destination space if saving to ME storage
+        // 3. Verify storage destination space if saving to ME storage
         IAEItemStack encodedAe = AEApi.instance().storage().createItemStack(encodedStack.copy());
         if (!toInterface) {
             IAEItemStack simRem = itemMon.injectItems(encodedAe.copy(), Actionable.SIMULATE, te.getActionSource());
@@ -752,7 +927,7 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
             }
         }
 
-        // 5. Deduct 1 Blank Pattern from ME storage atomically
+        // 4. Deduct 1 Blank Pattern from ME storage atomically
         ItemStack blankStack = AEApi.instance().definitions().materials().blankPattern().maybeStack(1).orNull();
         if (blankStack == null) {
             res.encoded = false;
@@ -769,38 +944,39 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
             return res;
         }
 
-        // 6. Deliver encoded pattern to target interface OR ME storage (with rollback guard)
+        // 5. Deliver encoded pattern to target interface OR ME storage (with post-write verification & refund guard)
         if (toInterface) {
-            // Re-check slot in case of concurrent mutation
-            if (targetInv.getStackInSlot(targetFreeSlot) != null) {
-                targetFreeSlot = findFirstEmptySlot(targetInv);
+            if (targetInv.getStackInSlot(targetFreeSlot) != null
+                || !targetInv.isItemValidForSlot(targetFreeSlot, encodedStack)) {
+                targetFreeSlot = findFirstEmptySlot(targetInv, encodedStack);
             }
             if (targetFreeSlot >= 0) {
                 targetInv.setInventorySlotContents(targetFreeSlot, encodedStack);
                 targetInv.markDirty();
-                res.encoded = true;
-                res.destination = "interface";
-                res.interfaceId = interfaceId;
-                res.interfaceName = targetIvName;
-                res.slot = targetFreeSlot;
-                res.blankPatternsRemaining = getBlankPatternCount(grid);
-                res.message = "已编码并直接塞入「" + targetIvName + "」槽位 #" + targetFreeSlot;
-                return res;
+                if (targetInv.getStackInSlot(targetFreeSlot) != null) {
+                    res.encoded = true;
+                    res.destination = "interface";
+                    res.interfaceId = interfaceId;
+                    res.interfaceName = targetIvName;
+                    res.slot = targetFreeSlot;
+                    res.blankPatternsRemaining = getBlankPatternCount(grid);
+                    res.message = "已编码并直接塞入「" + targetIvName + "」槽位 #" + targetFreeSlot;
+                    return res;
+                }
             }
-            // Fallback: target interface filled concurrently -> inject encoded pattern into ME (or refund blank)
+            // Fallback: target interface filled/rejected -> inject encoded pattern into ME (or refund blank)
             IAEItemStack fallbackRem = itemMon.injectItems(encodedAe.copy(), Actionable.MODULATE, te.getActionSource());
             if (fallbackRem == null || fallbackRem.getStackSize() == 0L) {
                 res.encoded = true;
                 res.destination = "storage";
                 res.blankPatternsRemaining = getBlankPatternCount(grid);
-                res.message = "目标接口槽位已被并发占满，已自动将编码样板存入 ME 存储";
+                res.message = "目标接口槽位不可用，已自动将编码样板存入 ME 存储";
                 return res;
             }
-            // Refund blank pattern
             itemMon.injectItems(blankReq.copy(), Actionable.MODULATE, te.getActionSource());
             res.encoded = false;
             res.blankPatternsRemaining = getBlankPatternCount(grid);
-            res.message = "目标接口已满且 ME 存储已满，已退回空白样板";
+            res.message = "目标接口拒绝写入且 ME 存储已满，已退回空白样板";
             return res;
         } else {
             IAEItemStack rem = itemMon.injectItems(encodedAe.copy(), Actionable.MODULATE, te.getActionSource());
@@ -863,7 +1039,6 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
         inv.markDirty();
         IAEItemStack rem = itemMon.injectItems(retAe.copy(), Actionable.MODULATE, te.getActionSource());
         if (rem != null && rem.getStackSize() > 0L) {
-            // Concurrent fill -> put original pattern back!
             inv.setInventorySlotContents(slot, existing);
             inv.markDirty();
             return new RemovePatternOutcome(false, false, "ME 存储并发写满，已将样板还原回原接口槽位");
@@ -914,7 +1089,7 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
             return res;
         }
 
-        String targetIvName = stripColor(safeString(targetIv.getName()));
+        String targetIvName = AeStackKeyUtil.stripColor(AeStackKeyUtil.safeString(targetIv.getName()));
         if (targetIvName.isEmpty()) targetIvName = "ME 接口";
 
         BuiltPattern built = buildValidatedPatternStack(
@@ -925,9 +1100,23 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
             return res;
         }
 
-        // Overwrite existing pattern slot IN-PLACE without deducting any blank pattern!
+        if (!targetInv.isItemValidForSlot(slot, built.stack)) {
+            res.encoded = false;
+            res.message = "目标 ME 接口槽位不接受该类型的样板，已拦截覆写";
+            return res;
+        }
+
+        // Overwrite existing pattern slot IN-PLACE with post-write verification & restore on rejection!
+        ItemStack backup = existing.copy();
         targetInv.setInventorySlotContents(slot, built.stack);
         targetInv.markDirty();
+        if (targetInv.getStackInSlot(slot) == null) {
+            targetInv.setInventorySlotContents(slot, backup);
+            targetInv.markDirty();
+            res.encoded = false;
+            res.message = "目标 ME 接口拒绝了覆写样板，已自动还原原样板";
+            return res;
+        }
 
         res.encoded = true;
         res.destination = "interface";
@@ -982,8 +1171,25 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
 
         ItemStack srcCopy = srcStack != null ? srcStack.copy() : null;
         ItemStack dstCopy = dstStack != null ? dstStack.copy() : null;
+        if (srcCopy != null && !dstInv.isItemValidForSlot(dstSlot, srcCopy)) {
+            return new SwapOutcome(false, "目标槽位不接受源样板类型");
+        }
+        if (dstCopy != null && !srcInv.isItemValidForSlot(srcSlot, dstCopy)) {
+            return new SwapOutcome(false, "源槽位不接受目标样板类型");
+        }
+
         srcInv.setInventorySlotContents(srcSlot, dstCopy);
         dstInv.setInventorySlotContents(dstSlot, srcCopy);
+        // Post-write verification
+        boolean dstOk = (srcCopy == null) || (dstInv.getStackInSlot(dstSlot) != null);
+        boolean srcOk = (dstCopy == null) || (srcInv.getStackInSlot(srcSlot) != null);
+        if (!dstOk || !srcOk) {
+            srcInv.setInventorySlotContents(srcSlot, srcCopy);
+            dstInv.setInventorySlotContents(dstSlot, dstCopy);
+            srcInv.markDirty();
+            if (dstInv != srcInv) dstInv.markDirty();
+            return new SwapOutcome(false, "接口槽位拒绝了样板交换，已回滚原样板");
+        }
         srcInv.markDirty();
         if (dstInv != srcInv) {
             dstInv.markDirty();
@@ -1014,7 +1220,7 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
             return ExtractedPattern.fail("该槽位当前没有已编码样板");
         }
 
-        String ivName = stripColor(safeString(iv.getName()));
+        String ivName = AeStackKeyUtil.stripColor(AeStackKeyUtil.safeString(iv.getName()));
         if (ivName.isEmpty()) ivName = "ME 接口";
 
         // 1. Serialize exact ItemStack to Base64 GZIP-compressed NBT and verify round-trip BEFORE mutating world!
@@ -1067,7 +1273,9 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
                     }
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            AeGuard.warnOnce(log, "wb.extractMeta", "Inspecting pattern details during stash failed", t);
+        }
 
         if (!outputs.isEmpty()) {
             AePatternInfo.StackRef p = outputs.get(0);
@@ -1077,8 +1285,10 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
         }
         if (primaryName.isEmpty()) {
             try {
-                primaryName = stripColor(existing.getDisplayName());
-            } catch (Throwable ignored) {}
+                primaryName = AeStackKeyUtil.stripColor(existing.getDisplayName());
+            } catch (Throwable t) {
+                AeGuard.warnOnce(log, "wb.extractDisp", "Pattern displayName lookup failed", t);
+            }
         }
 
         // 3. Physically remove from ME interface slot
@@ -1121,7 +1331,7 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
         if (inv == null) {
             return new InsertPatternOutcome(false, -1, interfaceId, "", "目标 ME 接口不支持写入样板");
         }
-        String ivName = stripColor(safeString(iv.getName()));
+        String ivName = AeStackKeyUtil.stripColor(AeStackKeyUtil.safeString(iv.getName()));
         if (ivName.isEmpty()) ivName = "ME 接口";
 
         int targetSlot;
@@ -1132,11 +1342,14 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
             if (inv.getStackInSlot(slot) != null) {
                 return new InsertPatternOutcome(false, -1, interfaceId, ivName, "目标槽位 #" + slot + " 已被占用");
             }
+            if (!inv.isItemValidForSlot(slot, restored)) {
+                return new InsertPatternOutcome(false, -1, interfaceId, ivName, "目标槽位 #" + slot + " 不接受该样板");
+            }
             targetSlot = slot;
         } else {
-            targetSlot = findFirstEmptySlot(inv);
+            targetSlot = findFirstEmptySlot(inv, restored);
             if (targetSlot < 0) {
-                return new InsertPatternOutcome(false, -1, interfaceId, ivName, "目标 ME 接口已满，没有空样板槽位");
+                return new InsertPatternOutcome(false, -1, interfaceId, ivName, "目标 ME 接口已满或无可用槽位");
             }
         }
 
@@ -1173,22 +1386,21 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
             if (encodedStack == null) {
                 return new BuiltPattern(null, "无法创建 AE2 编码样板物品");
             }
-            InventoryCrafting inv = new InventoryCrafting(DUMMY_CONTAINER, 3, 3);
+            InventoryCrafting inv = new InventoryCrafting(DummyContainerHolder.INSTANCE, 3, 3);
             IAEStack<?>[] gridAe = new IAEStack<?>[9];
-            if (inputs != null) {
-                for (SlotInput si : inputs) {
-                    if (si == null || si.slot < 0 || si.slot > 8 || si.key == null || si.key.trim().isEmpty()) continue;
-                    IAEItemStack ae = resolveItemStack(itemMon, si.key.trim());
-                    if (ae == null) {
-                        return new BuiltPattern(null, "无法解析原料: " + si.key);
-                    }
-                    ae = ae.copy();
-                    ae.setStackSize(1L);
-                    gridAe[si.slot] = ae;
-                    ItemStack is = ae.getItemStack();
-                    is.stackSize = 1;
-                    inv.setInventorySlotContents(si.slot, is);
+            List<SlotInput> deduped = deduplicateGridSlots(inputs);
+            for (int idx = 0; idx < deduped.size(); idx++) {
+                SlotInput si = deduped.get(idx);
+                IAEItemStack ae = resolveItemStack(itemMon, si.key.trim(), false);
+                if (ae == null) {
+                    return new BuiltPattern(null, "无法解析原料: " + si.key);
                 }
+                ae = ae.copy();
+                ae.setStackSize(1L);
+                gridAe[si.slot] = ae;
+                ItemStack is = ae.getItemStack();
+                is.stackSize = 1;
+                inv.setInventorySlotContents(si.slot, is);
             }
             ItemStack matchedOut = CraftingManager.getInstance().findMatchingRecipe(inv, world);
             if (matchedOut == null || matchedOut.getItem() == null || matchedOut.stackSize <= 0) {
@@ -1208,7 +1420,8 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
             if (inputs != null) {
                 for (SlotInput si : inputs) {
                     if (si == null || si.key == null || si.key.trim().isEmpty()) continue;
-                    IAEStack<?> ae = resolveAnyStack(sg, si.key.trim(), si.count);
+                    long clampedCount = clampPatternCount(si.count);
+                    IAEStack<?> ae = resolveAnyStack(sg, si.key.trim(), clampedCount, false);
                     if (ae == null) {
                         return new BuiltPattern(null, "无法解析处理原料: " + si.key);
                     }
@@ -1219,7 +1432,8 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
             if (outputs != null) {
                 for (SlotInput so : outputs) {
                     if (so == null || so.key == null || so.key.trim().isEmpty()) continue;
-                    IAEStack<?> ae = resolveAnyStack(sg, so.key.trim(), so.count);
+                    long clampedCount = clampPatternCount(so.count);
+                    IAEStack<?> ae = resolveAnyStack(sg, so.key.trim(), clampedCount, false);
                     if (ae == null) {
                         return new BuiltPattern(null, "无法解析处理产物: " + so.key);
                     }
@@ -1262,9 +1476,344 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
 
         if (!(encodedStack.getItem() instanceof ICraftingPatternItem)
             || ((ICraftingPatternItem) encodedStack.getItem()).getPatternForItem(encodedStack, world) == null) {
-            return new BuiltPattern(null, "样板编码自检未通过（AE2 拒绝解析）");
+            return new BuiltPattern(null, "样板编码自检未通过（AE2 拒绝解析），未扣除空白样板");
         }
         return new BuiltPattern(encodedStack, null);
+    }
+
+    private static long clampPatternCount(long count) {
+        return Math.max(1L, Math.min(MAX_PATTERN_STACK_COUNT, count));
+    }
+
+    // ---- Transfer Storage (P0-5 Strict Action Whitelist & NBT Exactness) ----
+
+    @Override
+    public Map<String, Object> transferStorageOnMainThread(String bridgeId, String action, String key, long count,
+        String nbtBase64) {
+        Map<String, Object> invalid = com.general000.griddeck.ext.ae.service.AeTransferValidator.validateRequest(
+            bridgeId, action, key, count, nbtBase64);
+        if (invalid != null) {
+            return invalid;
+        }
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        String normAction = action.trim().toLowerCase(Locale.ROOT);
+        boolean isExtract = "extract".equals(normAction);
+        boolean isSimExtract = "simulate_extract".equals(normAction);
+        boolean isSimInject = "simulate_inject".equals(normAction);
+        String targetBridge = bridgeId.trim();
+
+        boolean hasNbt = nbtBase64 != null && !nbtBase64.trim().isEmpty();
+        String cleanKey = key == null ? "" : key.trim();
+
+        AeNetworkAnchor te = requireActiveBridge(targetBridge);
+        IGrid grid = te.getActiveGrid();
+        IStorageGrid sg = grid.getCache(IStorageGrid.class);
+        if (sg == null) {
+            out.put("ok", Boolean.FALSE);
+            out.put("transferred", Long.valueOf(0L));
+            out.put("remaining", Long.valueOf(count));
+            out.put("message", "AE2 存储网格不可用");
+            return out;
+        }
+        BaseActionSource src = te.getActionSource();
+
+        // 4. Fluid path
+        if (!hasNbt && cleanKey.startsWith("fluid:")) {
+            IMEMonitor<IAEFluidStack> fMon = getFluidMonitor(sg);
+            IAEStack<?> resolved = resolveAnyStack(sg, cleanKey, count, true);
+            if (fMon == null || !(resolved instanceof IAEFluidStack)) {
+                out.put("ok", Boolean.FALSE);
+                out.put("transferred", Long.valueOf(0L));
+                out.put("remaining", Long.valueOf(count));
+                out.put("message", "无法解析流体或 AE2 流体存储不可用: " + cleanKey);
+                return out;
+            }
+            IAEFluidStack req = ((IAEFluidStack) resolved).copy();
+            req.setStackSize(count);
+            if (isExtract || isSimExtract) {
+                Actionable mode = isSimExtract ? Actionable.SIMULATE : Actionable.MODULATE;
+                IAEFluidStack got = fMon.extractItems(req, mode, src);
+                long moved = got != null ? got.getStackSize() : 0L;
+                out.put("ok", Boolean.valueOf(moved > 0L));
+                out.put("transferred", Long.valueOf(moved));
+                out.put("remaining", Long.valueOf(Math.max(0L, count - moved)));
+                return out;
+            }
+            Actionable mode = isSimInject ? Actionable.SIMULATE : Actionable.MODULATE;
+            IAEFluidStack leftover = fMon.injectItems(req, mode, src);
+            long rem = leftover != null ? leftover.getStackSize() : 0L;
+            long moved = Math.max(0L, count - rem);
+            out.put("ok", Boolean.valueOf(rem == 0L));
+            out.put("transferred", Long.valueOf(moved));
+            out.put("remaining", Long.valueOf(rem));
+            return out;
+        }
+
+        // 5. Item path
+        IMEMonitor<IAEItemStack> iMon = getItemMonitor(sg);
+        if (iMon == null) {
+            out.put("ok", Boolean.FALSE);
+            out.put("transferred", Long.valueOf(0L));
+            out.put("remaining", Long.valueOf(count));
+            out.put("message", "AE2 物品存储不可用");
+            return out;
+        }
+
+        IAEItemStack req = null;
+        if (hasNbt) {
+            // Strict NBT decode: fail immediately on any error, NEVER fall back to stripped NBT!
+            try {
+                byte[] bytes = Base64.getDecoder().decode(nbtBase64.trim());
+                NBTTagCompound tag = CompressedStreamTools.readCompressed(new ByteArrayInputStream(bytes));
+                ItemStack exact = ItemStack.loadItemStackFromNBT(tag);
+                if (exact != null && exact.getItem() != null) {
+                    req = AEApi.instance().storage().createItemStack(exact);
+                }
+            } catch (Throwable t) {
+                AeGuard.warnOnce(log, "transfer.nbtDecode", "nbtBase64 decode/deserialize failed in transferStorage", t);
+                out.put("ok", Boolean.FALSE);
+                out.put("transferred", Long.valueOf(0L));
+                out.put("remaining", Long.valueOf(count));
+                out.put("message", "物品 NBT 数据解析失败，已拒绝降级回退");
+                return out;
+            }
+            if (req == null) {
+                out.put("ok", Boolean.FALSE);
+                out.put("transferred", Long.valueOf(0L));
+                out.put("remaining", Long.valueOf(count));
+                out.put("message", "物品 NBT 反序列化结果为空，已拒绝降级回退");
+                return out;
+            }
+        } else {
+            // Strict #hash matching: if key specifies #hash and cannot match exact NBT in storage, fail immediately!
+            req = resolveItemStack(iMon, cleanKey, true);
+            if (req == null) {
+                out.put("ok", Boolean.FALSE);
+                out.put("transferred", Long.valueOf(0L));
+                out.put("remaining", Long.valueOf(count));
+                out.put("message", cleanKey.indexOf('#') >= 0
+                    ? ("未在 ME 存储中匹配到精确 NBT 物品: " + cleanKey)
+                    : ("无法解析物品: " + cleanKey));
+                return out;
+            }
+        }
+
+        req = req.copy();
+        req.setStackSize(count);
+
+        if (isExtract || isSimExtract) {
+            Actionable mode = isSimExtract ? Actionable.SIMULATE : Actionable.MODULATE;
+            IAEItemStack got = iMon.extractItems(req, mode, src);
+            long moved = got != null ? got.getStackSize() : 0L;
+            out.put("ok", Boolean.valueOf(moved > 0L));
+            out.put("transferred", Long.valueOf(moved));
+            out.put("remaining", Long.valueOf(Math.max(0L, count - moved)));
+            if (got != null && got.getItemStack() != null) {
+                try {
+                    NBTTagCompound tag = new NBTTagCompound();
+                    ItemStack one = got.getItemStack().copy();
+                    one.stackSize = 1;
+                    one.writeToNBT(tag);
+                    ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                    CompressedStreamTools.writeCompressed(tag, bos);
+                    out.put("nbtBase64", Base64.getEncoder().encodeToString(bos.toByteArray()));
+                } catch (Throwable t) {
+                    AeGuard.warnOnce(log, "transfer.nbtEncode", "Failed encoding extracted stack NBT", t);
+                }
+            }
+            return out;
+        }
+
+        Actionable mode = isSimInject ? Actionable.SIMULATE : Actionable.MODULATE;
+        IAEItemStack leftover = iMon.injectItems(req, mode, src);
+        long rem = leftover != null ? leftover.getStackSize() : 0L;
+        long moved = Math.max(0L, count - rem);
+        out.put("ok", Boolean.valueOf(rem == 0L));
+        out.put("transferred", Long.valueOf(moved));
+        out.put("remaining", Long.valueOf(rem));
+        return out;
+    }
+
+    // ---- Internal Helpers ----
+
+    @SuppressWarnings("unchecked")
+    private IndexedRecipe extractIndexedRecipe(int id, IRecipe recipe, ItemStack out,
+        Map<String, IndexedCatalogItem> catMap) {
+        List<IndexedStackInfo>[] slots = new List[9];
+        boolean shapeless = false;
+        int w = 3;
+        int h = 3;
+
+        if (recipe instanceof ShapedRecipes) {
+            ShapedRecipes sr = (ShapedRecipes) recipe;
+            w = sr.recipeWidth;
+            h = sr.recipeHeight;
+            if (w <= 0 || h <= 0 || w > 3 || h > 3 || sr.recipeItems == null) return null;
+            for (int y = 0; y < h; y++) {
+                for (int x = 0; x < w; x++) {
+                    int src = y * w + x;
+                    if (src < sr.recipeItems.length && sr.recipeItems[src] != null) {
+                        ItemStack s = sr.recipeItems[src];
+                        IndexedStackInfo info = toIndexedStackInfo(s, 1L);
+                        if (info != null) {
+                            slots[y * 3 + x] = Collections.singletonList(info);
+                            addCatalogItem(catMap, s);
+                        }
+                    }
+                }
+            }
+        } else if (recipe instanceof ShapelessRecipes) {
+            shapeless = true;
+            ShapelessRecipes sl = (ShapelessRecipes) recipe;
+            if (sl.recipeItems == null || sl.recipeItems.isEmpty() || sl.recipeItems.size() > 9) return null;
+            for (int i = 0; i < sl.recipeItems.size(); i++) {
+                Object o = sl.recipeItems.get(i);
+                if (o instanceof ItemStack) {
+                    ItemStack s = (ItemStack) o;
+                    IndexedStackInfo info = toIndexedStackInfo(s, 1L);
+                    if (info != null) {
+                        slots[i] = Collections.singletonList(info);
+                        addCatalogItem(catMap, s);
+                    }
+                }
+            }
+        } else if (recipe instanceof ShapedOreRecipe) {
+            ShapedOreRecipe sor = (ShapedOreRecipe) recipe;
+            Object[] input = sor.getInput();
+            if (input == null || input.length == 0 || input.length > 9) return null;
+            w = readIntField(sor, "width", 3);
+            h = readIntField(sor, "height", 3);
+            if (w <= 0 || h <= 0 || w > 3 || h > 3) return null;
+            for (int y = 0; y < h; y++) {
+                for (int x = 0; x < w; x++) {
+                    int src = y * w + x;
+                    if (src < input.length && input[src] != null) {
+                        List<IndexedStackInfo> cands = expandOreInput(input[src], catMap);
+                        if (!cands.isEmpty()) slots[y * 3 + x] = cands;
+                    }
+                }
+            }
+        } else if (recipe instanceof ShapelessOreRecipe) {
+            shapeless = true;
+            ShapelessOreRecipe slor = (ShapelessOreRecipe) recipe;
+            List<Object> input = slor.getInput();
+            if (input == null || input.isEmpty() || input.size() > 9) return null;
+            for (int i = 0; i < input.size(); i++) {
+                List<IndexedStackInfo> cands = expandOreInput(input.get(i), catMap);
+                if (!cands.isEmpty()) slots[i] = cands;
+            }
+        } else {
+            return null;
+        }
+
+        boolean any = false;
+        for (int i = 0; i < 9; i++) {
+            if (slots[i] != null && !slots[i].isEmpty()) {
+                any = true;
+                break;
+            }
+        }
+        if (!any) return null;
+
+        IndexedStackInfo outInfo = toIndexedStackInfo(out, Math.max(1L, out.stackSize));
+        if (outInfo == null) return null;
+        return new IndexedRecipe(id, outInfo, shapeless, slots);
+    }
+
+    private IndexedStackInfo toIndexedStackInfo(ItemStack s, long count) {
+        if (s == null || s.getItem() == null) return null;
+        int meta = s.getItemDamage();
+        if (meta == OreDictionary.WILDCARD_VALUE || meta < 0) meta = 0;
+        String reg = AeStackKeyUtil.getItemRegistryName(s.getItem());
+        if (reg == null || reg.isEmpty()) return null;
+        String iconKey = "item:" + reg + "@" + meta;
+        String key = iconKey + AeStackKeyUtil.nbtSuffix(s);
+        String enName = "";
+        try {
+            ItemStack clean = new ItemStack(s.getItem(), 1, meta);
+            if (s.hasTagCompound() && s.getTagCompound() != null) {
+                clean.setTagCompound((NBTTagCompound) s.getTagCompound().copy());
+            }
+            enName = AeStackKeyUtil.stripColor(clean.getDisplayName());
+        } catch (Throwable t) {
+            AeGuard.warnOnce(log, "catalog.stackDisp", "ItemStack.getDisplayName failed during recipe index", t);
+        }
+        if (enName == null || enName.isEmpty()) enName = reg;
+        return new IndexedStackInfo(key, iconKey, reg, meta, enName, count);
+    }
+
+    private List<IndexedStackInfo> expandOreInput(Object obj, Map<String, IndexedCatalogItem> catMap) {
+        if (obj instanceof ItemStack) {
+            ItemStack s = (ItemStack) obj;
+            if (s.getItem() != null) {
+                addCatalogItem(catMap, s);
+                IndexedStackInfo info = toIndexedStackInfo(s, 1L);
+                return info != null ? Collections.singletonList(info) : Collections.<IndexedStackInfo>emptyList();
+            }
+        } else if (obj instanceof List) {
+            List<?> raw = (List<?>) obj;
+            List<IndexedStackInfo> out = new ArrayList<IndexedStackInfo>(Math.min(raw.size(), 16));
+            for (Object e : raw) {
+                if (e instanceof ItemStack && ((ItemStack) e).getItem() != null) {
+                    ItemStack s = (ItemStack) e;
+                    IndexedStackInfo info = toIndexedStackInfo(s, 1L);
+                    if (info != null) {
+                        out.add(info);
+                        if (out.size() <= 4) addCatalogItem(catMap, s);
+                        if (out.size() >= 16) break;
+                    }
+                }
+            }
+            return out;
+        }
+        return Collections.emptyList();
+    }
+
+    private void addCatalogItem(Map<String, IndexedCatalogItem> map, ItemStack is) {
+        if (is == null || is.getItem() == null) return;
+        int meta = is.getItemDamage();
+        if (meta == OreDictionary.WILDCARD_VALUE || meta < 0) meta = 0;
+        String reg = AeStackKeyUtil.getItemRegistryName(is.getItem());
+        if (reg == null || reg.isEmpty()) return;
+        String key = "item:" + reg + "@" + meta;
+        if (map.containsKey(key)) return;
+        int colon = reg.indexOf(':');
+        String modId = colon > 0 ? reg.substring(0, colon) : "minecraft";
+        String enName = "";
+        try {
+            ItemStack clean = new ItemStack(is.getItem(), 1, meta);
+            enName = AeStackKeyUtil.stripColor(clean.getDisplayName());
+        } catch (Throwable t) {
+            AeGuard.warnOnce(log, "catalog.itemDisp", "ItemStack.getDisplayName failed during catalog index", t);
+        }
+        if (enName == null || enName.isEmpty()) enName = reg;
+        map.put(key, new IndexedCatalogItem(key, key, enName, reg, modId, meta, "item", ""));
+    }
+
+    private AePatternInfo.StackRef toStackRefFromIndexed(IndexedStackInfo info, AssetRegistry assets) {
+        AePatternInfo.StackRef ref = new AePatternInfo.StackRef();
+        ref.key = info.key;
+        ref.iconKey = info.iconKey;
+        ref.stackType = "item";
+        ref.unit = "";
+        ref.count = info.count;
+        ref.enName = info.enName;
+        String zh = resolveLocalizedOffThread(info.iconKey, "item", info.regName, info.meta, assets);
+        ref.displayName = (zh != null && !zh.isEmpty()) ? zh : info.enName;
+        return ref;
+    }
+
+    private static String resolveLocalizedOffThread(String iconKey, String kind, String regName, int meta,
+        AssetRegistry assets) {
+        if (assets == null || iconKey == null || regName == null || regName.isEmpty()) {
+            return null;
+        }
+        assets.registerIconDescriptor(iconKey, kind, regName, meta);
+        String zh = assets.getLocalizedName(iconKey);
+        if (zh == null || zh.isEmpty()) {
+            assets.requestLocalizedName(iconKey, kind, regName, meta);
+        }
+        return zh;
     }
 
     private AePatternInfo.StackRef toPatternStackRef(IAEStack<?> stack, AssetRegistry assets) {
@@ -1275,13 +1824,14 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
         try {
             IAEStackType<?> st = stack.getStackType();
             if (st != null) {
-                typeId = normalizeTypeId(st.getId());
+                typeId = AeStackKeyUtil.normalizeTypeId(st.getId());
                 unit = st.getDisplayUnit() != null ? st.getDisplayUnit() : ("fluid".equals(typeId) ? "mB" : "");
             } else if (stack.isFluid()) {
                 typeId = "fluid";
                 unit = "mB";
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            AeGuard.warnOnce(log, "wb.stackType", "IAEStack.getStackType failed", t);
             if (stack.isFluid()) {
                 typeId = "fluid";
                 unit = "mB";
@@ -1298,42 +1848,49 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
         if (stack instanceof IAEItemStack) {
             ItemStack is = ((IAEItemStack) stack).getItemStack();
             if (is != null && is.getItem() != null) {
-                regName = getItemRegistryName(is.getItem());
+                regName = AeStackKeyUtil.getItemRegistryName(is.getItem());
                 meta = is.getItemDamage();
-                try { enName = stripColor(is.getDisplayName()); } catch (Throwable ignored) {}
+                try {
+                    enName = AeStackKeyUtil.stripColor(is.getDisplayName());
+                } catch (Throwable t) {
+                    AeGuard.warnOnce(log, "wb.patItemDisp", "ItemStack.getDisplayName failed", t);
+                }
             }
         } else if (stack instanceof IAEFluidStack) {
             iconKind = "fluid";
             FluidStack fs = ((IAEFluidStack) stack).getFluidStack();
             if (fs != null && fs.getFluid() != null) {
                 regName = fs.getFluid().getName();
-                try { enName = stripColor(fs.getLocalizedName()); } catch (Throwable ignored) {}
+                try {
+                    enName = AeStackKeyUtil.stripColor(fs.getLocalizedName());
+                } catch (Throwable t) {
+                    AeGuard.warnOnce(log, "wb.patFluidDisp", "FluidStack.getLocalizedName failed", t);
+                }
             }
         } else {
-            try { enName = stripColor(stack.getDisplayName()); } catch (Throwable ignored) {}
+            try {
+                enName = AeStackKeyUtil.stripColor(stack.getDisplayName());
+            } catch (Throwable t) {
+                AeGuard.warnOnce(log, "wb.patGenDisp", "IAEStack.getDisplayName failed", t);
+            }
             try {
                 ItemStack nei = stack.getItemStackForNEI();
                 if (nei != null && nei.getItem() != null) {
-                    regName = getItemRegistryName(nei.getItem());
+                    regName = AeStackKeyUtil.getItemRegistryName(nei.getItem());
                     meta = nei.getItemDamage();
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                AeGuard.warnOnce(log, "wb.patGenNei", "IAEStack.getItemStackForNEI failed", t);
+            }
             if (regName.isEmpty()) {
                 regName = stack.getUnlocalizedName() != null ? stack.getUnlocalizedName() : "unknown";
             }
         }
         if (enName == null || enName.isEmpty()) enName = regName;
 
-        String nbtSuffix = (stack.hasTagCompound() && stack.getTagCompound() != null)
-            ? ("#" + Integer.toHexString(stack.getTagCompound().hashCode()))
-            : "";
-        if ("fluid".equals(iconKind)) {
-            ref.key = "fluid:" + regName + nbtSuffix;
-            ref.iconKey = "fluid:" + regName;
-        } else {
-            ref.key = typeId + ":" + regName + "@" + meta + nbtSuffix;
-            ref.iconKey = "item:" + regName + "@" + meta;
-        }
+        boolean isFluid = "fluid".equals(iconKind);
+        ref.key = AeStackKeyUtil.buildStackKey(stack, typeId, regName, meta, isFluid);
+        ref.iconKey = isFluid ? ("fluid:" + regName) : ("item:" + regName + "@" + meta);
         ref.enName = enName;
         ref.displayName = enName;
         if (assets != null && regName != null && !regName.isEmpty()) {
@@ -1346,217 +1903,6 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
             }
         }
         return ref;
-    }
-
-    // ---- Internal Helpers & Lazy Caches ----
-
-    private synchronized void ensureCachesFresh() {
-        long now = System.currentTimeMillis();
-        if (cachedRecipes != null && cachedCatalog != null && (now - cacheBuiltAt) < CACHE_TTL_MS) {
-            return;
-        }
-        List<IndexedRecipe> rList = new ArrayList<IndexedRecipe>();
-        Map<String, IndexedCatalogItem> catMap = new LinkedHashMap<String, IndexedCatalogItem>();
-
-        // 1. Index all vanilla/Forge/GTNH crafting recipes (also harvests exact server-safe meta ItemStacks!)
-        @SuppressWarnings("unchecked")
-        List<IRecipe> allRecipes = CraftingManager.getInstance().getRecipeList();
-        int rid = 0;
-        if (allRecipes != null) {
-            for (IRecipe recipe : allRecipes) {
-                if (recipe == null) continue;
-                ItemStack out = null;
-                try {
-                    out = recipe.getRecipeOutput();
-                } catch (Throwable ignored) {}
-                if (out == null || out.getItem() == null || out.stackSize <= 0) continue;
-
-                addCatalogItem(catMap, out);
-                IndexedRecipe ir = extractIndexedRecipe(rid++, recipe, out, catMap);
-                if (ir != null) {
-                    rList.add(ir);
-                }
-            }
-        }
-
-        // 2. Index all registered base Items (server-safe: NEVER call @SideOnly(CLIENT) getSubItems!)
-        for (Object obj : Item.itemRegistry) {
-            if (!(obj instanceof Item)) continue;
-            Item item = (Item) obj;
-            try {
-                addCatalogItem(catMap, new ItemStack(item, 1, 0));
-            } catch (Throwable ignored) {}
-        }
-
-        // 3. Index all registered Fluids
-        Map<String, Fluid> fluids = FluidRegistry.getRegisteredFluids();
-        if (fluids != null) {
-            for (Fluid fl : fluids.values()) {
-                if (fl == null || fl.getName() == null) continue;
-                String key = "fluid:" + fl.getName();
-                if (catMap.containsKey(key)) continue;
-                IndexedCatalogItem ci = new IndexedCatalogItem();
-                ci.key = key;
-                ci.iconKey = key;
-                ci.regName = fl.getName();
-                ci.modId = "fluid";
-                ci.meta = 0;
-                ci.stackType = "fluid";
-                ci.unit = "mB";
-                try {
-                    ci.enName = stripColor(fl.getLocalizedName(new FluidStack(fl, 1000)));
-                } catch (Throwable ignored) {}
-                if (ci.enName == null || ci.enName.isEmpty()) ci.enName = fl.getName();
-                catMap.put(key, ci);
-            }
-        }
-
-        this.cachedRecipes = rList;
-        this.cachedCatalog = new ArrayList<IndexedCatalogItem>(catMap.values());
-        this.cacheBuiltAt = now;
-        if (log != null) {
-            log.info("[ext.ae] Indexed {} crafting recipes and {} catalog entries (10m TTL).",
-                Integer.valueOf(rList.size()), Integer.valueOf(catMap.size()));
-        }
-    }
-
-    @SuppressWarnings("unchecked")
-    private IndexedRecipe extractIndexedRecipe(int id, IRecipe recipe, ItemStack out,
-        Map<String, IndexedCatalogItem> catMap) {
-        List<ItemStack>[] slots = new List[9];
-        boolean shapeless = false;
-        int w = 3;
-        int h = 3;
-
-        if (recipe instanceof ShapedRecipes) {
-            ShapedRecipes sr = (ShapedRecipes) recipe;
-            w = sr.recipeWidth;
-            h = sr.recipeHeight;
-            if (w <= 0 || h <= 0 || w > 3 || h > 3 || sr.recipeItems == null) return null;
-            for (int y = 0; y < h; y++) {
-                for (int x = 0; x < w; x++) {
-                    int src = y * w + x;
-                    if (src < sr.recipeItems.length && sr.recipeItems[src] != null) {
-                        ItemStack s = sr.recipeItems[src];
-                        slots[y * 3 + x] = Collections.singletonList(s);
-                        addCatalogItem(catMap, s);
-                    }
-                }
-            }
-        } else if (recipe instanceof ShapelessRecipes) {
-            shapeless = true;
-            ShapelessRecipes sl = (ShapelessRecipes) recipe;
-            if (sl.recipeItems == null || sl.recipeItems.isEmpty() || sl.recipeItems.size() > 9) return null;
-            for (int i = 0; i < sl.recipeItems.size(); i++) {
-                Object o = sl.recipeItems.get(i);
-                if (o instanceof ItemStack) {
-                    ItemStack s = (ItemStack) o;
-                    slots[i] = Collections.singletonList(s);
-                    addCatalogItem(catMap, s);
-                }
-            }
-        } else if (recipe instanceof ShapedOreRecipe) {
-            ShapedOreRecipe sor = (ShapedOreRecipe) recipe;
-            Object[] input = sor.getInput();
-            if (input == null || input.length == 0 || input.length > 9) return null;
-            w = readIntField(sor, "width", 3);
-            h = readIntField(sor, "height", 3);
-            if (w <= 0 || h <= 0 || w > 3 || h > 3) return null;
-            for (int y = 0; y < h; y++) {
-                for (int x = 0; x < w; x++) {
-                    int src = y * w + x;
-                    if (src < input.length && input[src] != null) {
-                        List<ItemStack> cands = expandOreInput(input[src], catMap);
-                        if (!cands.isEmpty()) slots[y * 3 + x] = cands;
-                    }
-                }
-            }
-        } else if (recipe instanceof ShapelessOreRecipe) {
-            shapeless = true;
-            ShapelessOreRecipe slor = (ShapelessOreRecipe) recipe;
-            List<Object> input = slor.getInput();
-            if (input == null || input.isEmpty() || input.size() > 9) return null;
-            for (int i = 0; i < input.size(); i++) {
-                List<ItemStack> cands = expandOreInput(input.get(i), catMap);
-                if (!cands.isEmpty()) slots[i] = cands;
-            }
-        } else {
-            return null;
-        }
-
-        boolean any = false;
-        for (int i = 0; i < 9; i++) {
-            if (slots[i] != null && !slots[i].isEmpty()) {
-                any = true;
-                break;
-            }
-        }
-        if (!any) return null;
-
-        IndexedRecipe ir = new IndexedRecipe();
-        ir.id = id;
-        ir.output = out.copy();
-        ir.shapeless = shapeless;
-        ir.width = w;
-        ir.height = h;
-        ir.slotCandidates = slots;
-        ir.outRegName = getItemRegistryName(out.getItem());
-        int meta = out.getItemDamage() == OreDictionary.WILDCARD_VALUE ? 0 : out.getItemDamage();
-        ir.outIconKey = "item:" + ir.outRegName + "@" + meta;
-        ir.outKey = ir.outIconKey;
-        try {
-            ir.outEnName = stripColor(out.getDisplayName());
-        } catch (Throwable ignored) {}
-        if (ir.outEnName == null || ir.outEnName.isEmpty()) ir.outEnName = ir.outRegName;
-        return ir;
-    }
-
-    private List<ItemStack> expandOreInput(Object obj, Map<String, IndexedCatalogItem> catMap) {
-        if (obj instanceof ItemStack) {
-            ItemStack s = (ItemStack) obj;
-            if (s.getItem() != null) {
-                addCatalogItem(catMap, s);
-                return Collections.singletonList(s);
-            }
-        } else if (obj instanceof List) {
-            List<?> raw = (List<?>) obj;
-            List<ItemStack> out = new ArrayList<ItemStack>(Math.min(raw.size(), 16));
-            for (Object e : raw) {
-                if (e instanceof ItemStack && ((ItemStack) e).getItem() != null) {
-                    ItemStack s = (ItemStack) e;
-                    out.add(s);
-                    if (out.size() <= 4) addCatalogItem(catMap, s);
-                    if (out.size() >= 16) break;
-                }
-            }
-            return out;
-        }
-        return Collections.emptyList();
-    }
-
-    private void addCatalogItem(Map<String, IndexedCatalogItem> map, ItemStack is) {
-        if (is == null || is.getItem() == null) return;
-        int meta = is.getItemDamage();
-        if (meta == OreDictionary.WILDCARD_VALUE || meta < 0) meta = 0;
-        String reg = getItemRegistryName(is.getItem());
-        if (reg == null || reg.isEmpty()) return;
-        String key = "item:" + reg + "@" + meta;
-        if (map.containsKey(key)) return;
-        IndexedCatalogItem ci = new IndexedCatalogItem();
-        ci.key = key;
-        ci.iconKey = key;
-        ci.regName = reg;
-        ci.meta = meta;
-        ci.stackType = "item";
-        ci.unit = "";
-        int colon = reg.indexOf(':');
-        ci.modId = colon > 0 ? reg.substring(0, colon) : "minecraft";
-        try {
-            ItemStack clean = new ItemStack(is.getItem(), 1, meta);
-            ci.enName = stripColor(clean.getDisplayName());
-        } catch (Throwable ignored) {}
-        if (ci.enName == null || ci.enName.isEmpty()) ci.enName = reg;
-        map.put(key, ci);
     }
 
     private AeCatalogEntry catalogFromAeStack(IAEStack<?> stack, String typeId, AssetRegistry assets) {
@@ -1572,36 +1918,37 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
         if (stack instanceof IAEItemStack) {
             ItemStack is = ((IAEItemStack) stack).getItemStack();
             if (is == null || is.getItem() == null) return null;
-            reg = getItemRegistryName(is.getItem());
+            reg = AeStackKeyUtil.getItemRegistryName(is.getItem());
             meta = is.getItemDamage();
-            try { en = stripColor(is.getDisplayName()); } catch (Throwable ignored) {}
+            try {
+                en = AeStackKeyUtil.stripColor(is.getDisplayName());
+            } catch (Throwable t) {
+                AeGuard.warnOnce(log, "wb.catItemDisp", "ItemStack.getDisplayName failed", t);
+            }
         } else if (stack instanceof IAEFluidStack) {
             kind = "fluid";
             FluidStack fs = ((IAEFluidStack) stack).getFluidStack();
             if (fs == null || fs.getFluid() == null) return null;
             reg = fs.getFluid().getName();
-            try { en = stripColor(fs.getLocalizedName()); } catch (Throwable ignored) {}
+            try {
+                en = AeStackKeyUtil.stripColor(fs.getLocalizedName());
+            } catch (Throwable t) {
+                AeGuard.warnOnce(log, "wb.catFluidDisp", "FluidStack.getLocalizedName failed", t);
+            }
         } else {
             return null;
         }
         if (en == null || en.isEmpty()) en = reg;
 
-        String nbtSuffix = (stack.hasTagCompound() && stack.getTagCompound() != null)
-            ? ("#" + Integer.toHexString(stack.getTagCompound().hashCode()))
-            : "";
+        boolean isFluid = "fluid".equals(kind);
         ce.regName = reg;
         ce.meta = meta;
         ce.enName = en;
         ce.displayName = en;
         int colon = reg.indexOf(':');
-        ce.modId = "fluid".equals(kind) ? "fluid" : (colon > 0 ? reg.substring(0, colon) : "minecraft");
-        if ("fluid".equals(kind)) {
-            ce.key = "fluid:" + reg + nbtSuffix;
-            ce.iconKey = "fluid:" + reg;
-        } else {
-            ce.key = "item:" + reg + "@" + meta + nbtSuffix;
-            ce.iconKey = "item:" + reg + "@" + meta;
-        }
+        ce.modId = isFluid ? "fluid" : (colon > 0 ? reg.substring(0, colon) : "minecraft");
+        ce.key = AeStackKeyUtil.buildStackKey(stack, typeId, reg, meta, isFluid);
+        ce.iconKey = isFluid ? ("fluid:" + reg) : ("item:" + reg + "@" + meta);
         if (assets != null && !reg.isEmpty()) {
             assets.registerIconDescriptor(ce.iconKey, kind, reg, meta);
             String zh = assets.getLocalizedName(ce.iconKey);
@@ -1628,7 +1975,7 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
             int x = loc != null ? loc.x : 0;
             int y = loc != null ? loc.y : 0;
             int z = loc != null ? loc.z : 0;
-            int side = extractPartSide(host);
+            int side = AeStackKeyUtil.extractPartSide(host);
             String id = dim + ":" + x + ":" + y + ":" + z + ":" + side;
             if (wanted.equals(id)) {
                 return iv;
@@ -1637,10 +1984,12 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
         return null;
     }
 
-    private static int findFirstEmptySlot(IInventory inv) {
+    private static int findFirstEmptySlot(IInventory inv, ItemStack candidate) {
         int size = inv.getSizeInventory();
         for (int i = 0; i < size; i++) {
-            if (inv.getStackInSlot(i) == null) return i;
+            if (inv.getStackInSlot(i) == null && (candidate == null || inv.isItemValidForSlot(i, candidate))) {
+                return i;
+            }
         }
         return -1;
     }
@@ -1653,7 +2002,8 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
             ItemStack blank = AEApi.instance().definitions().materials().blankPattern().maybeStack(1).orNull();
             if (blank == null) return 0L;
             return findItemCount(itemMon, AEApi.instance().storage().createItemStack(blank));
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            AeGuard.warnOnce(log, "wb.blankCount", "Failed counting blank patterns", t);
             return 0L;
         }
     }
@@ -1662,7 +2012,7 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
     private IMEMonitor<IAEItemStack> getItemMonitor(IStorageGrid sg) {
         if (sg == null) return null;
         for (IAEStackType<?> st : AEStackTypeRegistry.getSortedTypes()) {
-            if (st != null && "item".equals(normalizeTypeId(st.getId()))) {
+            if (st != null && "item".equals(AeStackKeyUtil.normalizeTypeId(st.getId()))) {
                 IMEMonitor mon = sg.getMEMonitor(st);
                 if (mon != null) return (IMEMonitor<IAEItemStack>) mon;
             }
@@ -1674,7 +2024,7 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
     private IMEMonitor<IAEFluidStack> getFluidMonitor(IStorageGrid sg) {
         if (sg == null) return null;
         for (IAEStackType<?> st : AEStackTypeRegistry.getSortedTypes()) {
-            if (st != null && "fluid".equals(normalizeTypeId(st.getId()))) {
+            if (st != null && "fluid".equals(AeStackKeyUtil.normalizeTypeId(st.getId()))) {
                 IMEMonitor mon = sg.getMEMonitor(st);
                 if (mon != null) return (IMEMonitor<IAEFluidStack>) mon;
             }
@@ -1688,77 +2038,67 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
         return found != null ? Math.max(0L, found.getStackSize()) : 0L;
     }
 
-    private Map<String, IAEItemStack> buildMeStockLookup(IMEMonitor<IAEItemStack> mon) {
-        Map<String, IAEItemStack> map = new HashMap<String, IAEItemStack>();
-        if (mon == null || mon.getStorageList() == null) return map;
-        for (IAEItemStack st : mon.getStorageList()) {
-            if (st == null || st.getStackSize() <= 0L) continue;
-            ItemStack is = st.getItemStack();
-            if (is == null || is.getItem() == null) continue;
-            String ik = buildIconKey(is);
-            IAEItemStack prev = map.get(ik);
-            if (prev == null || st.getStackSize() > prev.getStackSize()) {
-                map.put(ik, st);
-            }
-        }
-        return map;
-    }
-
-    private IAEStack<?> resolveAnyStack(IStorageGrid sg, String key, long count) {
+    private IAEStack<?> resolveAnyStack(IStorageGrid sg, String key, long count, boolean strictHash) {
         if (key == null || key.trim().isEmpty()) return null;
         String clean = key.trim();
+        long safeCount = Math.max(1L, count);
         if (clean.startsWith("fluid:")) {
             String rest = clean.substring("fluid:".length());
             int hash = rest.indexOf('#');
             String fluidName = hash >= 0 ? rest.substring(0, hash) : rest;
-            // Check ME fluid storage first for exact NBT match
             IMEMonitor<IAEFluidStack> fMon = getFluidMonitor(sg);
             if (fMon != null && fMon.getStorageList() != null) {
                 for (IAEFluidStack fs : fMon.getStorageList()) {
                     if (fs == null || fs.getFluid() == null) continue;
-                    String fk = "fluid:" + fs.getFluid().getName()
-                        + (fs.hasTagCompound() && fs.getTagCompound() != null ? "#" + Integer.toHexString(fs.getTagCompound().hashCode()) : "");
+                    String fk = AeStackKeyUtil.buildFluidKey(fs);
                     if (clean.equals(fk)) {
                         IAEFluidStack copy = fs.copy();
-                        copy.setStackSize(Math.max(1L, count));
+                        copy.setStackSize(safeCount);
                         return copy;
                     }
                 }
             }
+            if (strictHash && hash >= 0) {
+                return null; // Never strip #hash silently in strict transfer mode!
+            }
             Fluid fluid = FluidRegistry.getFluid(fluidName);
             if (fluid == null) return null;
             IAEFluidStack aeFluid = AEApi.instance().storage().createFluidStack(new FluidStack(fluid, 1));
-            if (aeFluid != null) aeFluid.setStackSize(Math.max(1L, count));
+            if (aeFluid != null) aeFluid.setStackSize(safeCount);
             return aeFluid;
         }
-        IAEItemStack aeItem = resolveItemStack(getItemMonitor(sg), clean);
+        IAEItemStack aeItem = resolveItemStack(getItemMonitor(sg), clean, strictHash);
         if (aeItem != null) {
             aeItem = aeItem.copy();
-            aeItem.setStackSize(Math.max(1L, count));
+            aeItem.setStackSize(safeCount);
         }
         return aeItem;
     }
 
-    private IAEItemStack resolveItemStack(IMEMonitor<IAEItemStack> mon, String key) {
+    private IAEItemStack resolveItemStack(IMEMonitor<IAEItemStack> mon, String key, boolean strictHash) {
         if (key == null || key.trim().isEmpty()) return null;
         String wanted = key.trim();
+        boolean hasHash = wanted.indexOf('#') >= 0;
         IAEItemStack iconFallback = null;
         // 1. Check ME storage first (preserves exact NBT for GT tools/circuits/cells!)
         if (mon != null && mon.getStorageList() != null) {
             for (IAEItemStack st : mon.getStorageList()) {
                 if (st == null) continue;
-                String full = buildItemKey(st);
+                String full = AeStackKeyUtil.buildItemKey(st);
                 if (wanted.equals(full)) {
                     return st.copy();
                 }
-                if (iconFallback == null && full.startsWith(wanted + "#")) {
+                if (!hasHash && iconFallback == null && full.startsWith(wanted + "#")) {
                     iconFallback = st.copy();
                 }
             }
         }
+        if (hasHash && strictHash) {
+            return null; // Never silently strip #hash when exact NBT could not be matched in storage!
+        }
         if (iconFallback != null) return iconFallback;
 
-        // 2. Fallback: construct from registry ("item:modid:name@meta")
+        // 2. Construct from registry ("item:modid:name@meta")
         String body = wanted.startsWith("item:") ? wanted.substring("item:".length()) : wanted;
         int hash = body.indexOf('#');
         if (hash >= 0) body = body.substring(0, hash);
@@ -1792,16 +2132,13 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
     private AePatternInfo.StackRef toStackRef(ItemStack is, AssetRegistry assets) {
         AePatternInfo.StackRef ref = new AePatternInfo.StackRef();
         int meta = is.getItemDamage() == OreDictionary.WILDCARD_VALUE ? 0 : is.getItemDamage();
-        String reg = getItemRegistryName(is.getItem());
-        String nbtSuffix = (is.hasTagCompound() && is.getTagCompound() != null)
-            ? ("#" + Integer.toHexString(is.getTagCompound().hashCode()))
-            : "";
-        ref.key = "item:" + reg + "@" + meta + nbtSuffix;
+        String reg = AeStackKeyUtil.getItemRegistryName(is.getItem());
+        ref.key = "item:" + reg + "@" + meta + AeStackKeyUtil.nbtSuffix(is);
         ref.iconKey = "item:" + reg + "@" + meta;
         ref.stackType = "item";
         ref.unit = "";
         ref.count = Math.max(1L, is.stackSize);
-        StackMeta sm = describeItemStack(is, ref.key, assets);
+        StackMeta sm = describeItemStack(is, assets);
         ref.displayName = sm.displayName;
         ref.enName = sm.enName;
         return ref;
@@ -1813,15 +2150,17 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
         String iconKey;
     }
 
-    private StackMeta describeItemStack(ItemStack is, String key, AssetRegistry assets) {
+    private StackMeta describeItemStack(ItemStack is, AssetRegistry assets) {
         StackMeta m = new StackMeta();
         int meta = is.getItemDamage() == OreDictionary.WILDCARD_VALUE ? 0 : is.getItemDamage();
-        String reg = getItemRegistryName(is.getItem());
+        String reg = AeStackKeyUtil.getItemRegistryName(is.getItem());
         m.iconKey = "item:" + reg + "@" + meta;
         String en = "";
         try {
-            en = stripColor(is.getDisplayName());
-        } catch (Throwable ignored) {}
+            en = AeStackKeyUtil.stripColor(is.getDisplayName());
+        } catch (Throwable t) {
+            AeGuard.warnOnce(log, "wb.descDisp", "ItemStack.getDisplayName failed", t);
+        }
         if (en == null || en.isEmpty()) en = reg;
         m.enName = en;
         m.displayName = en;
@@ -1837,21 +2176,6 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
         return m;
     }
 
-    private static String buildItemKey(IAEItemStack st) {
-        ItemStack is = st.getItemStack();
-        String reg = (is != null && is.getItem() != null) ? getItemRegistryName(is.getItem()) : "unknown:item";
-        int meta = is != null ? is.getItemDamage() : 0;
-        String nbtSuffix = (st.hasTagCompound() && st.getTagCompound() != null)
-            ? ("#" + Integer.toHexString(st.getTagCompound().hashCode()))
-            : "";
-        return "item:" + reg + "@" + meta + nbtSuffix;
-    }
-
-    private static String buildIconKey(ItemStack is) {
-        int meta = is.getItemDamage() == OreDictionary.WILDCARD_VALUE ? 0 : is.getItemDamage();
-        return "item:" + getItemRegistryName(is.getItem()) + "@" + meta;
-    }
-
     private static boolean matchesCatalogQuery(AeCatalogEntry ce, String q) {
         return containsLower(ce.displayName, q) || containsLower(ce.enName, q)
             || containsLower(ce.regName, q) || containsLower(ce.modId, q);
@@ -1861,174 +2185,15 @@ public final class Ae2_9x_WorkbenchBridge implements AeWorkbenchBridge {
         return s != null && s.toLowerCase(Locale.ROOT).contains(q);
     }
 
-    private static int readIntField(Object obj, String fieldName, int def) {
+    private int readIntField(Object obj, String fieldName, int def) {
         try {
-            Field f = obj.getClass().getDeclaredField(fieldName);
-            f.setAccessible(true);
-            return f.getInt(obj);
-        } catch (Throwable ignored) {
-            return def;
-        }
-    }
-
-    private static String normalizeTypeId(String raw) {
-        if (raw == null) return "item";
-        String lower = raw.trim().toLowerCase(Locale.ROOT);
-        if (lower.contains("item")) return "item";
-        if (lower.contains("fluid")) return "fluid";
-        if (lower.contains("essentia")) return "essentia";
-        return lower;
-    }
-
-    private static String getItemRegistryName(Item item) {
-        try {
-            GameRegistry.UniqueIdentifier uid = GameRegistry.findUniqueIdentifierFor(item);
-            if (uid != null) {
-                return uid.modId + ":" + uid.name;
+            Field f = ExtReflectUtil.findField(obj.getClass(), fieldName);
+            if (f != null) {
+                return f.getInt(obj);
             }
-        } catch (Throwable ignored) {}
-        String name = Item.itemRegistry.getNameForObject(item);
-        return name != null ? name : "unknown:item";
-    }
-
-    private static int extractPartSide(Object host) {
-        if (host == null) return -1;
-        try {
-            Object side = host.getClass().getMethod("getSide").invoke(host);
-            if (side instanceof net.minecraftforge.common.util.ForgeDirection) {
-                return ((net.minecraftforge.common.util.ForgeDirection) side).ordinal();
-            }
-        } catch (Throwable ignored) {}
-        return -1;
-    }
-
-    @Override
-    public Map<String, Object> transferStorageOnMainThread(String bridgeId, String action, String key, long count,
-        String nbtBase64) {
-        Map<String, Object> out = new LinkedHashMap<String, Object>();
-        if (count <= 0L) {
-            out.put("ok", Boolean.TRUE);
-            out.put("transferred", Long.valueOf(0L));
-            out.put("remaining", Long.valueOf(0L));
-            return out;
+        } catch (Throwable t) {
+            AeGuard.warnOnce(log, "wb.intField." + fieldName, "Reading ShapedOreRecipe field failed", t);
         }
-        String targetBridge = bridgeId;
-        if (targetBridge == null || targetBridge.trim().isEmpty()) {
-            for (AeNetworkAnchor b : BridgeAnchorRegistry.listAll()) {
-                if (b != null && b.isBridgeActive() && b.getActiveGrid() != null) {
-                    targetBridge = b.getBridgeId();
-                    break;
-                }
-            }
-        }
-        AeNetworkAnchor te = requireActiveBridge(targetBridge);
-        IGrid grid = te.getActiveGrid();
-        IStorageGrid sg = grid.getCache(IStorageGrid.class);
-        if (sg == null) {
-            out.put("ok", Boolean.FALSE);
-            out.put("transferred", Long.valueOf(0L));
-            out.put("remaining", Long.valueOf(count));
-            out.put("message", "AE2 存储网格不可用");
-            return out;
-        }
-        appeng.api.networking.security.BaseActionSource src = te.getActionSource();
-        Actionable mode = "simulate_inject".equalsIgnoreCase(action) ? Actionable.SIMULATE : Actionable.MODULATE;
-
-        if (key != null && key.trim().startsWith("fluid:")) {
-            IMEMonitor<IAEFluidStack> fMon = getFluidMonitor(sg);
-            IAEStack<?> resolved = resolveAnyStack(sg, key, count);
-            if (fMon == null || !(resolved instanceof IAEFluidStack)) {
-                out.put("ok", Boolean.FALSE);
-                out.put("transferred", Long.valueOf(0L));
-                out.put("remaining", Long.valueOf(count));
-                out.put("message", "无法解析流体或 AE2 流体存储不可用: " + key);
-                return out;
-            }
-            IAEFluidStack req = ((IAEFluidStack) resolved).copy();
-            req.setStackSize(count);
-            if ("extract".equalsIgnoreCase(action)) {
-                IAEFluidStack got = fMon.extractItems(req, Actionable.MODULATE, src);
-                long moved = got != null ? got.getStackSize() : 0L;
-                out.put("ok", Boolean.valueOf(moved > 0L));
-                out.put("transferred", Long.valueOf(moved));
-                out.put("remaining", Long.valueOf(Math.max(0L, count - moved)));
-                return out;
-            }
-            IAEFluidStack leftover = fMon.injectItems(req, mode, src);
-            long rem = leftover != null ? leftover.getStackSize() : 0L;
-            long moved = Math.max(0L, count - rem);
-            out.put("ok", Boolean.valueOf(rem == 0L));
-            out.put("transferred", Long.valueOf(moved));
-            out.put("remaining", Long.valueOf(rem));
-            return out;
-        }
-
-        IMEMonitor<IAEItemStack> iMon = getItemMonitor(sg);
-        if (iMon == null) {
-            out.put("ok", Boolean.FALSE);
-            out.put("transferred", Long.valueOf(0L));
-            out.put("remaining", Long.valueOf(count));
-            out.put("message", "AE2 物品存储不可用");
-            return out;
-        }
-        IAEItemStack req = null;
-        if (nbtBase64 != null && !nbtBase64.trim().isEmpty()) {
-            try {
-                byte[] bytes = java.util.Base64.getDecoder().decode(nbtBase64.trim());
-                NBTTagCompound tag = net.minecraft.nbt.CompressedStreamTools.readCompressed(new java.io.ByteArrayInputStream(bytes));
-                ItemStack exact = ItemStack.loadItemStackFromNBT(tag);
-                if (exact != null) {
-                    req = AEApi.instance().storage().createItemStack(exact);
-                }
-            } catch (Exception ignored) {}
-        }
-        if (req == null) {
-            req = resolveItemStack(iMon, key);
-        }
-        if (req == null) {
-            out.put("ok", Boolean.FALSE);
-            out.put("transferred", Long.valueOf(0L));
-            out.put("remaining", Long.valueOf(count));
-            out.put("message", "无法解析物品: " + key);
-            return out;
-        }
-        req = req.copy();
-        req.setStackSize(count);
-
-        if ("extract".equalsIgnoreCase(action)) {
-            IAEItemStack got = iMon.extractItems(req, Actionable.MODULATE, src);
-            long moved = got != null ? got.getStackSize() : 0L;
-            out.put("ok", Boolean.valueOf(moved > 0L));
-            out.put("transferred", Long.valueOf(moved));
-            out.put("remaining", Long.valueOf(Math.max(0L, count - moved)));
-            if (got != null && got.getItemStack() != null) {
-                try {
-                    NBTTagCompound tag = new NBTTagCompound();
-                    ItemStack one = got.getItemStack().copy();
-                    one.stackSize = 1;
-                    one.writeToNBT(tag);
-                    java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
-                    net.minecraft.nbt.CompressedStreamTools.writeCompressed(tag, bos);
-                    out.put("nbtBase64", java.util.Base64.getEncoder().encodeToString(bos.toByteArray()));
-                } catch (Exception ignored) {}
-            }
-            return out;
-        }
-
-        IAEItemStack leftover = iMon.injectItems(req, mode, src);
-        long rem = leftover != null ? leftover.getStackSize() : 0L;
-        long moved = Math.max(0L, count - rem);
-        out.put("ok", Boolean.valueOf(rem == 0L));
-        out.put("transferred", Long.valueOf(moved));
-        out.put("remaining", Long.valueOf(rem));
-        return out;
-    }
-
-    private static String safeString(String s) {
-        return s == null ? "" : s;
-    }
-
-    private static String stripColor(String s) {
-        return s == null ? "" : MC_COLOR.matcher(s).replaceAll("");
+        return def;
     }
 }

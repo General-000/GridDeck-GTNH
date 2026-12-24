@@ -95,7 +95,14 @@ public class ItemScoutDrone extends Item {
     @Override
     public boolean onItemUse(ItemStack stack, EntityPlayer player, World world, int x, int y, int z,
         int side, float hitX, float hitY, float hitZ) {
-        if (world.isRemote) return true;
+        if (world.isRemote || player == null || stack == null || stack.stackSize <= 0) return true;
+
+        String ownerName = player.getCommandSenderName();
+        String quotaErr = DroneSaveIndex.checkSpawnQuota(ownerName);
+        if (quotaErr != null) {
+            player.addChatMessage(new ChatComponentText("\u00A7c[GridDeck] 无法部署无人机：" + quotaErr));
+            return false;
+        }
 
         double sx = x + 0.5D;
         double sy = y + 1.5D;
@@ -111,16 +118,19 @@ public class ItemScoutDrone extends Item {
             if (tag.hasKey("GridDeckDroneName")) name = tag.getString("GridDeckDroneName");
             if (tag.hasKey("GridDeckEnergy")) energy = tag.getInteger("GridDeckEnergy");
         }
-        // Prevent duplicate live ID from creative middle-click copy
-        if (id != null && !id.isEmpty() && DroneSaveIndex.getLive(id) != null) {
-            id = DroneSaveIndex.newDroneId();
+        // Prevent duplicate live/persisted/tombstoned ID collision (e.g. creative copy or recalled tombstone)
+        if (id == null || id.isEmpty() || DroneSaveIndex.hasIdConflict(id)) {
+            id = DroneSaveIndex.newDroneId("drn");
         }
 
         EntityScoutDrone drone = new EntityScoutDrone(world);
         drone.setPosition(sx, sy, sz);
         int dim = world.provider != null ? world.provider.dimensionId : 0;
-        drone.initializeNew(id, name, player.getCommandSenderName(), tier, energy, dim, sx, sy, sz);
-        world.spawnEntityInWorld(drone);
+        drone.initializeNew(id, name, ownerName, tier, energy, dim, sx, sy, sz);
+        if (!world.spawnEntityInWorld(drone)) {
+            player.addChatMessage(new ChatComponentText("\u00A7e[GridDeck] 世界或保护插件拒绝生成无人机实体，未消耗物品"));
+            return false;
+        }
         DroneSaveIndex.registerLive(drone);
         DroneSaveIndex.updateSnapshot(drone, true);
 

@@ -23,13 +23,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import net.minecraft.command.ICommandSender;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.item.ItemStack;
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.util.ChatComponentText;
-import net.minecraft.util.ChunkCoordinates;
-import net.minecraft.util.IChatComponent;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldSavedData;
 import net.minecraft.world.WorldServer;
@@ -38,10 +34,11 @@ import net.minecraftforge.fluids.FluidStack;
 
 import org.apache.logging.log4j.Logger;
 
+import com.general000.griddeck.core.util.ExtCommandUtil;
+import com.general000.griddeck.core.util.ExtReflectUtil;
 import com.mojang.authlib.GameProfile;
 
 import cpw.mods.fml.common.Loader;
-import cpw.mods.fml.common.ModContainer;
 
 /**
  * Pure-reflection bridge for GTSWN ({@code gtswn-v2.1.45.jar}, Forge modid {@code "gtswn"}).
@@ -183,21 +180,14 @@ public final class GtswnReflectBridge implements GtswnBridge {
     }
 
     public static String detectGtswnModVersion() {
-        try {
-            Loader loader = Loader.instance();
-            if (loader != null) {
-                Map<String, ModContainer> mods = loader.getIndexedModList();
-                if (mods != null) {
-                    ModContainer mc = mods.get(MOD_ID);
-                    if (mc != null && mc.getVersion() != null && !mc.getVersion().trim().isEmpty()) {
-                        return mc.getVersion().trim();
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
+        String ver = ExtReflectUtil.detectModVersion(MOD_ID);
+        if (ver != null && !ver.isEmpty()) {
+            return ver;
+        }
         try {
             return Loader.isModLoaded(MOD_ID) ? "unknown" : "not_loaded";
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return "not_loaded";
         }
     }
@@ -348,6 +338,7 @@ public final class GtswnReflectBridge implements GtswnBridge {
             String name = firstNonEmpty(
                 extractString(readMember(obj, "name", "displayName", "label", "profileName", "ownerName")),
                 id);
+            String owner = extractString(readMember(obj, "ownerName", "owner", "playerName"));
             String uuidStr = extractUuidString(
                 readMember(obj, "uuid", "networkUuid", "ownerUuid", "playerUuid", "id"),
                 ke.key);
@@ -357,6 +348,7 @@ public final class GtswnReflectBridge implements GtswnBridge {
 
             prof.put("id", id);
             prof.put("name", name);
+            prof.put("owner", owner);
             prof.put("uuid", uuidStr);
             prof.put("enabled", Boolean.valueOf(enabled));
             prof.put("euStored", euStored);
@@ -467,25 +459,48 @@ public final class GtswnReflectBridge implements GtswnBridge {
 
             // Some stores nest a per-owner or per-dimension map inside the top-level map
             if (entry instanceof Map || entry instanceof Collection) {
+                String parentOwnerHint = extractOwnerHint(ke.key);
                 List<KeyedEntry> nested = extractEntries(entry, scanCap - out.size());
                 for (int j = 0; j < nested.size() && out.size() < scanCap; j++) {
                     KeyedEntry sub = nested.get(j);
                     if (sub.value != null && !isPrimitiveLike(sub.value)) {
-                        mergeDeviceEntry(sub.value, sub.key, out);
+                        mergeDeviceEntry(sub.value, sub.key, parentOwnerHint, out);
                     }
                 }
                 continue;
             }
-            mergeDeviceEntry(entry, ke.key, out);
+            mergeDeviceEntry(entry, ke.key, "", out);
         }
     }
 
-    private void mergeDeviceEntry(Object obj, Object mapKey, Map<String, Map<String, Object>> out) {
+    private static String extractOwnerHint(Object key) {
+        if (key == null) return "";
+        if (key instanceof CharSequence) {
+            String s = key.toString().trim();
+            if (!s.isEmpty() && !COORD_THREE_PATTERN.matcher(s).find() && parseOptInt(s) == null) {
+                return s;
+            }
+        }
+        return "";
+    }
+
+    private static Integer parseOptInt(String s) {
+        try {
+            return Integer.valueOf(Integer.parseInt(s));
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    private void mergeDeviceEntry(Object obj, Object mapKey, String parentOwnerHint, Map<String, Map<String, Object>> out) {
         Coords c = extractCoords(obj, mapKey);
         String name = firstNonEmpty(
             extractString(readMember(obj,
                 "name", "displayName", "customName", "machineName", "localName", "label", "title")),
             "");
+        String owner = firstNonEmpty(
+            extractString(readMember(obj, "ownerName", "owner", "playerName", "ownerUuid")),
+            parentOwnerHint);
         int metaTileId = extractInt(
             readMember(obj, "metaTileId", "mteId", "metaId", "machineId", "tileId", "metaTileID"), 0);
 
@@ -531,6 +546,9 @@ public final class GtswnReflectBridge implements GtswnBridge {
             if (isEmptyStr(existing.get("linkNodeType")) && !linkNodeType.isEmpty()) {
                 existing.put("linkNodeType", linkNodeType);
             }
+            if (isEmptyStr(existing.get("owner")) && !owner.isEmpty()) {
+                existing.put("owner", owner);
+            }
             if (favorite) existing.put("favorite", Boolean.TRUE);
             if (!tags.isEmpty()) {
                 @SuppressWarnings("unchecked")
@@ -544,6 +562,7 @@ public final class GtswnReflectBridge implements GtswnBridge {
 
         Map<String, Object> row = new LinkedHashMap<String, Object>();
         row.put("name", name);
+        row.put("owner", owner);
         row.put("metaTileId", Integer.valueOf(metaTileId));
         row.put("dim", Integer.valueOf(c.dim));
         row.put("x", Integer.valueOf(c.x));
@@ -730,18 +749,22 @@ public final class GtswnReflectBridge implements GtswnBridge {
             return null;
         }
         try {
+            // Never trigger implicit chunk loading: require loaded dimension & chunk before assemble
+            WorldServer ws = getWorldByDimSafe(server, dim);
+            if (ws == null || !ws.blockExists(x, y, z)) {
+                return null;
+            }
             if (mQuantumAssembleInt4 != null) {
                 return unwrapOptional(mQuantumAssembleInt4.invoke(
                     null, Integer.valueOf(dim), Integer.valueOf(x), Integer.valueOf(y), Integer.valueOf(z)));
             }
-            if (mQuantumAssembleWorldInt3 != null && server != null) {
-                WorldServer ws = getWorldByDimSafe(server, dim);
-                if (ws != null && ws.blockExists(x, y, z)) {
-                    return unwrapOptional(mQuantumAssembleWorldInt3.invoke(
-                        null, ws, Integer.valueOf(x), Integer.valueOf(y), Integer.valueOf(z)));
-                }
+            if (mQuantumAssembleWorldInt3 != null) {
+                return unwrapOptional(mQuantumAssembleWorldInt3.invoke(
+                    null, ws, Integer.valueOf(x), Integer.valueOf(y), Integer.valueOf(z)));
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
         return null;
     }
 
@@ -899,12 +922,11 @@ public final class GtswnReflectBridge implements GtswnBridge {
 
         MinecraftServer server = getServerSafe();
         if (server == null) {
-            fallbackSafetyEnabled = enabled;
-            res.put("ok", Boolean.TRUE);
-            res.put("enabled", Boolean.valueOf(enabled));
+            res.put("ok", Boolean.FALSE);
+            res.put("enabled", Boolean.valueOf(previous));
             res.put("fallback", Boolean.TRUE);
-            res.put("method", "fallback");
-            res.put("message", "Server offline/fallback mode; updated local quantum safety state");
+            res.put("method", "unavailable");
+            res.put("message", "MinecraftServer unavailable; cannot modify GTSWN quantum safety");
             return res;
         }
 
@@ -1060,55 +1082,12 @@ public final class GtswnReflectBridge implements GtswnBridge {
     }
 
     private CommandCapture executeServerCommand(MinecraftServer server, final String actor, String command) {
-        final List<String> lines = new ArrayList<String>();
-        final WorldServer overworld = getOverworldSafe(server);
-        ICommandSender sender = new ICommandSender() {
-            @Override
-            public String getCommandSenderName() {
-                return "GridDeck:" + actor;
-            }
-
-            @Override
-            public IChatComponent func_145748_c_() {
-                return new ChatComponentText(getCommandSenderName());
-            }
-
-            @Override
-            public void addChatMessage(IChatComponent component) {
-                if (component != null && lines.size() < 20) {
-                    String txt = component.getUnformattedText();
-                    if (txt != null && !txt.trim().isEmpty()) {
-                        lines.add(txt.trim());
-                    }
-                }
-            }
-
-            @Override
-            public boolean canCommandSenderUseCommand(int permLevel, String cmdName) {
-                return true;
-            }
-
-            @Override
-            public ChunkCoordinates getPlayerCoordinates() {
-                return new ChunkCoordinates(0, 64, 0);
-            }
-
-            @Override
-            public World getEntityWorld() {
-                return overworld;
-            }
-        };
-
-        try {
-            int count = server.getCommandManager().executeCommand(sender, command);
-            String joined = joinStrings(lines, " | ");
-            String lower = joined.toLowerCase(Locale.ROOT);
-            boolean unknown = lower.contains("unknown command") || lower.contains("commands.generic.notfound");
-            boolean ok = (count > 0) || (!unknown && !joined.isEmpty() && !lower.contains("error"));
-            return new CommandCapture(ok, joined);
-        } catch (Throwable t) {
-            return new CommandCapture(false, t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName());
+        ExtCommandUtil.CommandExecResult exec = ExtCommandUtil.execute(server, "GridDeck:" + actor, command);
+        String joined = joinStrings(exec.lines, " | ");
+        if (joined.isEmpty() && !exec.ok && !exec.errorReason.isEmpty()) {
+            joined = exec.errorReason;
         }
+        return new CommandCapture(exec.ok, joined);
     }
 
     // =========================================================================
@@ -1134,17 +1113,32 @@ public final class GtswnReflectBridge implements GtswnBridge {
         String callerUser) {
 
         // 1. Explicit UUID
-        UUID parsed = parseUuidSafe(requestedUuid);
-        if (parsed != null) {
-            return new OwnerResolution(parsed, resolveNameForUuid(server, parsed, requestedOwner));
+        if (requestedUuid != null && !requestedUuid.trim().isEmpty()) {
+            UUID parsed = parseUuidSafe(requestedUuid);
+            return parsed != null
+                ? new OwnerResolution(parsed, resolveNameForUuid(server, parsed, requestedOwner))
+                : null;
         }
 
-        // 2. Explicit owner username
+        // 2. Explicit owner username (strict — never fall back to another player's network)
         if (requestedOwner != null && !requestedOwner.trim().isEmpty()) {
-            UUID u = resolveUuidForName(server, requestedOwner.trim());
+            String targetOwner = requestedOwner.trim();
+            UUID u = resolveUuidForName(server, targetOwner);
             if (u != null) {
-                return new OwnerResolution(u, requestedOwner.trim());
+                return new OwnerResolution(u, targetOwner);
             }
+            for (int i = 0; i < profiles.size(); i++) {
+                Map<String, Object> p = profiles.get(i);
+                String pOwner = p.get("owner") != null ? String.valueOf(p.get("owner")).trim() : "";
+                String pName = p.get("name") != null ? String.valueOf(p.get("name")).trim() : "";
+                if (targetOwner.equalsIgnoreCase(pOwner) || targetOwner.equalsIgnoreCase(pName)) {
+                    UUID pu = parseUuidSafe(String.valueOf(p.get("uuid")));
+                    if (pu != null) {
+                        return new OwnerResolution(pu, targetOwner);
+                    }
+                }
+            }
+            return null;
         }
 
         // 3. Authenticated caller username
@@ -1967,49 +1961,15 @@ public final class GtswnReflectBridge implements GtswnBridge {
     }
 
     private static Class<?> loadClass(String name) {
-        try {
-            return Class.forName(name);
-        } catch (Throwable ignored) {
-            return null;
-        }
+        return ExtReflectUtil.loadClass(name);
     }
 
     private static Method findMethod(Class<?> cls, String name, Class<?>... params) {
-        if (cls == null || name == null) return null;
-        try {
-            Method m = cls.getMethod(name, params);
-            m.setAccessible(true);
-            return m;
-        } catch (Throwable ignored) {}
-        Class<?> cur = cls;
-        while (cur != null && cur != Object.class) {
-            try {
-                Method m = cur.getDeclaredMethod(name, params);
-                m.setAccessible(true);
-                return m;
-            } catch (Throwable ignored) {}
-            cur = cur.getSuperclass();
-        }
-        return null;
+        return ExtReflectUtil.findMethod(cls, name, params);
     }
 
     private static Field findField(Class<?> cls, String name) {
-        if (cls == null || name == null) return null;
-        try {
-            Field f = cls.getField(name);
-            f.setAccessible(true);
-            return f;
-        } catch (Throwable ignored) {}
-        Class<?> cur = cls;
-        while (cur != null && cur != Object.class) {
-            try {
-                Field f = cur.getDeclaredField(name);
-                f.setAccessible(true);
-                return f;
-            } catch (Throwable ignored) {}
-            cur = cur.getSuperclass();
-        }
-        return null;
+        return ExtReflectUtil.findField(cls, name);
     }
 
     private static Field findFieldIgnoreCase(Class<?> cls, String name) {

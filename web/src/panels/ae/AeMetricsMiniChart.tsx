@@ -1,3 +1,6 @@
+import { tr } from '../../core/i18n';
+import { UiLang } from '../../core/panelRegistry';
+
 export interface AeMetricsPoint {
   ts: number;
   avgPowerUsage: number;
@@ -7,11 +10,12 @@ export interface AeMetricsPoint {
 
 interface Props {
   points: AeMetricsPoint[];
+  lang?: UiLang;
 }
 
-export function AeMetricsMiniChart({ points }: Props) {
+export function AeMetricsMiniChart({ points, lang }: Props) {
   if (!points || points.length < 2) {
-    return <span class="muted">30m 趋势采集中…</span>;
+    return <span class="muted">{tr(lang, '30m 趋势采集中…', 'Collecting 30m trend…')}</span>;
   }
   const w = 220;
   const h = 36;
@@ -26,10 +30,22 @@ export function AeMetricsMiniChart({ points }: Props) {
   }).join(' ');
 
   return (
-    <div class="row" title={`近 30 分钟 AE/t 功耗趋势（${points.length} 采样点，峰值 ${max.toFixed(1)} AE/t）`}>
-      <span class="muted">功耗趋势</span>
-      <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} style="background:#080d17;border:1px solid var(--border);border-radius:6px">
-        <polyline fill="none" stroke="#22d3ee" stroke-width="1.8" points={coords} />
+    <div
+      class="row"
+      title={tr(
+        lang,
+        `近 30 分钟 AE/t 功耗趋势（${points.length} 采样点，峰值 ${max.toFixed(1)} AE/t）`,
+        `30m AE/t power trend (${points.length} samples, peak ${max.toFixed(1)} AE/t)`
+      )}
+    >
+      <span class="muted">{tr(lang, '功耗趋势', 'Power Trend')}</span>
+      <svg
+        width={w}
+        height={h}
+        viewBox={`0 0 ${w} ${h}`}
+        style="background:var(--slot-bg);border:1px solid var(--border);border-radius:6px"
+      >
+        <polyline fill="none" stroke="var(--cyan)" stroke-width="1.8" points={coords} />
       </svg>
     </div>
   );

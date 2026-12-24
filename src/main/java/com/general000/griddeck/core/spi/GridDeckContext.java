@@ -22,11 +22,21 @@ public interface GridDeckContext {
     /** Extension-isolated directory: {@code config/griddeck/ext/<id>/}. */
     File dataDir();
 
-    /** Registers a JSON handler for {@code ext.<id>.<action>}. */
+    /** Registers a JSON handler for {@code ext.<id>.<action>} (defaults to {@link AccessMode#WRITE_OWNER}). */
     void registerHandler(String action, ExtensionMessageHandler handler);
 
-    /** Registers a binary frame handler for inbound frames on Channels belonging to this extension. */
+    /** Registers a JSON handler for {@code ext.<id>.<action>} with explicit declarative {@link AccessMode}. */
+    default void registerHandler(String action, AccessMode mode, ExtensionMessageHandler handler) {
+        registerHandler(action, handler);
+    }
+
+    /** Registers a binary frame handler for inbound frames on Channels belonging to this extension (defaults to {@link AccessMode#WRITE_OWNER}). */
     void registerBinaryHandler(BinaryMessageHandler handler);
+
+    /** Registers a binary frame handler with explicit declarative {@link AccessMode}. */
+    default void registerBinaryHandler(AccessMode mode, BinaryMessageHandler handler) {
+        registerBinaryHandler(handler);
+    }
 
     /** Publishes a JSON text event to all sessions subscribed to {@code ext.<id>:<subTopic>}. */
     void publishText(String subTopic, String eventAction, Object payload);
@@ -148,5 +158,41 @@ public interface GridDeckContext {
     /** Record a persistent append-only audit event (category: auth|ae|quest|ai|admin|console|ext). */
     default void recordAudit(String category, String actor, String action, String target, String details) {
         // optional default for API v3 compatibility
+    }
+
+    /** Checks whether the given session is authorized to read/mutate the specified logical network (Core API v4+). */
+    default boolean canAccessNetwork(String sessionId, String networkId, boolean writeAccess) {
+        return true;
+    }
+
+    /** Actor-based network ACL check for contexts without a WebSocket session id (Core API v4+). */
+    default boolean canAccessNetworkByActor(String username, boolean isOp, String role, String guestOwner,
+        String networkId, boolean writeAccess) {
+        return isOp;
+    }
+
+    /** Returns the set of logical network IDs readable by the given session (Core API v4+). */
+    default java.util.Set<String> listAccessibleNetworkIds(String sessionId) {
+        return java.util.Collections.emptySet();
+    }
+
+    /** Returns the configured background scan cadence in milliseconds (Core API v4+). */
+    default long scanCadenceMs() {
+        return 5000L;
+    }
+
+    /** Returns true when admin paused background scans via {@code scanCadence=paused} (Core API v4+). */
+    default boolean isScanningPaused() {
+        return false;
+    }
+
+    /** Returns admin-configured outbound SSRF allowlist entries ({@code core.network.outboundAllowedHosts}) (Core API v4+). */
+    default java.util.List<String> outboundAllowedHosts() {
+        return java.util.Collections.emptyList();
+    }
+
+    /** Returns the configured GridDeck HTTP/WS server port (Core API v4+). */
+    default int serverPort() {
+        return 8090;
     }
 }

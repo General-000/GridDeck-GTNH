@@ -29,6 +29,7 @@ import net.minecraftforge.fluids.FluidStack;
 import org.apache.logging.log4j.Logger;
 
 import com.general000.griddeck.core.spi.AssetRegistry;
+import com.general000.griddeck.core.util.LoadedChunkTeScanner;
 import com.general000.griddeck.ext.gt.model.BatteryBufferInfo;
 import com.general000.griddeck.ext.gt.model.GtActionResult;
 import com.general000.griddeck.ext.gt.model.GtBlockInspectResult;
@@ -116,56 +117,44 @@ public final class Gt5uReflectBridge implements GtWorldBridge {
         }
 
         Set<String> discoveredLscOwners = new LinkedHashSet<String>();
-        WorldServer[] worlds = server.worldServers;
-        if (worlds != null) {
-            int scanned = 0;
-            outer:
-            for (int wi = 0; wi < worlds.length; wi++) {
-                WorldServer ws = worlds[wi];
-                if (ws == null || ws.loadedTileEntityList == null) continue;
-                int dim = ws.provider != null ? ws.provider.dimensionId : 0;
-                List<Object> snapshot = new ArrayList<Object>(ws.loadedTileEntityList);
-                for (int i = 0; i < snapshot.size(); i++) {
-                    if (scanned >= MAX_SCAN_TES) {
-                        res.truncated = true;
-                        break outer;
-                    }
-                    scanned++;
-                    Object obj = snapshot.get(i);
-                    if (!(obj instanceof TileEntity)) continue;
-                    TileEntity te = (TileEntity) obj;
-                    if (te.isInvalid() || !probe.clsIGregTechTE.isInstance(te)) continue;
-                    if (probe.clsBaseMetaPipeEntity != null && probe.clsBaseMetaPipeEntity.isInstance(te)) continue;
+        LoadedChunkTeScanner.ScanResult teScan = LoadedChunkTeScanner.scan(server, MAX_SCAN_TES,
+            te -> te != null && !te.isInvalid() && probe.clsIGregTechTE != null && probe.clsIGregTechTE.isInstance(te));
+        res.scannedTileEntities = teScan.scannedCount;
+        res.truncated = teScan.truncated;
 
-                    Object mte = invokeObj(probe.mGetMetaTileEntity, te);
-                    if (mte == null) continue;
-                    if (probe.clsMetaPipeEntity != null && probe.clsMetaPipeEntity.isInstance(mte)) continue;
+        for (int i = 0; i < teScan.tiles.size(); i++) {
+            TileEntity te = teScan.tiles.get(i);
+            if (te == null || te.isInvalid()) continue;
+            if (probe.clsBaseMetaPipeEntity != null && probe.clsBaseMetaPipeEntity.isInstance(te)) continue;
+            int dim = (te.getWorldObj() != null && te.getWorldObj().provider != null)
+                ? te.getWorldObj().provider.dimensionId : 0;
 
-                    if (probe.isLsc(mte)) {
-                        if (res.lscs.size() < MAX_LSCS) {
-                            LscInfo lsc = readLscInfo(dim, te, mte);
-                            if (lsc != null) {
-                                res.lscs.add(lsc);
-                                if (notBlank(lsc.owner) && discoveredLscOwners.size() < 8) {
-                                    discoveredLscOwners.add(lsc.owner);
-                                }
-                            }
-                        } else {
-                            res.truncated = true;
-                        }
-                    } else if (probe.isBatteryBuffer(mte)) {
-                        if (res.batteryBuffers.size() < MAX_BATTERY_BUFFERS) {
-                            BatteryBufferInfo bat = readBatteryBufferInfo(dim, te, mte);
-                            if (bat != null) {
-                                res.batteryBuffers.add(bat);
-                            }
-                        } else {
-                            res.truncated = true;
+            Object mte = invokeObj(probe.mGetMetaTileEntity, te);
+            if (mte == null) continue;
+            if (probe.clsMetaPipeEntity != null && probe.clsMetaPipeEntity.isInstance(mte)) continue;
+
+            if (probe.isLsc(mte)) {
+                if (res.lscs.size() < MAX_LSCS) {
+                    LscInfo lsc = readLscInfo(dim, te, mte);
+                    if (lsc != null) {
+                        res.lscs.add(lsc);
+                        if (notBlank(lsc.owner) && discoveredLscOwners.size() < 8) {
+                            discoveredLscOwners.add(lsc.owner);
                         }
                     }
+                } else {
+                    res.truncated = true;
+                }
+            } else if (probe.isBatteryBuffer(mte)) {
+                if (res.batteryBuffers.size() < MAX_BATTERY_BUFFERS) {
+                    BatteryBufferInfo bat = readBatteryBufferInfo(dim, te, mte);
+                    if (bat != null) {
+                        res.batteryBuffers.add(bat);
+                    }
+                } else {
+                    res.truncated = true;
                 }
             }
-            res.scannedTileEntities = scanned;
         }
 
         populateWirelessPower(server, res, requestedOwner, callerUser, discoveredLscOwners);
@@ -182,46 +171,37 @@ public final class Gt5uReflectBridge implements GtWorldBridge {
             return res;
         }
 
-        int scanned = 0;
-        WorldServer[] worlds = server.worldServers;
-        outer:
-        for (int wi = 0; wi < worlds.length; wi++) {
-            WorldServer ws = worlds[wi];
-            if (ws == null || ws.loadedTileEntityList == null) continue;
-            int dim = ws.provider != null ? ws.provider.dimensionId : 0;
-            List<Object> snapshot = new ArrayList<Object>(ws.loadedTileEntityList);
-            for (int i = 0; i < snapshot.size(); i++) {
-                if (scanned >= MAX_SCAN_TES) {
-                    res.truncated = true;
-                    break outer;
-                }
-                scanned++;
-                Object obj = snapshot.get(i);
-                if (!(obj instanceof TileEntity)) continue;
-                TileEntity te = (TileEntity) obj;
-                if (te.isInvalid() || !probe.clsIGregTechTE.isInstance(te)) continue;
-                if (probe.clsBaseMetaPipeEntity != null && probe.clsBaseMetaPipeEntity.isInstance(te)) continue;
+        LoadedChunkTeScanner.ScanResult teScan = LoadedChunkTeScanner.scan(server, MAX_SCAN_TES,
+            te -> te != null && !te.isInvalid() && probe.clsIGregTechTE != null && probe.clsIGregTechTE.isInstance(te));
+        res.scannedTileEntities = teScan.scannedCount;
+        res.truncated = teScan.truncated;
 
-                Object mte = invokeObj(probe.mGetMetaTileEntity, te);
-                if (mte == null) continue;
-                if (probe.clsMetaPipeEntity != null && probe.clsMetaPipeEntity.isInstance(mte)) continue;
+        for (int i = 0; i < teScan.tiles.size(); i++) {
+            TileEntity te = teScan.tiles.get(i);
+            if (te == null || te.isInvalid()) continue;
+            if (probe.clsBaseMetaPipeEntity != null && probe.clsBaseMetaPipeEntity.isInstance(te)) continue;
 
-                boolean isMulti = probe.clsMultiBlockBase != null && probe.clsMultiBlockBase.isInstance(mte);
-                boolean isHatch = !isMulti && probe.clsHatch != null && probe.clsHatch.isInstance(mte);
-                if (isHatch) continue;
+            Object mte = invokeObj(probe.mGetMetaTileEntity, te);
+            if (mte == null) continue;
+            if (probe.clsMetaPipeEntity != null && probe.clsMetaPipeEntity.isInstance(mte)) continue;
 
-                if (res.machines.size() >= MAX_MACHINES) {
-                    res.truncated = true;
-                    break outer;
-                }
+            boolean isMulti = probe.clsMultiBlockBase != null && probe.clsMultiBlockBase.isInstance(mte);
+            boolean isHatch = !isMulti && probe.clsHatch != null && probe.clsHatch.isInstance(mte);
+            if (isHatch) continue;
 
-                GtMachineEntry entry = readMachineEntry(dim, te, mte, isMulti);
-                if (entry != null) {
-                    res.machines.add(entry);
-                }
+            if (res.machines.size() >= MAX_MACHINES) {
+                res.truncated = true;
+                break;
+            }
+
+            int dim = (te.getWorldObj() != null && te.getWorldObj().provider != null)
+                ? te.getWorldObj().provider.dimensionId : 0;
+            // Skip expensive getStoredInputs()/getStoredFluids() during list scans (detail-only)
+            GtMachineEntry entry = readMachineEntry(dim, te, mte, isMulti, false);
+            if (entry != null) {
+                res.machines.add(entry);
             }
         }
-        res.scannedTileEntities = scanned;
         return res;
     }
 
@@ -250,9 +230,11 @@ public final class Gt5uReflectBridge implements GtWorldBridge {
         }
 
         String owner = invokeStr(probe.mGetOwnerName, te);
-        if (!isOp && notBlank(owner) && (actor == null || !owner.equalsIgnoreCase(actor.trim()))) {
+        if (!isOp && (!notBlank(owner) || actor == null || !owner.equalsIgnoreCase(actor.trim()))) {
             return GtActionResult.error("forbidden",
-                "仅机器所有者 (" + owner + ") 或 OP 可远程启停此机器");
+                notBlank(owner)
+                    ? ("仅机器所有者 (" + owner + ") 或 OP 可远程启停此机器")
+                    : "无主机器仅服务器 OP 可远程启停");
         }
 
         try {
@@ -273,6 +255,7 @@ public final class Gt5uReflectBridge implements GtWorldBridge {
             String newStatus = !nowAllowed ? "disabled" : (nowActive ? "active" : "idle");
             return GtActionResult.okToggle(enabled ? "已开启机器运行" : "已暂停机器运行", nowAllowed, newStatus);
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (log != null) {
                 log.warn("[ext.gt] toggleMachine failed at D{} ({},{},{}): {}",
                     Integer.valueOf(dim), Integer.valueOf(x), Integer.valueOf(y), Integer.valueOf(z), t.getMessage());
@@ -313,7 +296,8 @@ public final class Gt5uReflectBridge implements GtWorldBridge {
                     try {
                         String rn = GameData.getBlockRegistry().getNameForObject(block);
                         res.blockId = rn != null ? rn : "gregtech:gt.blockmachines";
-                    } catch (Throwable ignored) {
+                    } catch (Throwable t) {
+                        if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
                         res.blockId = "gregtech:gt.blockmachines";
                     }
                 }
@@ -378,6 +362,7 @@ public final class Gt5uReflectBridge implements GtWorldBridge {
             info.wirelessValue = wirelessVal != null ? wirelessVal.toString() : "0";
             return info;
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (log != null) {
                 log.debug("[ext.gt] Failed to inspect LSC at D{} ({},{},{}): {}",
                     Integer.valueOf(dim), Integer.valueOf(te.xCoord), Integer.valueOf(te.yCoord),
@@ -409,11 +394,18 @@ public final class Gt5uReflectBridge implements GtWorldBridge {
             info.fillPct = computeFillPct(BigInteger.valueOf(info.storedEu), BigInteger.valueOf(info.capacityEu));
             return info;
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            if (log != null) {
+                log.debug("[ext.gt] Failed to inspect battery buffer at D{} ({},{},{}): {}",
+                    Integer.valueOf(dim), Integer.valueOf(te.xCoord), Integer.valueOf(te.yCoord),
+                    Integer.valueOf(te.zCoord), t.getMessage());
+            }
             return null;
         }
     }
 
-    private GtMachineEntry readMachineEntry(int dim, TileEntity te, Object mte, boolean isMulti) {
+    private GtMachineEntry readMachineEntry(int dim, TileEntity te, Object mte, boolean isMulti,
+        boolean includeIoStacks) {
         try {
             int metaTileId = invokeInt(probe.mGetMetaTileID, te, -1);
             if (metaTileId < 0) return null;
@@ -506,10 +498,12 @@ public final class Gt5uReflectBridge implements GtWorldBridge {
                     if (!okCrowbar) entry.missingMaintenance.add("crowbar");
                 }
 
-                collectItemStacks(invokeObj(probe.mGetStoredInputs, mte), entry.inputItems);
-                collectItemStacks(readObjField(probe.fMOutputItems, mte), entry.outputItems);
-                collectFluidStacks(invokeObj(probe.mGetStoredFluids, mte), entry.inputFluids);
-                collectFluidStacks(readObjField(probe.fMOutputFluids, mte), entry.outputFluids);
+                if (includeIoStacks) {
+                    collectItemStacks(invokeObj(probe.mGetStoredInputs, mte), entry.inputItems);
+                    collectItemStacks(readObjField(probe.fMOutputItems, mte), entry.outputItems);
+                    collectFluidStacks(invokeObj(probe.mGetStoredFluids, mte), entry.inputFluids);
+                    collectFluidStacks(readObjField(probe.fMOutputFluids, mte), entry.outputFluids);
+                }
             } else {
                 entry.structureValid = true;
             }
@@ -536,6 +530,7 @@ public final class Gt5uReflectBridge implements GtWorldBridge {
 
             return entry;
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (log != null) {
                 log.debug("[ext.gt] Failed to inspect machine at D{} ({},{},{}): {}",
                     Integer.valueOf(dim), Integer.valueOf(te.xCoord), Integer.valueOf(te.yCoord),
@@ -637,11 +632,15 @@ public final class Gt5uReflectBridge implements GtWorldBridge {
                     return;
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
         try {
             UUID direct = UUID.fromString(nameOrUuid);
             out.put(direct, nameOrUuid);
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
     }
 
     private BigInteger queryUserWirelessEu(UUID uuid) {
@@ -656,7 +655,10 @@ public final class Gt5uReflectBridge implements GtWorldBridge {
             if (val instanceof Number) {
                 return BigInteger.valueOf(((Number) val).longValue());
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            if (log != null) log.debug("[ext.gt] queryUserWirelessEu failed for {}: {}", uuid, t.getMessage());
+        }
         return BigInteger.ZERO;
     }
 
@@ -690,7 +692,10 @@ public final class Gt5uReflectBridge implements GtWorldBridge {
                     if (sz > 0) return ((Number) sumObj).longValue() / sz;
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            if (log != null) log.debug("[ext.gt] readLongDataAvg failed: {}", t.getMessage());
+        }
         return 0L;
     }
 
@@ -732,7 +737,7 @@ public final class Gt5uReflectBridge implements GtWorldBridge {
                 String rn = GameData.getItemRegistry().getNameForObject(it);
                 if (notBlank(rn)) {
                     int meta = st.getItemDamage();
-                    String key = "item:" + rn + ":" + meta;
+                    String key = "item:" + rn + "@" + meta;
                     String localized = assets.getLocalizedName(key);
                     if (notBlank(localized)) {
                         return FallbackGtWorldBridge.stripColor(localized);
@@ -743,7 +748,8 @@ public final class Gt5uReflectBridge implements GtWorldBridge {
             String dn = st.getDisplayName();
             if (notBlank(dn)) return FallbackGtWorldBridge.stripColor(dn);
             return FallbackGtWorldBridge.stripColor(st.getUnlocalizedName());
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return "";
         }
     }
@@ -783,7 +789,8 @@ public final class Gt5uReflectBridge implements GtWorldBridge {
                 name = fs.getFluid().getName();
             }
             name = FallbackGtWorldBridge.stripColor(name);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             name = "";
         }
         if (!notBlank(name)) return;
@@ -833,9 +840,12 @@ public final class Gt5uReflectBridge implements GtWorldBridge {
                         }
                     }
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+                if (log != null) log.debug("[ext.gt] mGetStackForm failed for metaTileId={}: {}", keyId, t.getMessage());
+            }
         }
-        String iconKey = "item:" + regName + ":" + meta;
+        String iconKey = "item:" + regName + "@" + meta;
         if (assets != null) {
             assets.registerIconDescriptor(iconKey, "item", regName, meta);
             assets.requestLocalizedName(iconKey, "item", regName, meta);
@@ -861,7 +871,8 @@ public final class Gt5uReflectBridge implements GtWorldBridge {
     private static MinecraftServer getServerSafe() {
         try {
             return MinecraftServer.getServer();
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return null;
         }
     }
@@ -869,7 +880,8 @@ public final class Gt5uReflectBridge implements GtWorldBridge {
     private static WorldServer getLoadedWorld(int dim) {
         try {
             return DimensionManager.getWorld(dim);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return null;
         }
     }
@@ -878,7 +890,8 @@ public final class Gt5uReflectBridge implements GtWorldBridge {
         if (m == null || target == null) return null;
         try {
             return m.invoke(target);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return null;
         }
     }
@@ -914,7 +927,8 @@ public final class Gt5uReflectBridge implements GtWorldBridge {
         if (f == null || target == null) return null;
         try {
             return f.get(target);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return null;
         }
     }
@@ -923,7 +937,8 @@ public final class Gt5uReflectBridge implements GtWorldBridge {
         if (f == null || target == null) return def;
         try {
             return f.getBoolean(target);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return def;
         }
     }
@@ -932,7 +947,8 @@ public final class Gt5uReflectBridge implements GtWorldBridge {
         if (f == null || target == null) return def;
         try {
             return f.getInt(target);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return def;
         }
     }
@@ -941,7 +957,8 @@ public final class Gt5uReflectBridge implements GtWorldBridge {
         if (f == null || target == null) return def;
         try {
             return f.getLong(target);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return def;
         }
     }

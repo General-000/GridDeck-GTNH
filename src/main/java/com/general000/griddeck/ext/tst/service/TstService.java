@@ -4,6 +4,7 @@ import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -16,6 +17,7 @@ import java.util.function.LongSupplier;
 
 import com.general000.griddeck.core.spi.ContractRegistry;
 import com.general000.griddeck.core.spi.GridDeckContext;
+import com.general000.griddeck.core.spi.SessionQuery;
 import com.general000.griddeck.ext.tst.bridge.TstBridge;
 import com.general000.griddeck.ext.tst.model.DysonGalaxyEntry;
 import com.general000.griddeck.ext.tst.model.TstBridgeSnapshot;
@@ -24,13 +26,14 @@ import com.general000.griddeck.ext.tst.model.WirelessComputationEntry;
 
 /**
  * Business service for {@code ext.tst}: aggregates TST Dyson Sphere 7-galaxy data and
- * Wireless Computation networks, formats arbitrary-precision power points, and emits
- * rate-limited overflow alerts via {@code alerts.emit.v1}.
+ * Wireless Computation networks, enforces strict multiplayer team isolation, formats
+ * arbitrary-precision power points, and emits rate-limited overflow alerts via {@code alerts.emit.v1}.
  */
 public final class TstService {
 
     public static final String CONTRACT_ALERTS_EMIT = "alerts.emit.v1";
     public static final long OVERFLOW_COOLDOWN_MS = 5L * 60L * 1000L;
+    private static final int MAX_COOLDOWN_ENTRIES = 1024;
     private static final long SNAPSHOT_TIMEOUT_SEC = 4L;
     private static final long ALERT_CALL_TIMEOUT_MS = 3_000L;
 
@@ -49,24 +52,55 @@ public final class TstService {
         this.clockMs = clockMs != null ? clockMs : System::currentTimeMillis;
     }
 
+    private static final class FetchResult {
+        final boolean ok;
+        final TstBridgeSnapshot snapshot;
+        final String error;
+
+        FetchResult(boolean ok, TstBridgeSnapshot snapshot, String error) {
+            this.ok = ok;
+            this.snapshot = snapshot != null ? snapshot : new TstBridgeSnapshot();
+            this.error = error == null ? "" : error;
+        }
+    }
+
     /**
      * Handler backend for {@code ext.tst.overview}.
      */
-    public Map<String, Object> getOverview(String filterTeam) {
+    public Map<String, Object> getOverview(String sessionId, String callerUser, boolean op, String filterTeam) {
         long t0 = System.nanoTime();
-        TstBridgeSnapshot snap = fetchSnapshot();
+        FetchResult fetch = fetchSnapshot();
         long nowMs = clockMs.getAsLong();
 
-        DysonAggregate dyson = buildDysonAggregate(snap, filterTeam, false);
-        ComputationAggregate comp = buildComputationAggregate(snap, filterTeam);
+        if (!fetch.ok) {
+            Map<String, Object> out = new LinkedHashMap<String, Object>();
+            out.put("ok", Boolean.FALSE);
+            out.put("degraded", Boolean.TRUE);
+            out.put("error", fetch.error);
+            out.put("available", Boolean.valueOf(fetch.snapshot.dysonAvailable || fetch.snapshot.computationAvailable));
+            out.put("dysonAvailable", Boolean.valueOf(fetch.snapshot.dysonAvailable));
+            out.put("computationAvailable", Boolean.valueOf(fetch.snapshot.computationAvailable));
+            out.put("bridgeStatus", bridge != null ? bridge.getHealthStatus() : "FAILED");
+            out.put("detectedVersion", bridge != null ? bridge.getDetectedVersion() : "not_loaded");
+            out.put("bridgeDetail", bridge != null ? bridge.getHealthDetail() : "Bridge uninitialized");
+            out.put("timestamp", Long.valueOf(nowMs));
+            return out;
+        }
+
+        String effectiveOwner = op ? null : resolveEffectiveOwner(sessionId, callerUser);
+        String effectiveFilter = op ? filterTeam : null;
+
+        DysonAggregate dyson = buildDysonAggregate(fetch.snapshot, effectiveFilter, effectiveOwner, op, false);
+        ComputationAggregate comp = buildComputationAggregate(fetch.snapshot, effectiveFilter, effectiveOwner, op);
 
         recordMetrics("tst.overview", System.nanoTime() - t0, dyson.activeGalaxyCount, comp.networks.size());
 
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("ok", Boolean.TRUE);
-        out.put("available", Boolean.valueOf(snap.dysonAvailable || snap.computationAvailable));
-        out.put("dysonAvailable", Boolean.valueOf(snap.dysonAvailable));
-        out.put("computationAvailable", Boolean.valueOf(snap.computationAvailable));
+        out.put("degraded", Boolean.FALSE);
+        out.put("available", Boolean.valueOf(fetch.snapshot.dysonAvailable || fetch.snapshot.computationAvailable));
+        out.put("dysonAvailable", Boolean.valueOf(fetch.snapshot.dysonAvailable));
+        out.put("computationAvailable", Boolean.valueOf(fetch.snapshot.computationAvailable));
         out.put("bridgeStatus", bridge != null ? bridge.getHealthStatus() : "FAILED");
         out.put("detectedVersion", bridge != null ? bridge.getDetectedVersion() : "not_loaded");
         out.put("bridgeDetail", bridge != null ? bridge.getHealthDetail() : "Bridge uninitialized");
@@ -79,17 +113,37 @@ public final class TstService {
     /**
      * Handler backend for {@code ext.tst.dyson}.
      */
-    public Map<String, Object> getDyson(String filterTeam, boolean onlyActive) {
+    public Map<String, Object> getDyson(
+        String sessionId,
+        String callerUser,
+        boolean op,
+        String filterTeam,
+        boolean onlyActive) {
+
         long t0 = System.nanoTime();
-        TstBridgeSnapshot snap = fetchSnapshot();
+        FetchResult fetch = fetchSnapshot();
         long nowMs = clockMs.getAsLong();
 
-        DysonAggregate dyson = buildDysonAggregate(snap, filterTeam, onlyActive);
+        if (!fetch.ok) {
+            Map<String, Object> out = new LinkedHashMap<String, Object>();
+            out.put("ok", Boolean.FALSE);
+            out.put("degraded", Boolean.TRUE);
+            out.put("error", fetch.error);
+            out.put("available", Boolean.valueOf(fetch.snapshot.dysonAvailable));
+            out.put("timestamp", Long.valueOf(nowMs));
+            return out;
+        }
+
+        String effectiveOwner = op ? null : resolveEffectiveOwner(sessionId, callerUser);
+        String effectiveFilter = op ? filterTeam : null;
+
+        DysonAggregate dyson = buildDysonAggregate(fetch.snapshot, effectiveFilter, effectiveOwner, op, onlyActive);
         recordMetrics("tst.dyson", System.nanoTime() - t0, dyson.activeGalaxyCount, -1);
 
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("ok", Boolean.TRUE);
-        out.put("available", Boolean.valueOf(snap.dysonAvailable));
+        out.put("degraded", Boolean.FALSE);
+        out.put("available", Boolean.valueOf(fetch.snapshot.dysonAvailable));
         out.put("timestamp", Long.valueOf(nowMs));
         out.putAll(dyson.toSummaryMap(true));
         return out;
@@ -98,39 +152,61 @@ public final class TstService {
     /**
      * Handler backend for {@code ext.tst.computation}.
      */
-    public Map<String, Object> getComputation(String filterTeam) {
+    public Map<String, Object> getComputation(String sessionId, String callerUser, boolean op, String filterTeam) {
         long t0 = System.nanoTime();
-        TstBridgeSnapshot snap = fetchSnapshot();
+        FetchResult fetch = fetchSnapshot();
         long nowMs = clockMs.getAsLong();
 
-        ComputationAggregate comp = buildComputationAggregate(snap, filterTeam);
+        if (!fetch.ok) {
+            Map<String, Object> out = new LinkedHashMap<String, Object>();
+            out.put("ok", Boolean.FALSE);
+            out.put("degraded", Boolean.TRUE);
+            out.put("error", fetch.error);
+            out.put("available", Boolean.valueOf(fetch.snapshot.computationAvailable));
+            out.put("timestamp", Long.valueOf(nowMs));
+            return out;
+        }
+
+        String effectiveOwner = op ? null : resolveEffectiveOwner(sessionId, callerUser);
+        String effectiveFilter = op ? filterTeam : null;
+
+        ComputationAggregate comp = buildComputationAggregate(fetch.snapshot, effectiveFilter, effectiveOwner, op);
         recordMetrics("tst.computation", System.nanoTime() - t0, -1, comp.networks.size());
 
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("ok", Boolean.TRUE);
-        out.put("available", Boolean.valueOf(snap.computationAvailable));
+        out.put("degraded", Boolean.FALSE);
+        out.put("available", Boolean.valueOf(fetch.snapshot.computationAvailable));
         out.put("timestamp", Long.valueOf(nowMs));
         out.putAll(comp.toMap());
         return out;
     }
 
     /**
-     * Periodic background check (every 15s) that emits best-effort {@code alerts.emit.v1} alerts
+     * Periodic background check that emits best-effort {@code alerts.emit.v1} alerts
      * whenever any team &times; galaxy has {@code solarSailToDelete > 0}, with a 5-minute cooldown
-     * per {@code teamId + "|" + galaxy}.
+     * per {@code teamId + "|" + galaxy}. Short-circuits when Dyson is unavailable or scanning is paused.
      *
      * @return number of alerts emitted during this pass
      */
     public int checkAndEmitOverflowAlerts() {
-        TstBridgeSnapshot snap = fetchSnapshot();
-        if (!snap.dysonAvailable || snap.dysonGalaxies.isEmpty()) {
+        if (bridge == null || !bridge.isDysonAvailable()) {
+            return 0;
+        }
+        if (ctx != null && ctx.isScanningPaused()) {
+            return 0;
+        }
+
+        FetchResult fetch = fetchSnapshot();
+        if (!fetch.ok || !fetch.snapshot.dysonAvailable || fetch.snapshot.dysonGalaxies.isEmpty()) {
             return 0;
         }
         long nowMs = clockMs.getAsLong();
-        int emitted = 0;
+        pruneExpiredCooldowns(nowMs);
 
-        for (int i = 0; i < snap.dysonGalaxies.size(); i++) {
-            DysonGalaxyEntry entry = snap.dysonGalaxies.get(i);
+        int emitted = 0;
+        for (int i = 0; i < fetch.snapshot.dysonGalaxies.size(); i++) {
+            DysonGalaxyEntry entry = fetch.snapshot.dysonGalaxies.get(i);
             if (entry == null || entry.solarSailToDelete <= 0L) {
                 continue;
             }
@@ -145,6 +221,24 @@ public final class TstService {
             }
         }
         return emitted;
+    }
+
+    public int cooldownEntryCount() {
+        return overflowAlertCooldowns.size();
+    }
+
+    private void pruneExpiredCooldowns(long nowMs) {
+        Iterator<Map.Entry<String, Long>> it = overflowAlertCooldowns.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<String, Long> e = it.next();
+            Long ts = e.getValue();
+            if (ts == null || (nowMs - ts.longValue()) >= OVERFLOW_COOLDOWN_MS) {
+                it.remove();
+            }
+        }
+        if (overflowAlertCooldowns.size() > MAX_COOLDOWN_ENTRIES) {
+            overflowAlertCooldowns.clear();
+        }
     }
 
     private boolean emitOverflowAlertBestEffort(DysonGalaxyEntry entry, String cooldownKey) {
@@ -189,9 +283,9 @@ public final class TstService {
         }
     }
 
-    private TstBridgeSnapshot fetchSnapshot() {
+    private FetchResult fetchSnapshot() {
         if (bridge == null) {
-            return new TstBridgeSnapshot();
+            return new FetchResult(false, new TstBridgeSnapshot(), "TST bridge uninitialized");
         }
         try {
             TstBridgeSnapshot snap;
@@ -200,16 +294,42 @@ public final class TstService {
             } else {
                 snap = bridge.readSnapshot();
             }
-            return snap != null ? snap : new TstBridgeSnapshot();
+            if (snap == null) {
+                return new FetchResult(false, new TstBridgeSnapshot(), "Null snapshot returned by TST bridge");
+            }
+            return new FetchResult(true, snap, "");
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) {
+                throw (VirtualMachineError) t;
+            }
+            String err = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
             if (ctx != null && ctx.logger() != null) {
-                ctx.logger().debug("[ext.tst] Snapshot fetch degraded: {}", t.getMessage());
+                ctx.logger().warn("[ext.tst] Snapshot fetch failed: {}", err);
             }
             TstBridgeSnapshot fallback = new TstBridgeSnapshot();
             fallback.dysonAvailable = bridge.isDysonAvailable();
             fallback.computationAvailable = bridge.isComputationAvailable();
-            return fallback;
+            return new FetchResult(false, fallback, "TST snapshot fetch failed: " + err);
         }
+    }
+
+    private String resolveEffectiveOwner(String sessionId, String callerUser) {
+        SessionQuery sq = ctx != null ? ctx.sessions() : null;
+        if (sq != null && sessionId != null && sq.isGuest(sessionId)) {
+            String guestOwner = sq.getGuestOwner(sessionId);
+            return guestOwner != null ? guestOwner.trim() : "";
+        }
+        return callerUser != null ? callerUser.trim() : "";
+    }
+
+    private static boolean matchesExactOwner(String effectiveOwner, String teamId, String teamName, String ownerName) {
+        if (!notBlank(effectiveOwner)) {
+            return false;
+        }
+        String o = effectiveOwner.trim();
+        return o.equalsIgnoreCase(safeStr(ownerName).trim())
+            || o.equalsIgnoreCase(safeStr(teamName).trim())
+            || o.equalsIgnoreCase(safeStr(teamId).trim());
     }
 
     private void recordMetrics(String stage, long elapsedNs, int dysonCells, int compNetworks) {
@@ -229,8 +349,13 @@ public final class TstService {
 
     // ---- Dyson Sphere Aggregation ----
 
-    private DysonAggregate buildDysonAggregate(TstBridgeSnapshot snap, String filterTeam, boolean onlyActive) {
-        // Group raw cells by teamId -> galaxyId
+    private DysonAggregate buildDysonAggregate(
+        TstBridgeSnapshot snap,
+        String filterTeam,
+        String effectiveOwner,
+        boolean op,
+        boolean onlyActive) {
+
         Map<String, Map<String, DysonGalaxyEntry>> byTeam = new LinkedHashMap<String, Map<String, DysonGalaxyEntry>>();
         Set<String> teamOrder = new LinkedHashSet<String>();
         for (int i = 0; i < snap.knownDysonTeams.size(); i++) {
@@ -269,7 +394,12 @@ public final class TstService {
             Map<String, DysonGalaxyEntry> galMap = byTeam.get(teamId);
             String resolvedTeamName = resolveTeamDisplayName(teamId, galMap, snap);
             String resolvedOwnerName = resolveOwnerDisplayName(teamId, galMap, snap);
-            if (notBlank(filterTeam)
+
+            if (!op) {
+                if (!matchesExactOwner(effectiveOwner, teamId, resolvedTeamName, resolvedOwnerName)) {
+                    continue;
+                }
+            } else if (notBlank(filterTeam)
                 && !matchesTeamFilter(filterTeam, teamId, resolvedTeamName, resolvedOwnerName)) {
                 continue;
             }
@@ -277,7 +407,6 @@ public final class TstService {
             List<DysonGalaxyEntry> teamEntries = new ArrayList<DysonGalaxyEntry>(canonical.size());
             Set<String> seenGalaxies = new LinkedHashSet<String>();
 
-            // Always include all 7 canonical galaxies in canonical order (unless onlyActive filters them out)
             for (int i = 0; i < canonical.size(); i++) {
                 TstGalaxyCatalog.GalaxyMeta gm = canonical.get(i);
                 DysonGalaxyEntry live = galMap != null ? galMap.get(gm.id) : null;
@@ -297,7 +426,6 @@ public final class TstService {
                 }
             }
 
-            // Append any unknown/extra galaxy keys gracefully
             if (galMap != null) {
                 for (Map.Entry<String, DysonGalaxyEntry> e : galMap.entrySet()) {
                     if (!seenGalaxies.contains(e.getKey()) && e.getValue() != null) {
@@ -410,7 +538,12 @@ public final class TstService {
 
     // ---- Wireless Computation Aggregation ----
 
-    private ComputationAggregate buildComputationAggregate(TstBridgeSnapshot snap, String filterTeam) {
+    private ComputationAggregate buildComputationAggregate(
+        TstBridgeSnapshot snap,
+        String filterTeam,
+        String effectiveOwner,
+        boolean op) {
+
         List<WirelessComputationEntry> filtered = new ArrayList<WirelessComputationEntry>();
         for (int i = 0; i < snap.computationNetworks.size(); i++) {
             WirelessComputationEntry e = snap.computationNetworks.get(i);
@@ -418,7 +551,12 @@ public final class TstService {
                 continue;
             }
             e.refreshDerived();
-            if (notBlank(filterTeam) && !matchesTeamFilter(filterTeam, e.teamId, e.teamName, "")) {
+            String owner = notBlank(e.ownerName) ? e.ownerName : snap.ownerNames.get(e.teamId);
+            if (!op) {
+                if (!matchesExactOwner(effectiveOwner, e.teamId, e.teamName, owner)) {
+                    continue;
+                }
+            } else if (notBlank(filterTeam) && !matchesTeamFilter(filterTeam, e.teamId, e.teamName, safeStr(owner))) {
                 continue;
             }
             filtered.add(e);

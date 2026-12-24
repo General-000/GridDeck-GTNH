@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'preact/hooks';
 import { socket } from '../../core/GridDeckSocket';
+import { labelRole, labelTier, t, tr } from '../../core/i18n';
 import { PanelProps } from '../../core/panelRegistry';
+import { asBool, asRec, asStr } from '../../core/parse';
 import { TierPreset } from '../../core/protocol';
-import { labelRole, labelTier, t } from '../../core/i18n';
 import {
   CustomThemeColors,
   DEFAULT_CUSTOM_COLORS,
@@ -12,6 +13,7 @@ import {
   FontPresetId,
   MONO_PRESETS,
   MonoPresetId,
+  sanitizeUiPrefs,
   SurfaceStyleId,
   THEME_PRESETS,
   ThemePresetId,
@@ -75,6 +77,10 @@ export default function SettingsPanel({
   const [ttlHours, setTtlHours] = useState(0);
   const [issuedPlaintext, setIssuedPlaintext] = useState('');
   const [copySourceTheme, setCopySourceTheme] = useState<string>('gtnh-soft-slate');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [pwdBusy, setPwdBusy] = useState(false);
+  const [pwdFeedback, setPwdFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   async function loadTokens() {
     if (isGuest) return;
@@ -155,26 +161,85 @@ export default function SettingsPanel({
     setStatusMsg(isEn ? 'Exported UI preferences JSON.' : '已导出界面主题、字体与仪表盘布局 JSON 备份。');
   }
 
+  async function updatePassword(e: Event) {
+    e.preventDefault();
+    setPwdFeedback(null);
+    const pwd = newPassword;
+    if (!pwd || pwd.length < 4) {
+      setPwdFeedback({
+        ok: false,
+        text: tr(lang, '新密码长度至少需要 4 位字符。', 'New password must be at least 4 characters.')
+      });
+      return;
+    }
+    if (pwd !== confirmPassword) {
+      setPwdFeedback({
+        ok: false,
+        text: tr(lang, '两次输入的密码不一致，请重新核对。', 'Passwords do not match. Please verify and retry.')
+      });
+      return;
+    }
+    setPwdBusy(true);
+    try {
+      const resp = await fetch('/api/auth/password', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ newPassword: pwd })
+      });
+      let data: Record<string, unknown> = {};
+      try {
+        data = asRec(await resp.json());
+      } catch {
+        data = {};
+      }
+      if (!resp.ok || (data.ok !== undefined && !asBool(data.ok))) {
+        const errMsg = asStr(
+          data.message ?? data.error,
+          tr(lang, `修改密码失败 (HTTP ${resp.status})`, `Password update failed (HTTP ${resp.status})`)
+        );
+        setPwdFeedback({ ok: false, text: errMsg });
+      } else {
+        setNewPassword('');
+        setConfirmPassword('');
+        setPwdFeedback({
+          ok: true,
+          text: asStr(
+            data.message,
+            tr(
+              lang,
+              '登录密码已更新（PBKDF2 哈希安全落盘），下次登录即可使用新密码。',
+              'Password updated (stored with PBKDF2 hashing). Use your new password on next sign-in.'
+            )
+          )
+        });
+      }
+    } catch (err) {
+      setPwdFeedback({
+        ok: false,
+        text:
+          err instanceof Error
+            ? err.message
+            : tr(lang, '无法连接服务端修改密码。', 'Unable to reach server to update password.')
+      });
+    } finally {
+      setPwdBusy(false);
+    }
+  }
+
   function importJson() {
     try {
-      const parsed = JSON.parse(importText) as Partial<UiPrefs>;
-      const merged: UiPrefs = {
-        ...defaultUiPrefs(),
-        ...parsed,
-        customColors: {
-          ...DEFAULT_CUSTOM_COLORS,
-          ...(parsed.customColors || {})
-        },
-        dashboardWidgets:
-          Array.isArray(parsed.dashboardWidgets) && parsed.dashboardWidgets.length > 0
-            ? parsed.dashboardWidgets
-            : prefs.dashboardWidgets
-      };
-      onUpdatePrefs(merged);
+      const parsed: unknown = JSON.parse(importText);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        setStatusMsg(t(lang, 'set.importInvalid'));
+        return;
+      }
+      const sanitized = sanitizeUiPrefs(parsed);
+      onUpdatePrefs(sanitized);
       setImportText('');
-      setStatusMsg(isEn ? 'Imported UI preferences successfully.' : '已成功恢复界面主题、字体与布局配置。');
+      setStatusMsg(t(lang, 'set.importSuccess'));
     } catch {
-      setStatusMsg(isEn ? 'Invalid JSON format.' : 'JSON 格式无效，请检查后重试。');
+      setStatusMsg(t(lang, 'set.importInvalid'));
     }
   }
 
@@ -663,6 +728,56 @@ export default function SettingsPanel({
 
       {!isGuest && (
         <div class="card">
+          <h3>{tr(lang, '修改登录密码', 'Account Password')}</h3>
+          <p class="muted" style="margin-top:0">
+            {tr(
+              lang,
+              '通过当前已鉴权会话直接设置或更新长期登录密码（无需在游戏聊天框输入明文 /gd passwd，服务端仅以 PBKDF2 哈希安全落盘）。',
+              'Set or update your persistent login password directly via this authenticated session — no plaintext /gd passwd in game chat. Stored with PBKDF2 hashing on the server.'
+            )}
+          </p>
+          <form onSubmit={updatePassword}>
+            <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+              <input
+                type="password"
+                autoComplete="new-password"
+                style="min-width:200px"
+                placeholder={tr(lang, '输入新密码（至少 4 位）', 'New password (min 4 chars)')}
+                value={newPassword}
+                onInput={(e) => setNewPassword((e.target as HTMLInputElement).value)}
+                disabled={pwdBusy}
+              />
+              <input
+                type="password"
+                autoComplete="new-password"
+                style="min-width:200px"
+                placeholder={tr(lang, '再次确认新密码', 'Confirm new password')}
+                value={confirmPassword}
+                onInput={(e) => setConfirmPassword((e.target as HTMLInputElement).value)}
+                disabled={pwdBusy}
+              />
+              <button
+                type="submit"
+                class="btn primary"
+                disabled={pwdBusy || !newPassword || !confirmPassword}
+              >
+                {pwdBusy ? tr(lang, '正在保存…', 'Updating…') : tr(lang, '更新登录密码', 'Update Password')}
+              </button>
+            </div>
+          </form>
+          {pwdFeedback && (
+            <div
+              class="card"
+              style={`margin-top:10px;margin-bottom:0;padding:8px 12px;border-color:${pwdFeedback.ok ? 'var(--green)' : 'var(--red)'};border-left:3px solid ${pwdFeedback.ok ? 'var(--green)' : 'var(--red)'}`}
+            >
+              <span style={`color:${pwdFeedback.ok ? 'var(--green)' : 'var(--red)'}`}>{pwdFeedback.text}</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {!isGuest && (
+        <div class="card">
           <h3>{isEn ? 'Access Tokens (Owner / Guest Read-Only)' : '访问令牌管理（主人令牌 / 访客只读令牌）'}</h3>
           <p class="muted" style="margin-top:0">
             {isEn
@@ -695,7 +810,7 @@ export default function SettingsPanel({
               max={8760}
               value={ttlHours}
               onInput={(e) => setTtlHours(parseInt((e.target as HTMLInputElement).value, 10) || 0)}
-              title="有效小时数，0 为永久"
+              title={tr(lang, '有效小时数，0 为永久', 'Valid hours, 0 = never expires')}
             />
             <span class="muted">{isEn ? 'hours (0=never)' : '小时（0 为永久）'}</span>
             <button type="button" class="btn accent" onClick={issueToken}>

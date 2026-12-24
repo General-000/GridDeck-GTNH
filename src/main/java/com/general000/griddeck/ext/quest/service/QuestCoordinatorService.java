@@ -9,8 +9,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
 
 import com.general000.griddeck.core.spi.ContractResult;
@@ -45,13 +48,47 @@ public final class QuestCoordinatorService {
     public static final int MAX_CLAIM_ALL_QUESTS = 64;
     public static final int DEFAULT_SEARCH_LIMIT = 50;
     public static final int MAX_SEARCH_LIMIT = 200;
+    public static final int ESCROW_LOCK_STRIPES = 256;
 
-    private static final long MAIN_THREAD_TIMEOUT_SEC = 5L;
+    private static final int LAMBDA_PENDING = 0;
+    private static final int LAMBDA_STARTED = 1;
+    private static final int LAMBDA_TIMED_OUT = 2;
+
+    private static final long DEFAULT_MAIN_THREAD_TIMEOUT_MS = 5_000L;
     private static final long CONTRACT_TIMEOUT_MS = 4500L;
 
     private final GridDeckContext ctx;
     private final QuestBridge bridge;
-    private final ConcurrentHashMap<String, ReentrantLock> escrowLocks = new ConcurrentHashMap<String, ReentrantLock>();
+    private final long mainThreadTimeoutMs;
+    private final ReentrantLock[] escrowLockPool = new ReentrantLock[ESCROW_LOCK_STRIPES];
+
+    private static final class CallerIdentity {
+        final String actor;
+        final boolean op;
+        final String role;
+        final String guestOwner;
+
+        CallerIdentity(String actor, boolean op, String role, String guestOwner) {
+            this.actor = actor != null ? actor.trim() : "";
+            this.op = op;
+            this.role = !isBlank(role) ? role.trim() : (op ? "OP" : "OWNER");
+            this.guestOwner = guestOwner != null ? guestOwner.trim() : "";
+        }
+    }
+
+    private static final class GuardedOutcome<T> {
+        final boolean timedOutBeforeStart;
+        final boolean timedOutAfterStart;
+        final T value;
+        final Throwable error;
+
+        GuardedOutcome(boolean timedOutBeforeStart, boolean timedOutAfterStart, T value, Throwable error) {
+            this.timedOutBeforeStart = timedOutBeforeStart;
+            this.timedOutAfterStart = timedOutAfterStart;
+            this.value = value;
+            this.error = error;
+        }
+    }
 
     private static final class AeStockInfo {
         final boolean available;
@@ -121,8 +158,37 @@ public final class QuestCoordinatorService {
     }
 
     public QuestCoordinatorService(GridDeckContext ctx, QuestBridge bridge) {
+        this(ctx, bridge, DEFAULT_MAIN_THREAD_TIMEOUT_MS);
+    }
+
+    public QuestCoordinatorService(GridDeckContext ctx, QuestBridge bridge, long mainThreadTimeoutMs) {
         this.ctx = ctx;
         this.bridge = bridge;
+        this.mainThreadTimeoutMs = Math.max(50L, mainThreadTimeoutMs);
+        for (int i = 0; i < ESCROW_LOCK_STRIPES; i++) {
+            this.escrowLockPool[i] = new ReentrantLock();
+        }
+    }
+
+    public boolean isSamePartyMember(String playerA, String playerB) {
+        if (isBlank(playerA) || isBlank(playerB)) {
+            return false;
+        }
+        if (playerA.trim().equalsIgnoreCase(playerB.trim())) {
+            return true;
+        }
+        if (!isBridgeAvailable()) {
+            return false;
+        }
+        try {
+            Boolean same = ctx.runOnMainThread(
+                () -> Boolean.valueOf(bridge.areSamePartyOnMainThread(playerA.trim(), playerB.trim())))
+                .get(mainThreadTimeoutMs, TimeUnit.MILLISECONDS);
+            return Boolean.TRUE.equals(same);
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            return false;
+        }
     }
 
     public boolean isBridgeAvailable() {
@@ -143,7 +209,7 @@ public final class QuestCoordinatorService {
         }
 
         List<QuestLineSummary> lines = ctx.runOnMainThread(() -> bridge.listQuestLinesOnMainThread(effPlayer))
-            .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+            .get(mainThreadTimeoutMs, TimeUnit.MILLISECONDS);
         if (lines == null) {
             lines = Collections.emptyList();
         }
@@ -180,7 +246,7 @@ public final class QuestCoordinatorService {
 
         QuestGraphData graph = ctx.runOnMainThread(
             () -> bridge.getQuestLineGraphOnMainThread(lineId.trim(), effPlayer))
-            .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+            .get(mainThreadTimeoutMs, TimeUnit.MILLISECONDS);
         if (graph == null) {
             throw new IllegalArgumentException("未找到指定的任务线: " + lineId.trim());
         }
@@ -203,11 +269,17 @@ public final class QuestCoordinatorService {
     }
 
     public Map<String, Object> getQuestDetail(String questId, String bridgeId, String player) throws Exception {
+        return getQuestDetail(questId, bridgeId, player, player, false, "OWNER", "");
+    }
+
+    public Map<String, Object> getQuestDetail(String questId, String bridgeId, String player,
+        String actor, boolean isOp, String role, String guestOwner) throws Exception {
         if (isBlank(questId)) {
             throw new IllegalArgumentException("缺少 questId");
         }
         long t0 = System.nanoTime();
         String effPlayer = normalizePlayer(player);
+        CallerIdentity caller = new CallerIdentity(!isBlank(actor) ? actor : effPlayer, isOp, role, guestOwner);
         if (!isBridgeAvailable()) {
             Map<String, Object> unavail = new LinkedHashMap<String, Object>();
             unavail.put("available", Boolean.FALSE);
@@ -219,7 +291,7 @@ public final class QuestCoordinatorService {
 
         QuestDetail detail = ctx.runOnMainThread(
             () -> bridge.getQuestDetailOnMainThread(questId.trim(), effPlayer))
-            .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+            .get(mainThreadTimeoutMs, TimeUnit.MILLISECONDS);
         if (detail == null) {
             throw new IllegalArgumentException("未找到指定任务: " + questId.trim());
         }
@@ -240,7 +312,7 @@ public final class QuestCoordinatorService {
                         String cacheKey = req.key + "|" + (task.ignoreNbt ? "1" : "0");
                         AeStockInfo info = stockCache.get(cacheKey);
                         if (info == null) {
-                            info = queryAeStock(bridgeId, req.key, req.iconKey, task.ignoreNbt);
+                            info = queryAeStock(bridgeId, req.key, req.iconKey, task.ignoreNbt, caller);
                             stockCache.put(cacheKey, info);
                         }
                         req.aeStock = info.count;
@@ -315,7 +387,7 @@ public final class QuestCoordinatorService {
 
         List<QuestSearchHit> hits = ctx.runOnMainThread(
             () -> bridge.searchQuestsOnMainThread(cleanQuery, cleanState, mainOnly, effLimit, effPlayer))
-            .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+            .get(mainThreadTimeoutMs, TimeUnit.MILLISECONDS);
         if (hits == null) {
             hits = Collections.emptyList();
         }
@@ -342,6 +414,12 @@ public final class QuestCoordinatorService {
      */
     public Map<String, Object> submitQuestTask(String questId, int taskIndex, String bridgeId, boolean chainPrereqs,
         String player, boolean isGuest) throws Exception {
+        return submitQuestTask(questId, taskIndex, bridgeId, chainPrereqs, player, isGuest, false,
+            isGuest ? "GUEST" : "OWNER", "");
+    }
+
+    public Map<String, Object> submitQuestTask(String questId, int taskIndex, String bridgeId, boolean chainPrereqs,
+        String player, boolean isGuest, boolean isOp, String role, String guestOwner) throws Exception {
         if (isGuest || isGuestPlayer(player)) {
             throw new SecurityException("访客只读会话不允许提交任务");
         }
@@ -356,6 +434,7 @@ public final class QuestCoordinatorService {
             return errorMap("extension_unavailable", bridge != null ? bridge.unavailableReason() : "BetterQuesting 不可用");
         }
 
+        CallerIdentity caller = new CallerIdentity(effPlayer, isOp, role, guestOwner);
         String targetQuestId = questId.trim();
         QuestDetail targetDetail = fetchQuestDetail(targetQuestId, effPlayer);
         if (targetDetail == null) {
@@ -378,7 +457,7 @@ public final class QuestCoordinatorService {
             executionOrder = Collections.singletonList(targetQuestId);
         }
 
-        List<ReentrantLock> acquired = tryAcquireEscrowLocks(effPlayer, executionOrder);
+        List<ReentrantLock> acquired = tryAcquireEscrowLocks(executionOrder);
         if (acquired == null) {
             return errorMap("busy", "该任务（或前置任务）正在执行提交/领奖，请勿并发重复操作");
         }
@@ -424,7 +503,7 @@ public final class QuestCoordinatorService {
                 for (QuestTaskDto task : targetTasks) {
                     if (task.completed) continue;
                     Map<String, Object> taskOutcome = executeSingleTaskSubmit(
-                        currentQuestId, current.name, task, bridgeId, effPlayer, submittedTasks, refundedAll);
+                        currentQuestId, current.name, task, bridgeId, effPlayer, caller, submittedTasks, refundedAll);
                     if (!Boolean.TRUE.equals(taskOutcome.get("ok"))) {
                         String code = String.valueOf(taskOutcome.get("code"));
                         String msg = String.valueOf(taskOutcome.get("message"));
@@ -481,18 +560,26 @@ public final class QuestCoordinatorService {
     /**
      * Claims a quest's rewards directly into the AE network.
      * <p>
-     * Strict safety invariants:
+     * Anti-dupe safety invariants:
      * <ol>
      *   <li>Rejects GUEST callers.</li>
-     *   <li>Only permits {@code state == UNCLAIMED} and ALL rewards being resolvable {@code item} or {@code choice}.</li>
-     *   <li>Runs {@code simulate_inject} for EVERY reward item first; aborts cleanly leaving quest {@code UNCLAIMED}
-     *       if ANY item fails AE space verification.</li>
-     *   <li>Injects all reward items, then marks quest claimed and syncs party in BetterQuesting (with extract rollback
-     *       if concurrent AE fill or BQ mark failure occurs).</li>
+     *   <li>Acquires bounded striped mutex keyed by {@code questId} (blocks concurrent party double-claims).</li>
+     *   <li>Validates ALL rewards are resolvable {@code item}/{@code choice} and runs {@code simulate_inject} FIRST.</li>
+     *   <li>Atomically verifies unclaimed AND marks quest claimed on the main thread FIRST (guarded by
+     *       {@code AtomicInteger PENDING/STARTED/TIMED_OUT}) BEFORE injecting any item into AE.</li>
+     *   <li>Injects all rewards into AE; if any inject fails, rolls back already-injected items AND rolls back
+     *       the BetterQuesting claim mark cleanly.</li>
      * </ol>
      */
     public Map<String, Object> claimQuestRewardToAe(String questId, String bridgeId,
         Map<Integer, Integer> choiceSelections, String player, boolean isGuest) throws Exception {
+        return claimQuestRewardToAe(questId, bridgeId, choiceSelections, player, isGuest, false,
+            isGuest ? "GUEST" : "OWNER", "");
+    }
+
+    public Map<String, Object> claimQuestRewardToAe(String questId, String bridgeId,
+        Map<Integer, Integer> choiceSelections, String player, boolean isGuest, boolean isOp,
+        String role, String guestOwner) throws Exception {
         if (isGuest || isGuestPlayer(player)) {
             throw new SecurityException("访客只读会话不允许领取任务奖励");
         }
@@ -503,6 +590,13 @@ public final class QuestCoordinatorService {
         if (effPlayer.isEmpty()) {
             throw new IllegalArgumentException("缺少玩家名");
         }
+        CallerIdentity caller = new CallerIdentity(effPlayer, isOp, role, guestOwner);
+        return claimQuestRewardToAeInternal(questId.trim(), null, bridgeId, choiceSelections, effPlayer, caller);
+    }
+
+    private Map<String, Object> claimQuestRewardToAeInternal(String targetQuestId, QuestDetail prefetchedDetail,
+        String bridgeId, Map<Integer, Integer> choiceSelections, String effPlayer, CallerIdentity caller)
+        throws Exception {
         if (!isBridgeAvailable()) {
             return errorMap("extension_unavailable", bridge != null ? bridge.unavailableReason() : "BetterQuesting 不可用");
         }
@@ -510,14 +604,13 @@ public final class QuestCoordinatorService {
             return errorMap("ae_unavailable", "AE 存储存取契约 (ae.storage.transfer.v1) 不可用，无法领取奖励至 AE");
         }
 
-        String targetQuestId = questId.trim();
-        List<ReentrantLock> acquired = tryAcquireEscrowLocks(effPlayer, Collections.singletonList(targetQuestId));
+        List<ReentrantLock> acquired = tryAcquireEscrowLocks(Collections.singletonList(targetQuestId));
         if (acquired == null) {
             return errorMap("busy", "该任务正在执行提交/领奖，请勿重复点击");
         }
 
         try {
-            QuestDetail detail = fetchQuestDetail(targetQuestId, effPlayer);
+            QuestDetail detail = prefetchedDetail != null ? prefetchedDetail : fetchQuestDetail(targetQuestId, effPlayer);
             if (detail == null) {
                 return errorMap("not_found", "未找到指定任务: " + targetQuestId);
             }
@@ -624,7 +717,8 @@ public final class QuestCoordinatorService {
             for (Map.Entry<String, QuestItemRequirement> simEntry : simItemMap.entrySet()) {
                 QuestItemRequirement item = simEntry.getValue();
                 long totalCount = simCountMap.get(simEntry.getKey()).longValue();
-                AeTransferOutcome sim = transferAe(bridgeId, "simulate_inject", item.key, totalCount, item.nbtBase64);
+                AeTransferOutcome sim = transferAe(
+                    bridgeId, "simulate_inject", item.key, totalCount, item.nbtBase64, caller);
                 if (!sim.ok || sim.remaining > 0L || sim.transferred < totalCount) {
                     Map<String, Object> err = errorMap("ae_space_insufficient",
                         "AE 存储空间不足，无法存入奖励「" + safeLabel(item.displayName, item.key)
@@ -637,44 +731,53 @@ public final class QuestCoordinatorService {
                 }
             }
 
-            // 3. Modulate inject ALL rewards into AE (track for rollback on concurrent fill)
+            // 3. Anti-dupe P0-6: atomically verify unclaimed AND mark claimed FIRST on server main thread
+            // BEFORE injecting any reward into AE, guarded by AtomicInteger PENDING/STARTED/TIMED_OUT!
+            GuardedOutcome<Boolean> markOutcome = runGuardedOnMainThread(
+                () -> Boolean.valueOf(bridge.markQuestClaimedAndSyncPartyOnMainThread(targetQuestId, effPlayer)));
+
+            if (markOutcome.timedOutAfterStart) {
+                Map<String, Object> err = errorMap("claim_timeout_uncertain",
+                    "领奖状态标记超时但已在主线程启动，为防复制未写入 AE，请刷新后确认任务状态");
+                err.put("state", QuestGraphNode.STATE_UNCLAIMED);
+                return err;
+            }
+            if (markOutcome.timedOutBeforeStart || markOutcome.error != null || !Boolean.TRUE.equals(markOutcome.value)) {
+                String reason = markOutcome.error != null && markOutcome.error.getMessage() != null
+                    ? markOutcome.error.getMessage()
+                    : (markOutcome.timedOutBeforeStart ? "主线程排队超时" : "任务已被领取或 BetterQuesting 拒绝标记");
+                Map<String, Object> err = errorMap("claim_mark_failed",
+                    "标记任务已领取失败 (" + reason + ")，未向 AE 写入任何奖励");
+                err.put("state", QuestGraphNode.STATE_UNCLAIMED);
+                return err;
+            }
+
+            // 4. Modulate inject ALL rewards into AE; if ANY inject fails, roll back AE items AND unclaim mark!
             List<InjectedRewardEntry> injected = new ArrayList<InjectedRewardEntry>(resolvedRewards.size());
             for (QuestItemRequirement item : resolvedRewards) {
-                AeTransferOutcome inj = transferAe(bridgeId, "inject", item.key, item.required, item.nbtBase64);
+                AeTransferOutcome inj = transferAe(bridgeId, "inject", item.key, item.required, item.nbtBase64, caller);
                 if (inj.transferred > 0L) {
                     injected.add(new InjectedRewardEntry(
                         item.key, item.iconKey, safeLabel(item.displayName, item.key), inj.transferred, item.nbtBase64));
                 }
                 if (!inj.ok || inj.remaining > 0L || inj.transferred < item.required) {
-                    rollbackInjectedRewards(bridgeId, injected);
+                    boolean fullRollback = rollbackInjectedRewards(bridgeId, injected, caller);
+                    String finalState = QuestGraphNode.STATE_COMPLETED;
+                    if (fullRollback) {
+                        GuardedOutcome<Boolean> unclaimOutcome = runGuardedOnMainThread(
+                            () -> Boolean.valueOf(bridge.unclaimQuestAndSyncPartyOnMainThread(targetQuestId, effPlayer)));
+                        if (Boolean.TRUE.equals(unclaimOutcome.value)) {
+                            finalState = QuestGraphNode.STATE_UNCLAIMED;
+                        }
+                    }
                     Map<String, Object> err = errorMap("ae_inject_failed",
-                        "AE 并发写满，未能完整存入「" + safeLabel(item.displayName, item.key)
-                            + "」，已回滚已写入奖励且任务保持未领取状态");
-                    err.put("state", QuestGraphNode.STATE_UNCLAIMED);
+                        fullRollback
+                            ? ("AE 并发写满，未能完整存入「" + safeLabel(item.displayName, item.key)
+                                + "」，已回滚已写入奖励并恢复任务为未领取状态")
+                            : ("AE 并发写满且部分奖励未能完整撤回，为防复制任务保持已领取状态"));
+                    err.put("state", finalState);
                     return err;
                 }
-            }
-
-            // 4. Mark claimed & sync party in BetterQuesting on main thread
-            boolean marked = false;
-            Throwable markErr = null;
-            try {
-                Boolean res = ctx.runOnMainThread(
-                    () -> Boolean.valueOf(bridge.markQuestClaimedAndSyncPartyOnMainThread(targetQuestId, effPlayer)))
-                    .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
-                marked = Boolean.TRUE.equals(res);
-            } catch (Throwable t) {
-                markErr = t;
-            }
-
-            if (!marked) {
-                rollbackInjectedRewards(bridgeId, injected);
-                String reason = markErr != null && markErr.getMessage() != null
-                    ? markErr.getMessage() : "BetterQuesting 拒绝标记已领取";
-                Map<String, Object> err = errorMap("claim_mark_failed",
-                    "标记任务已领取失败 (" + reason + ")，已尝试从 AE 撤回奖励以防复制");
-                err.put("state", QuestGraphNode.STATE_UNCLAIMED);
-                return err;
             }
 
             List<Map<String, Object>> claimedItems = new ArrayList<Map<String, Object>>(injected.size());
@@ -706,6 +809,11 @@ public final class QuestCoordinatorService {
      */
     public Map<String, Object> claimAllUnclaimedToAe(String bridgeId, String lineId, String player, boolean isGuest)
         throws Exception {
+        return claimAllUnclaimedToAe(bridgeId, lineId, player, isGuest, false, isGuest ? "GUEST" : "OWNER", "");
+    }
+
+    public Map<String, Object> claimAllUnclaimedToAe(String bridgeId, String lineId, String player, boolean isGuest,
+        boolean isOp, String role, String guestOwner) throws Exception {
         if (isGuest || isGuestPlayer(player)) {
             throw new SecurityException("访客只读会话不允许批量领取任务奖励");
         }
@@ -720,10 +828,11 @@ public final class QuestCoordinatorService {
             return errorMap("ae_unavailable", "AE 存储存取契约 (ae.storage.transfer.v1) 不可用，无法批量领取奖励至 AE");
         }
 
+        CallerIdentity caller = new CallerIdentity(effPlayer, isOp, role, guestOwner);
         String cleanLineId = lineId != null ? lineId.trim() : "";
         List<String> unclaimedIds = ctx.runOnMainThread(
             () -> bridge.listUnclaimedQuestIdsOnMainThread(cleanLineId, effPlayer))
-            .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+            .get(mainThreadTimeoutMs, TimeUnit.MILLISECONDS);
         if (unclaimedIds == null) {
             unclaimedIds = Collections.emptyList();
         }
@@ -776,8 +885,9 @@ public final class QuestCoordinatorService {
                 continue;
             }
 
-            Map<String, Object> claimRes = claimQuestRewardToAe(
-                cleanQuestId, bridgeId, Collections.<Integer, Integer>emptyMap(), effPlayer, false);
+            // Pass already-fetched QuestDetail directly to avoid re-querying BQ twice per quest!
+            Map<String, Object> claimRes = claimQuestRewardToAeInternal(
+                cleanQuestId, detail, bridgeId, Collections.<Integer, Integer>emptyMap(), effPlayer, caller);
             if (Boolean.TRUE.equals(claimRes.get("ok"))) {
                 Object rawItems = claimRes.get("claimedItems");
                 int itemCount = (rawItems instanceof List) ? ((List<?>) rawItems).size() : 0;
@@ -840,9 +950,9 @@ public final class QuestCoordinatorService {
         out.put("aeTransferAvailable", Boolean.valueOf(ctx.contracts() != null && ctx.contracts().isAvailable(CONTRACT_AE_TRANSFER)));
         if (avail) {
             List<QuestLineSummary> lines = ctx.runOnMainThread(() -> bridge.listQuestLinesOnMainThread(""))
-                .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+                .get(mainThreadTimeoutMs, TimeUnit.MILLISECONDS);
             Integer totalQuests = ctx.runOnMainThread(() -> Integer.valueOf(bridge.getTotalQuestCountOnMainThread()))
-                .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+                .get(mainThreadTimeoutMs, TimeUnit.MILLISECONDS);
             out.put("totalLines", Integer.valueOf(lines != null ? lines.size() : 0));
             out.put("totalQuests", totalQuests != null ? totalQuests : Integer.valueOf(0));
         } else {
@@ -856,7 +966,11 @@ public final class QuestCoordinatorService {
     @SuppressWarnings("unchecked")
     public Map<String, Object> handleQueryContract(Object payload) throws Exception {
         String action = "summary";
-        String player = "";
+        String requestedPlayer = "";
+        String actor = "";
+        boolean isOp = false;
+        String role = "";
+        String guestOwner = "";
         String lineId = null;
         String questId = null;
         String bridgeId = null;
@@ -864,12 +978,56 @@ public final class QuestCoordinatorService {
         if (payload instanceof Map) {
             Map<?, ?> m = (Map<?, ?>) payload;
             if (m.get("action") != null) action = String.valueOf(m.get("action")).trim();
-            if (m.get("player") != null) player = String.valueOf(m.get("player")).trim();
+            if (m.get("player") != null) requestedPlayer = String.valueOf(m.get("player")).trim();
+            if (m.get("actor") != null) actor = String.valueOf(m.get("actor")).trim();
+            if (m.get("op") instanceof Boolean) {
+                isOp = ((Boolean) m.get("op")).booleanValue();
+            } else if (m.get("isOp") instanceof Boolean) {
+                isOp = ((Boolean) m.get("isOp")).booleanValue();
+            }
+            if (m.get("role") != null) role = String.valueOf(m.get("role")).trim();
+            if (m.get("guestOwner") != null) guestOwner = String.valueOf(m.get("guestOwner")).trim();
             if (m.get("lineId") != null) lineId = String.valueOf(m.get("lineId")).trim();
             if (m.get("questId") != null) questId = String.valueOf(m.get("questId")).trim();
             if (m.get("bridgeId") != null) bridgeId = String.valueOf(m.get("bridgeId")).trim();
         } else if (payload instanceof String) {
-            player = ((String) payload).trim();
+            requestedPlayer = ((String) payload).trim();
+            actor = requestedPlayer;
+        }
+
+        boolean isGuest = !isOp && ("GUEST".equalsIgnoreCase(role) || isGuestPlayer(actor));
+        String effectiveBase = isGuest
+            ? (!isBlank(guestOwner) ? guestOwner : extractGuestOwnerFromName(actor))
+            : (!isBlank(actor) ? actor : requestedPlayer);
+
+        String player;
+        if (isOp) {
+            player = !isBlank(requestedPlayer) ? requestedPlayer : effectiveBase;
+        } else if (isGuest) {
+            if (!isBlank(requestedPlayer) && !isBlank(effectiveBase)
+                && !requestedPlayer.equalsIgnoreCase(effectiveBase)
+                && !isSamePartyMember(effectiveBase, requestedPlayer)) {
+                throw new SecurityException("访客会话无权查询其他玩家的任务进度");
+            }
+            player = !isBlank(requestedPlayer) ? requestedPlayer : effectiveBase;
+        } else {
+            if (!isBlank(requestedPlayer) && !isBlank(actor)
+                && !requestedPlayer.equalsIgnoreCase(actor)
+                && !isSamePartyMember(actor, requestedPlayer)) {
+                throw new SecurityException("无权查询其他玩家的任务进度");
+            }
+            player = !isBlank(requestedPlayer) ? requestedPlayer : actor;
+        }
+
+        if (!isBlank(bridgeId)
+            && !ctx.canAccessNetworkByActor(
+                !isBlank(actor) ? actor : player,
+                isOp,
+                !isBlank(role) ? role : (isOp ? "OP" : (isGuest ? "GUEST" : "OWNER")),
+                guestOwner,
+                bridgeId,
+                false)) {
+            throw new SecurityException("无权访问目标 AE 网络: " + bridgeId);
         }
 
         if ("search".equalsIgnoreCase(action)) {
@@ -886,7 +1044,8 @@ public final class QuestCoordinatorService {
             return getLineGraph(lineId, player);
         }
         if ("detail".equalsIgnoreCase(action) || !isBlank(questId)) {
-            return getQuestDetail(questId, bridgeId, player);
+            return getQuestDetail(questId, bridgeId, player,
+                !isBlank(actor) ? actor : player, isOp, role, guestOwner);
         }
         Map<String, Object> linesRes = listLines(player);
         if ("lines".equalsIgnoreCase(action)) {
@@ -909,16 +1068,73 @@ public final class QuestCoordinatorService {
         return linesRes;
     }
 
+    // ---- Guarded Main-Thread Execution (Anti-Dupe P0-6) ----
+
+    private <T> GuardedOutcome<T> runGuardedOnMainThread(Callable<T> task) {
+        final AtomicInteger state = new AtomicInteger(LAMBDA_PENDING);
+        CompletableFuture<T> future = ctx.runOnMainThread(() -> {
+            if (!state.compareAndSet(LAMBDA_PENDING, LAMBDA_STARTED)) {
+                return null;
+            }
+            return task.call();
+        });
+        try {
+            T val = future.get(mainThreadTimeoutMs, TimeUnit.MILLISECONDS);
+            return new GuardedOutcome<T>(false, false, val, null);
+        } catch (TimeoutException te) {
+            if (state.compareAndSet(LAMBDA_PENDING, LAMBDA_TIMED_OUT)) {
+                return new GuardedOutcome<T>(true, false, null, te);
+            }
+            // Lambda already transitioned to STARTED before timeout; wait briefly for clean settlement
+            try {
+                long graceMs = Math.min(Math.max(mainThreadTimeoutMs * 2L, 200L), 10_000L);
+                T val = future.get(graceMs, TimeUnit.MILLISECONDS);
+                return new GuardedOutcome<T>(false, false, val, null);
+            } catch (TimeoutException te2) {
+                return new GuardedOutcome<T>(false, true, null, te2);
+            } catch (Throwable t2) {
+                Throwable cause = unwrapCause(t2);
+                if (cause instanceof VirtualMachineError) throw (VirtualMachineError) cause;
+                return new GuardedOutcome<T>(false, false, null, cause);
+            }
+        } catch (Throwable t) {
+            Throwable cause = unwrapCause(t);
+            if (cause instanceof VirtualMachineError) throw (VirtualMachineError) cause;
+            return new GuardedOutcome<T>(false, false, null, cause);
+        }
+    }
+
+    private static Throwable unwrapCause(Throwable t) {
+        if (t instanceof VirtualMachineError) {
+            throw (VirtualMachineError) t;
+        }
+        if (t instanceof java.util.concurrent.ExecutionException && t.getCause() != null) {
+            Throwable c = t.getCause();
+            if (c instanceof VirtualMachineError) {
+                throw (VirtualMachineError) c;
+            }
+            return c;
+        }
+        return t;
+    }
+
     // ---- Task Submission Core ----
 
     private Map<String, Object> executeSingleTaskSubmit(String questId, String questName, QuestTaskDto task,
-        String bridgeId, String player, List<Map<String, Object>> submittedTasks,
+        String bridgeId, String player, CallerIdentity caller, List<Map<String, Object>> submittedTasks,
         List<Map<String, Object>> refundedAll) throws Exception {
 
         if (QuestTaskDto.TYPE_CHECKBOX.equals(task.type)) {
-            QuestTaskApplyResult res = ctx.runOnMainThread(
-                () -> bridge.markCheckboxCompleteOnMainThread(questId, task.index, player))
-                .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+            GuardedOutcome<QuestTaskApplyResult> out = runGuardedOnMainThread(
+                () -> bridge.markCheckboxCompleteOnMainThread(questId, task.index, player));
+            if (out.timedOutBeforeStart || out.timedOutAfterStart) {
+                return errorMap("submit_timeout", "复选框提交主线程超时，请刷新确认状态");
+            }
+            if (out.error != null) {
+                return errorMap("submit_failed",
+                    out.error.getMessage() != null ? out.error.getMessage() : "复选框提交异常");
+            }
+            QuestTaskApplyResult res = out.value;
             if (res == null || !res.ok) {
                 return errorMap("submit_failed", res != null ? res.message : "复选框提交失败");
             }
@@ -941,7 +1157,7 @@ public final class QuestCoordinatorService {
             if (task.items != null) {
                 for (QuestItemRequirement req : task.items) {
                     if (req == null || isBlank(req.key)) continue;
-                    AeStockInfo stock = queryAeStock(bridgeId, req.key, req.iconKey, task.ignoreNbt);
+                    AeStockInfo stock = queryAeStock(bridgeId, req.key, req.iconKey, task.ignoreNbt, caller);
                     if (!stock.available || stock.count < req.required) {
                         missing.add(missingEntry(req, req.required, stock.count));
                     }
@@ -953,9 +1169,16 @@ public final class QuestCoordinatorService {
                 err.put("missing", missing);
                 return err;
             }
-            QuestTaskApplyResult res = ctx.runOnMainThread(
-                () -> bridge.markDetectTaskCompleteOnMainThread(questId, task.index, player))
-                .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+            GuardedOutcome<QuestTaskApplyResult> out = runGuardedOnMainThread(
+                () -> bridge.markDetectTaskCompleteOnMainThread(questId, task.index, player));
+            if (out.timedOutBeforeStart || out.timedOutAfterStart) {
+                return errorMap("submit_timeout", "检测任务主线程超时，请刷新确认状态");
+            }
+            if (out.error != null) {
+                return errorMap("submit_failed",
+                    out.error.getMessage() != null ? out.error.getMessage() : "检测任务标记异常");
+            }
+            QuestTaskApplyResult res = out.value;
             if (res == null || !res.ok) {
                 return errorMap("submit_failed", res != null ? res.message : "检测任务标记失败");
             }
@@ -963,7 +1186,7 @@ public final class QuestCoordinatorService {
             return taskOkMap(res);
         }
 
-        // Case B: Consume == true -> Virtual Escrow (check -> extract -> apply on main thread -> refund unconsumed!)
+        // Case B: Consume == true -> Virtual Escrow (check -> extract -> guarded apply on main thread -> refund unconsumed!)
         if (!ctx.contracts().isAvailable(CONTRACT_AE_TRANSFER)) {
             return errorMap("ae_unavailable", "AE 存储存取契约 (ae.storage.transfer.v1) 不可用");
         }
@@ -981,7 +1204,7 @@ public final class QuestCoordinatorService {
                     missing.add(missingEntry(req, needed, 0L));
                     continue;
                 }
-                AeStockInfo stock = queryAeStock(bridgeId, req.key, req.iconKey, task.ignoreNbt);
+                AeStockInfo stock = queryAeStock(bridgeId, req.key, req.iconKey, task.ignoreNbt, caller);
                 if (!stock.available || stock.count < needed) {
                     missing.add(missingEntry(req, needed, stock.count));
                 } else {
@@ -1005,7 +1228,7 @@ public final class QuestCoordinatorService {
             if (isBlank(effKey)) effKey = req.key;
             String reqNbt = task.ignoreNbt ? null : req.nbtBase64;
 
-            AeTransferOutcome ext = transferAe(bridgeId, "extract", effKey, needed, reqNbt);
+            AeTransferOutcome ext = transferAe(bridgeId, "extract", effKey, needed, reqNbt, caller);
             String extractedNbt = !isBlank(ext.nbtBase64) ? ext.nbtBase64 : reqNbt;
             if (ext.transferred > 0L) {
                 escrow.add(new EscrowEntry(
@@ -1014,7 +1237,7 @@ public final class QuestCoordinatorService {
             }
             if (!ext.ok || ext.transferred < needed) {
                 // Concurrent depletion mid-extraction -> immediately refund everything extracted so far!
-                refundEscrowEntries(bridgeId, escrow, null, refundedAll);
+                refundEscrowEntries(bridgeId, escrow, null, refundedAll, caller);
                 return errorMap("extract_failed",
                     "从 AE 提取「" + safeLabel(req.displayName, effKey)
                         + "」不足 (" + ext.transferred + "/" + needed + ")，已全额退回已提取物品");
@@ -1027,29 +1250,41 @@ public final class QuestCoordinatorService {
             inputs.add(new QuestSubmitInput(e.reqIndex, e.stackType, e.key, e.extractedCount, e.nbtBase64));
         }
 
-        // Apply to BetterQuesting on main thread (catch ANY exception to guarantee 100% refund!)
-        QuestTaskApplyResult applyRes = null;
-        Throwable applyErr = null;
-        try {
-            applyRes = ctx.runOnMainThread(
-                () -> bridge.submitTaskOnMainThread(questId, task.index, inputs, player))
-                .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
-        } catch (Throwable t) {
-            applyErr = t;
+        // Apply to BetterQuesting on main thread guarded by AtomicInteger PENDING/STARTED/TIMED_OUT!
+        GuardedOutcome<QuestTaskApplyResult> applyOutcome = runGuardedOnMainThread(
+            () -> bridge.submitTaskOnMainThread(questId, task.index, inputs, player));
+
+        if (applyOutcome.timedOutAfterStart) {
+            // Lambda already entered STARTED and did not finish within grace period: DO NOT blindly refund
+            // because BetterQuesting may still commit the task completion (would dupe items!).
             if (ctx.logger() != null) {
-                ctx.logger().warn("[ext.quest] BQ submitTaskOnMainThread threw for quest={}, refunding escrow", questId, t);
+                ctx.logger().error(
+                    "[ext.quest] submitTaskOnMainThread timed out AFTER starting for quest={}, withholding automatic refund to prevent dupe",
+                    questId);
             }
+            return errorMap("submit_timeout_uncertain",
+                "任务提交主线程超时但已启动执行，为防刷物未自动退回，请刷新确认任务进度");
         }
 
-        // Atomic escrow settlement: refund EVERY unconsumed remainder immediately!
-        if (applyErr != null || applyRes == null) {
-            refundEscrowEntries(bridgeId, escrow, null, refundedAll);
-            String msg = applyErr != null && applyErr.getMessage() != null
-                ? applyErr.getMessage() : "BetterQuesting 任务提交无响应";
+        if (applyOutcome.timedOutBeforeStart) {
+            // CAS PENDING -> TIMED_OUT succeeded: main-thread lambda will abort without mutating BQ -> 100% safe to refund!
+            refundEscrowEntries(bridgeId, escrow, null, refundedAll, caller);
+            return errorMap("submit_timeout", "主线程排队超时，未执行 BetterQuesting 提交，已全额退回提取物品");
+        }
+
+        if (applyOutcome.error != null || applyOutcome.value == null) {
+            if (ctx.logger() != null && applyOutcome.error != null) {
+                ctx.logger().warn("[ext.quest] BQ submitTaskOnMainThread threw for quest={}, refunding escrow",
+                    questId, applyOutcome.error);
+            }
+            refundEscrowEntries(bridgeId, escrow, null, refundedAll, caller);
+            String msg = applyOutcome.error != null && applyOutcome.error.getMessage() != null
+                ? applyOutcome.error.getMessage() : "BetterQuesting 任务提交无响应";
             return errorMap("submit_error", "任务提交发生异常 (" + msg + ")，已将全部提取物品退回 AE");
         }
 
-        refundEscrowEntries(bridgeId, escrow, applyRes, refundedAll);
+        QuestTaskApplyResult applyRes = applyOutcome.value;
+        refundEscrowEntries(bridgeId, escrow, applyRes, refundedAll, caller);
 
         if (!applyRes.ok) {
             return errorMap("submit_rejected",
@@ -1061,7 +1296,7 @@ public final class QuestCoordinatorService {
     }
 
     private void refundEscrowEntries(String bridgeId, List<EscrowEntry> escrow, QuestTaskApplyResult applyRes,
-        List<Map<String, Object>> refundedAll) {
+        List<Map<String, Object>> refundedAll, CallerIdentity caller) {
         for (EscrowEntry e : escrow) {
             long toRefund;
             if (applyRes == null) {
@@ -1083,7 +1318,7 @@ public final class QuestCoordinatorService {
             if (toRefund <= 0L) {
                 continue;
             }
-            AeTransferOutcome refundRes = transferAe(bridgeId, "inject", e.key, toRefund, e.nbtBase64);
+            AeTransferOutcome refundRes = transferAe(bridgeId, "inject", e.key, toRefund, e.nbtBase64, caller);
             Map<String, Object> rec = new LinkedHashMap<String, Object>();
             rec.put("key", e.key);
             rec.put("displayName", e.displayName);
@@ -1104,12 +1339,14 @@ public final class QuestCoordinatorService {
         }
     }
 
-    private void rollbackInjectedRewards(String bridgeId, List<InjectedRewardEntry> injected) {
+    private boolean rollbackInjectedRewards(String bridgeId, List<InjectedRewardEntry> injected, CallerIdentity caller) {
+        boolean allRolledBack = true;
         for (int i = injected.size() - 1; i >= 0; i--) {
             InjectedRewardEntry e = injected.get(i);
             try {
-                AeTransferOutcome ext = transferAe(bridgeId, "extract", e.key, e.count, e.nbtBase64);
+                AeTransferOutcome ext = transferAe(bridgeId, "extract", e.key, e.count, e.nbtBase64, caller);
                 if (!ext.ok || ext.transferred < e.count) {
+                    allRolledBack = false;
                     if (ctx.logger() != null) {
                         ctx.logger().error(
                             "[ext.quest] CRITICAL: Reward rollback extract incomplete for key={} count={} extracted={}",
@@ -1117,11 +1354,14 @@ public final class QuestCoordinatorService {
                     }
                 }
             } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+                allRolledBack = false;
                 if (ctx.logger() != null) {
                     ctx.logger().error("[ext.quest] CRITICAL: Reward rollback extract threw for key={}", e.key, t);
                 }
             }
         }
+        return allRolledBack;
     }
 
     /**
@@ -1179,7 +1419,7 @@ public final class QuestCoordinatorService {
 
     private QuestDetail fetchQuestDetail(String questId, String player) throws Exception {
         return ctx.runOnMainThread(() -> bridge.getQuestDetailOnMainThread(questId, player))
-            .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+            .get(mainThreadTimeoutMs, TimeUnit.MILLISECONDS);
     }
 
     private static List<QuestTaskDto> selectTasksToSubmit(QuestDetail detail, int requestedTaskIdx) {
@@ -1203,27 +1443,29 @@ public final class QuestCoordinatorService {
 
     // ---- AE Cross-Extension Contract Helpers ----
 
-    private AeStockInfo queryAeStock(String bridgeId, String key, String iconKey, boolean ignoreNbt) {
+    private AeStockInfo queryAeStock(String bridgeId, String key, String iconKey, boolean ignoreNbt,
+        CallerIdentity caller) {
         if (ctx.contracts() == null || !ctx.contracts().isAvailable(CONTRACT_AE_QUERY) || isBlank(key)) {
             return new AeStockInfo(false, false, 0L, false, key);
         }
-        AeStockInfo primary = invokeAeQuery(bridgeId, key);
+        AeStockInfo primary = invokeAeQuery(bridgeId, key, caller);
         if (primary.count > 0L || !ignoreNbt || isBlank(iconKey) || iconKey.equals(key)) {
             return primary;
         }
-        AeStockInfo fallback = invokeAeQuery(bridgeId, iconKey);
+        AeStockInfo fallback = invokeAeQuery(bridgeId, iconKey, caller);
         return fallback.count > primary.count ? fallback : primary;
     }
 
-    private AeStockInfo invokeAeQuery(String bridgeId, String key) {
+    private AeStockInfo invokeAeQuery(String bridgeId, String key, CallerIdentity caller) {
         Map<String, Object> req = new LinkedHashMap<String, Object>();
         if (!isBlank(bridgeId)) {
             req.put("bridgeId", bridgeId.trim());
         }
         req.put("key", key.trim());
+        attachCallerIdentity(req, caller);
         try {
             ContractResult cr = ctx.contracts().call(CONTRACT_AE_QUERY, req, CONTRACT_TIMEOUT_MS)
-                .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+                .get(mainThreadTimeoutMs, TimeUnit.MILLISECONDS);
             if (cr == null || !cr.isOk() || !(cr.getData() instanceof Map)) {
                 return new AeStockInfo(false, false, 0L, false, key.trim());
             }
@@ -1233,6 +1475,7 @@ public final class QuestCoordinatorService {
             boolean craftable = Boolean.TRUE.equals(data.get("craftable"));
             return new AeStockInfo(true, found, Math.max(0L, count), craftable, key.trim());
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (ctx.logger() != null) {
                 ctx.logger().debug("[ext.quest] ae.storage.query.v1 failed for key={}: {}", key, t.getMessage());
             }
@@ -1240,7 +1483,8 @@ public final class QuestCoordinatorService {
         }
     }
 
-    private AeTransferOutcome transferAe(String bridgeId, String action, String key, long count, String nbtBase64) {
+    private AeTransferOutcome transferAe(String bridgeId, String action, String key, long count, String nbtBase64,
+        CallerIdentity caller) {
         if (count <= 0L) {
             return new AeTransferOutcome(true, 0L, 0L, nbtBase64, "");
         }
@@ -1257,9 +1501,10 @@ public final class QuestCoordinatorService {
         if (!isBlank(nbtBase64)) {
             req.put("nbtBase64", nbtBase64.trim());
         }
+        attachCallerIdentity(req, caller);
         try {
             ContractResult cr = ctx.contracts().call(CONTRACT_AE_TRANSFER, req, CONTRACT_TIMEOUT_MS)
-                .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+                .get(mainThreadTimeoutMs, TimeUnit.MILLISECONDS);
             if (cr == null || !cr.isOk()) {
                 String msg = cr != null && cr.getErrorMessage() != null ? cr.getErrorMessage() : "AE 契约调用失败";
                 return new AeTransferOutcome(false, 0L, count, null, msg);
@@ -1287,28 +1532,41 @@ public final class QuestCoordinatorService {
             String msg = data.get("message") != null ? String.valueOf(data.get("message")) : "";
             return new AeTransferOutcome(ok, transferred, remaining, retNbt, msg);
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return new AeTransferOutcome(false, 0L, count, null,
                 t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName());
         }
     }
 
-    // ---- Virtual Escrow Mutex Helpers ----
+    private static void attachCallerIdentity(Map<String, Object> req, CallerIdentity caller) {
+        if (caller == null) return;
+        req.put("player", caller.actor);
+        req.put("actor", caller.actor);
+        req.put("op", Boolean.valueOf(caller.op));
+        req.put("role", caller.role);
+        if (!isBlank(caller.guestOwner)) {
+            req.put("guestOwner", caller.guestOwner);
+        }
+    }
 
-    private List<ReentrantLock> tryAcquireEscrowLocks(String player, List<String> questIds) {
-        List<String> sortedKeys = new ArrayList<String>(questIds.size());
-        Set<String> dedup = new LinkedHashSet<String>();
-        String pNorm = player.trim().toLowerCase(Locale.ROOT);
+    // ---- Bounded Striped Virtual Escrow Mutex Helpers (Keyed by questId) ----
+
+    private List<ReentrantLock> tryAcquireEscrowLocks(List<String> questIds) {
+        List<Integer> sortedStripes = new ArrayList<Integer>(questIds.size());
+        Set<Integer> dedup = new LinkedHashSet<Integer>();
         for (String qId : questIds) {
-            String key = pNorm + "|" + qId.trim().toLowerCase(Locale.ROOT);
-            if (dedup.add(key)) {
-                sortedKeys.add(key);
+            if (isBlank(qId)) continue;
+            int stripe = (qId.trim().toLowerCase(Locale.ROOT).hashCode() & 0x7FFFFFFF) % ESCROW_LOCK_STRIPES;
+            Integer boxed = Integer.valueOf(stripe);
+            if (dedup.add(boxed)) {
+                sortedStripes.add(boxed);
             }
         }
-        Collections.sort(sortedKeys);
+        Collections.sort(sortedStripes);
 
-        List<ReentrantLock> acquired = new ArrayList<ReentrantLock>(sortedKeys.size());
-        for (String key : sortedKeys) {
-            ReentrantLock lock = escrowLocks.computeIfAbsent(key, k -> new ReentrantLock());
+        List<ReentrantLock> acquired = new ArrayList<ReentrantLock>(sortedStripes.size());
+        for (Integer stripe : sortedStripes) {
+            ReentrantLock lock = escrowLockPool[stripe.intValue()];
             if (!lock.tryLock()) {
                 releaseLocks(acquired);
                 return null;
@@ -1325,6 +1583,15 @@ public final class QuestCoordinatorService {
                 locks.get(i).unlock();
             } catch (IllegalMonitorStateException ignored) {}
         }
+    }
+
+    private static String extractGuestOwnerFromName(String name) {
+        if (isBlank(name)) return "";
+        String clean = name.trim();
+        if (clean.toLowerCase(Locale.ROOT).startsWith("guest@") && clean.length() > 6) {
+            return clean.substring(6).trim();
+        }
+        return "";
     }
 
     // ---- Static Formatting / Utility Helpers ----

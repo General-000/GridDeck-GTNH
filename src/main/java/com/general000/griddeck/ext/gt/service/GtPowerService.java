@@ -6,6 +6,7 @@ import java.math.RoundingMode;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -21,6 +22,7 @@ import com.general000.griddeck.ext.gt.model.BatteryBufferInfo;
 import com.general000.griddeck.ext.gt.model.GtPowerScanResult;
 import com.general000.griddeck.ext.gt.model.LscInfo;
 import com.general000.griddeck.ext.gt.model.PowerHistoryPoint;
+import com.general000.griddeck.ext.gt.model.WirelessPowerInfo;
 
 /**
  * Pure-Java GregTech power telemetry service:
@@ -34,10 +36,23 @@ import com.general000.griddeck.ext.gt.model.PowerHistoryPoint;
 public final class GtPowerService {
 
     public static final int HISTORY_CAPACITY = 180;
+    public static final long DEFAULT_SCAN_CACHE_TTL_MS = 3_000L;
+    public static final int MAX_WIRELESS_CACHE = 128;
+    private static final int MAX_SCAN_CACHE_ENTRIES = 64;
     private static final long MAX_DELTA_WINDOW_MS = 600_000L;
     private static final long POLL_IDLE_GAP_MS = 4_500L;
     private static final BigInteger MAX_LONG_BI = BigInteger.valueOf(Long.MAX_VALUE);
     private static final BigInteger MIN_LONG_BI = BigInteger.valueOf(Long.MIN_VALUE);
+
+    private static final class CachedScan {
+        final GtPowerScanResult scan;
+        final long fetchedAtMs;
+
+        CachedScan(GtPowerScanResult scan, long fetchedAtMs) {
+            this.scan = scan;
+            this.fetchedAtMs = fetchedAtMs;
+        }
+    }
 
     private static final class WirelessSample {
         final BigInteger eu;
@@ -54,64 +69,130 @@ public final class GtPowerService {
     private final GridDeckContext ctx;
     private final GtWorldBridge bridge;
     private final LongSupplier clockMs;
+    private final long scanCacheTtlMs;
 
     private final ArrayDeque<PowerHistoryPoint> historyRing = new ArrayDeque<PowerHistoryPoint>(HISTORY_CAPACITY);
     private final ConcurrentHashMap<String, WirelessSample> lastWireless = new ConcurrentHashMap<String, WirelessSample>();
+    private final ConcurrentHashMap<String, CachedScan> scanCache = new ConcurrentHashMap<String, CachedScan>();
     private volatile long lastSampleAtMs = 0L;
 
     public GtPowerService(GridDeckContext ctx, GtWorldBridge bridge) {
-        this(ctx, bridge, System::currentTimeMillis);
+        this(ctx, bridge, System::currentTimeMillis, DEFAULT_SCAN_CACHE_TTL_MS);
     }
 
     public GtPowerService(GridDeckContext ctx, GtWorldBridge bridge, LongSupplier clockMs) {
+        this(ctx, bridge, clockMs, DEFAULT_SCAN_CACHE_TTL_MS);
+    }
+
+    public GtPowerService(GridDeckContext ctx, GtWorldBridge bridge, LongSupplier clockMs, long scanCacheTtlMs) {
         this.ctx = ctx;
         this.bridge = bridge;
         this.clockMs = clockMs != null ? clockMs : System::currentTimeMillis;
+        this.scanCacheTtlMs = Math.max(0L, scanCacheTtlMs);
     }
 
     public Map<String, Object> getSnapshot(String requestedOwner, String callerUser, String bridgeId) throws Exception {
+        return getSnapshot(requestedOwner, callerUser, bridgeId, true, "OP", "");
+    }
+
+    public Map<String, Object> getSnapshot(String requestedOwner, String callerUser, String bridgeId,
+        boolean isOp, String role, String guestOwner) throws Exception {
         long t0 = System.nanoTime();
-        GtPowerScanResult scan = ctx.runOnMainThread(() -> bridge.scanPower(requestedOwner, callerUser))
-            .get(4, TimeUnit.SECONDS);
-        if (scan == null) {
-            scan = new GtPowerScanResult();
-        }
         long nowMs = clockMs.getAsLong();
 
-        // 1. Aggregate LSC totals using BigInteger to support endgame capacities > 2^63
+        // Strict multiplayer isolation: non-OP callers CANNOT pass another player's owner
+        final String effectiveOwner;
+        final String scanRequestedOwner;
+        final String scanCaller;
+        if (isOp) {
+            effectiveOwner = notBlank(requestedOwner) ? requestedOwner.trim() : "";
+            scanRequestedOwner = notBlank(requestedOwner) ? requestedOwner.trim() : null;
+            scanCaller = notBlank(callerUser) ? callerUser.trim() : null;
+        } else {
+            effectiveOwner = "GUEST".equalsIgnoreCase(safeStr(role).trim())
+                ? safeStr(guestOwner).trim()
+                : safeStr(callerUser).trim();
+            scanRequestedOwner = notBlank(effectiveOwner) ? effectiveOwner : null;
+            scanCaller = notBlank(effectiveOwner) ? effectiveOwner : null;
+        }
+
+        GtPowerScanResult scan = getOrScanPower(scanRequestedOwner, scanCaller, isOp, nowMs);
+
+        // 1. Filter & aggregate LSC totals (strictly by GT5U owner for non-OP) using BigInteger
+        List<Map<String, Object>> lscItemMaps = new ArrayList<Map<String, Object>>();
         BigInteger lscStoredTotal = BigInteger.ZERO;
         BigInteger lscCapTotal = BigInteger.ZERO;
         long lscInTotal = 0L;
         long lscOutTotal = 0L;
         for (int i = 0; i < scan.lscs.size(); i++) {
             LscInfo lsc = scan.lscs.get(i);
+            if (lsc == null) continue;
+            if (!canAccessOwner(lsc.owner, effectiveOwner, isOp)) continue;
             lscStoredTotal = lscStoredTotal.add(parseBigInt(lsc.storedEu));
             lscCapTotal = lscCapTotal.add(parseBigInt(lsc.capacityEu));
             lscInTotal = saturatingAdd(lscInTotal, lsc.inputEuPerTick);
             lscOutTotal = saturatingAdd(lscOutTotal, lsc.outputEuPerTick);
+            // Convert LscInfo -> Map<String, Object> so MonitorBindingService.findLscItemMetric matches individual LSCs
+            lscItemMaps.add(lsc.toMap());
         }
         double lscFillPct = computeFillPct(lscStoredTotal, lscCapTotal);
         long lscNetTotal = saturatingSub(lscInTotal, lscOutTotal);
 
-        // 2. Aggregate Battery Buffer totals
+        // 2. Filter & aggregate Battery Buffer totals
+        List<BatteryBufferInfo> visibleBats = new ArrayList<BatteryBufferInfo>();
         BigInteger batStoredTotal = BigInteger.ZERO;
         BigInteger batCapTotal = BigInteger.ZERO;
         for (int i = 0; i < scan.batteryBuffers.size(); i++) {
             BatteryBufferInfo bat = scan.batteryBuffers.get(i);
+            if (bat == null) continue;
+            if (!canAccessOwner(bat.owner, effectiveOwner, isOp)) continue;
+            visibleBats.add(bat);
             batStoredTotal = batStoredTotal.add(BigInteger.valueOf(Math.max(0L, bat.storedEu)));
             batCapTotal = batCapTotal.add(BigInteger.valueOf(Math.max(0L, bat.capacityEu)));
         }
         double batFillPct = computeFillPct(batStoredTotal, batCapTotal);
 
-        // 3. Compute live wireless EU/t delta from consecutive BigInteger readings
-        String wirelessKey = normalizeOwnerKey(
-            notBlank(requestedOwner) ? requestedOwner : scan.primaryWirelessOwner);
-        BigInteger currentWirelessEu = parseBigInt(scan.primaryWirelessStoredEu);
-        BigInteger wirelessDeltaBi = computeAndStoreWirelessDelta(wirelessKey, currentWirelessEu, nowMs);
+        // 3. Filter Wireless EU strictly to effectiveOwner for non-OP & compute live EU/t delta
+        List<WirelessPowerInfo> visibleWirelessOwners = new ArrayList<WirelessPowerInfo>();
+        String resolvedWirelessOwner = "";
+        String resolvedWirelessUuid = "";
+        BigInteger currentWirelessEu = BigInteger.ZERO;
+        if (isOp) {
+            if (scan.wirelessOwners != null) {
+                visibleWirelessOwners.addAll(scan.wirelessOwners);
+            }
+            resolvedWirelessOwner = safeStr(scan.primaryWirelessOwner);
+            resolvedWirelessUuid = safeStr(scan.primaryWirelessUuid);
+            currentWirelessEu = parseBigInt(scan.primaryWirelessStoredEu);
+        } else if (notBlank(effectiveOwner)) {
+            if (scan.wirelessOwners != null) {
+                for (int i = 0; i < scan.wirelessOwners.size(); i++) {
+                    WirelessPowerInfo wpi = scan.wirelessOwners.get(i);
+                    if (wpi != null && notBlank(wpi.owner) && wpi.owner.equalsIgnoreCase(effectiveOwner)) {
+                        visibleWirelessOwners.add(wpi);
+                        resolvedWirelessOwner = wpi.owner;
+                        resolvedWirelessUuid = safeStr(wpi.uuid);
+                        currentWirelessEu = parseBigInt(wpi.storedEu);
+                        break;
+                    }
+                }
+            }
+            if (visibleWirelessOwners.isEmpty() && notBlank(scan.primaryWirelessOwner)
+                && scan.primaryWirelessOwner.equalsIgnoreCase(effectiveOwner)) {
+                resolvedWirelessOwner = scan.primaryWirelessOwner;
+                resolvedWirelessUuid = safeStr(scan.primaryWirelessUuid);
+                currentWirelessEu = parseBigInt(scan.primaryWirelessStoredEu);
+            }
+        }
+
+        String wirelessKey = normalizeOwnerKey(resolvedWirelessOwner);
+        BigInteger wirelessDeltaBi = (scan.wirelessAvailable && notBlank(wirelessKey))
+            ? computeAndStoreWirelessDelta(wirelessKey, currentWirelessEu, nowMs)
+            : BigInteger.ZERO;
         long wirelessDeltaLong = clampToLong(wirelessDeltaBi);
 
-        // 4. Optional AE2 power contract query (ae.power.query.v1) with graceful degradation
-        Map<String, Object> aeSection = queryAePower(bridgeId);
+        // 4. Optional AE2 power contract query (ae.power.query.v1) with graceful degradation & caller identity
+        Map<String, Object> aeSection = queryAePower(bridgeId, callerUser, isOp, role, guestOwner);
         double aeUsage = asDouble(aeSection.get("avgUsageAePerTick"), 0.0D);
 
         // 5. Push sample into 180-point rolling ring buffer
@@ -121,34 +202,34 @@ public final class GtPowerService {
 
         long elapsedNs = System.nanoTime() - t0;
         ctx.recordStageTiming("snapshot", "gt.power", elapsedNs);
-        ctx.recordCacheCount("lsc", scan.lscs.size());
+        ctx.recordCacheCount("lsc", lscItemMaps.size());
 
         // 6. Build response envelope
         Map<String, Object> wirelessMap = new LinkedHashMap<String, Object>();
         wirelessMap.put("available", Boolean.valueOf(scan.wirelessAvailable));
-        wirelessMap.put("owner", scan.primaryWirelessOwner != null ? scan.primaryWirelessOwner : "");
-        wirelessMap.put("uuid", scan.primaryWirelessUuid != null ? scan.primaryWirelessUuid : "");
+        wirelessMap.put("owner", resolvedWirelessOwner);
+        wirelessMap.put("uuid", resolvedWirelessUuid);
         wirelessMap.put("storedEu", currentWirelessEu.toString());
         wirelessMap.put("deltaEuPerTick", Long.valueOf(wirelessDeltaLong));
         wirelessMap.put("deltaEuPerTickStr", wirelessDeltaBi.toString());
-        wirelessMap.put("owners", scan.wirelessOwners);
+        wirelessMap.put("owners", visibleWirelessOwners);
 
         Map<String, Object> lscMap = new LinkedHashMap<String, Object>();
-        lscMap.put("count", Integer.valueOf(scan.lscs.size()));
+        lscMap.put("count", Integer.valueOf(lscItemMaps.size()));
         lscMap.put("totalStoredEu", lscStoredTotal.toString());
         lscMap.put("totalCapacityEu", lscCapTotal.toString());
         lscMap.put("fillPct", Double.valueOf(lscFillPct));
         lscMap.put("totalInputEuPerTick", Long.valueOf(lscInTotal));
         lscMap.put("totalOutputEuPerTick", Long.valueOf(lscOutTotal));
         lscMap.put("netEuPerTick", Long.valueOf(lscNetTotal));
-        lscMap.put("items", scan.lscs);
+        lscMap.put("items", lscItemMaps);
 
         Map<String, Object> batMap = new LinkedHashMap<String, Object>();
-        batMap.put("count", Integer.valueOf(scan.batteryBuffers.size()));
+        batMap.put("count", Integer.valueOf(visibleBats.size()));
         batMap.put("totalStoredEu", batStoredTotal.toString());
         batMap.put("totalCapacityEu", batCapTotal.toString());
         batMap.put("fillPct", Double.valueOf(batFillPct));
-        batMap.put("items", scan.batteryBuffers);
+        batMap.put("items", visibleBats);
 
         Map<String, Object> scanMeta = new LinkedHashMap<String, Object>();
         scanMeta.put("scannedTileEntities", Integer.valueOf(scan.scannedTileEntities));
@@ -164,6 +245,29 @@ public final class GtPowerService {
         out.put("ae", aeSection);
         out.put("scanMeta", scanMeta);
         return out;
+    }
+
+    private GtPowerScanResult getOrScanPower(String requestedOwner, String callerUser, boolean isOp, long nowMs)
+        throws Exception {
+        String cacheKey = (isOp ? "op:" : "u:") + normalizeOwnerKey(requestedOwner) + "|" + normalizeOwnerKey(callerUser);
+        if (scanCacheTtlMs > 0L) {
+            CachedScan cached = scanCache.get(cacheKey);
+            if (cached != null && (nowMs - cached.fetchedAtMs) >= 0L && (nowMs - cached.fetchedAtMs) < scanCacheTtlMs) {
+                return cached.scan;
+            }
+        }
+        GtPowerScanResult scan = ctx.runOnMainThread(() -> bridge.scanPower(requestedOwner, callerUser))
+            .get(4, TimeUnit.SECONDS);
+        if (scan == null) {
+            scan = new GtPowerScanResult();
+        }
+        if (scanCacheTtlMs > 0L) {
+            if (scanCache.size() >= MAX_SCAN_CACHE_ENTRIES) {
+                scanCache.clear();
+            }
+            scanCache.put(cacheKey, new CachedScan(scan, nowMs));
+        }
+        return scan;
     }
 
     public Map<String, Object> getHistory(int limit) {
@@ -196,16 +300,25 @@ public final class GtPowerService {
 
     /**
      * Lightweight background sampler invoked periodically by {@code GtExtension} so the power chart
-     * accumulates recent history even before the user opens the Power panel.
+     * accumulates recent history when active WebSocket sessions exist (hibernates at 0 sessions or when paused).
      */
     public void pollSampleIfIdle() {
+        if (ctx != null) {
+            if (ctx.isScanningPaused()) {
+                return;
+            }
+            if (ctx.sessions() != null && ctx.sessions().activeSessionCount() == 0) {
+                return;
+            }
+        }
         long now = clockMs.getAsLong();
         if (lastSampleAtMs > 0L && (now - lastSampleAtMs) < POLL_IDLE_GAP_MS) {
             return;
         }
         try {
-            getSnapshot(null, null, null);
+            getSnapshot(null, null, null, true, "OP", "");
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (ctx.logger() != null) {
                 ctx.logger().debug("[ext.gt] Background power sample skipped: {}", t.getMessage());
             }
@@ -217,7 +330,12 @@ public final class GtPowerService {
             historyRing.clear();
         }
         lastWireless.clear();
+        scanCache.clear();
         lastSampleAtMs = 0L;
+    }
+
+    public int wirelessCacheSize() {
+        return lastWireless.size();
     }
 
     private void recordHistoryPoint(PowerHistoryPoint point) {
@@ -230,6 +348,9 @@ public final class GtPowerService {
     }
 
     private BigInteger computeAndStoreWirelessDelta(String key, BigInteger currentEu, long nowMs) {
+        if (!notBlank(key)) {
+            return BigInteger.ZERO;
+        }
         WirelessSample prev = lastWireless.get(key);
         BigInteger deltaPerTick = BigInteger.ZERO;
         if (prev != null) {
@@ -244,12 +365,41 @@ public final class GtPowerService {
                 deltaPerTick = prev.lastDeltaPerTick;
             }
         }
+        if (!lastWireless.containsKey(key) && lastWireless.size() >= MAX_WIRELESS_CACHE) {
+            pruneOldestWirelessEntry();
+        }
         lastWireless.put(key, new WirelessSample(currentEu, nowMs, deltaPerTick));
         return deltaPerTick;
     }
 
+    private void pruneOldestWirelessEntry() {
+        String oldestKey = null;
+        long oldestTs = Long.MAX_VALUE;
+        Iterator<Map.Entry<String, WirelessSample>> it = lastWireless.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<String, WirelessSample> e = it.next();
+            WirelessSample ws = e.getValue();
+            if (ws == null || ws.tsMs < oldestTs) {
+                oldestTs = ws != null ? ws.tsMs : Long.MIN_VALUE;
+                oldestKey = e.getKey();
+            }
+        }
+        if (oldestKey != null) {
+            lastWireless.remove(oldestKey);
+        }
+    }
+
+    private static boolean canAccessOwner(String resourceOwner, String effectiveOwner, boolean isOp) {
+        if (isOp) {
+            return true;
+        }
+        return notBlank(resourceOwner) && notBlank(effectiveOwner)
+            && resourceOwner.trim().equalsIgnoreCase(effectiveOwner.trim());
+    }
+
     @SuppressWarnings("unchecked")
-    private Map<String, Object> queryAePower(String bridgeId) {
+    private Map<String, Object> queryAePower(String bridgeId, String callerUser, boolean isOp,
+        String role, String guestOwner) {
         Map<String, Object> fallback = new LinkedHashMap<String, Object>();
         fallback.put("available", Boolean.FALSE);
         fallback.put("storedAe", Double.valueOf(0.0D));
@@ -265,6 +415,14 @@ public final class GtPowerService {
             Map<String, Object> req = new LinkedHashMap<String, Object>();
             if (notBlank(bridgeId)) {
                 req.put("bridgeId", bridgeId.trim());
+            }
+            if (notBlank(callerUser)) {
+                req.put("actor", callerUser.trim());
+            }
+            req.put("op", Boolean.valueOf(isOp));
+            req.put("role", notBlank(role) ? role.trim() : (isOp ? "OP" : "OWNER"));
+            if (notBlank(guestOwner)) {
+                req.put("guestOwner", guestOwner.trim());
             }
             ContractResult cr = ctx.contracts().call("ae.power.query.v1", req, 1500L).get(2, TimeUnit.SECONDS);
             if (cr == null || !cr.isOk() || !(cr.getData() instanceof Map)) {
@@ -286,6 +444,7 @@ public final class GtPowerService {
             ae.put("networks", nets instanceof List ? nets : Collections.emptyList());
             return ae;
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (ctx.logger() != null) {
                 ctx.logger().debug("[ext.gt] Optional ae.power.query.v1 call degraded: {}", t.getMessage());
             }
@@ -367,5 +526,9 @@ public final class GtPowerService {
 
     private static boolean notBlank(String s) {
         return s != null && !s.trim().isEmpty();
+    }
+
+    private static String safeStr(String s) {
+        return s != null ? s : "";
     }
 }

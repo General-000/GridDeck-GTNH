@@ -1,7 +1,9 @@
 package com.general000.griddeck.ext.dh.bridge;
 
 import java.io.File;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 import com.general000.griddeck.ext.dh.model.DhBeaconCoord;
 import com.general000.griddeck.ext.dh.model.DhCommandResult;
@@ -34,6 +36,14 @@ public interface DhBridge {
 
     /** Returns live Forge dimension name if loaded, or {@code null} to fall back to static GTNH table. */
     String resolveDimensionName(int dim);
+
+    /**
+     * Snapshots all loaded Forge dimension ID -> display name mappings on the Minecraft main thread
+     * so async SQLite directory walks never call {@code DimensionManager} off the server thread.
+     */
+    default Map<Integer, String> snapshotDimensionNames() {
+        return Collections.emptyMap();
+    }
 
     /** Returns {@code true} when {@code dh_sqlite.JDBC} is loadable via reflection. */
     boolean isJdbcDriverAvailable();

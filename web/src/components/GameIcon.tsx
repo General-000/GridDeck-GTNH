@@ -3,11 +3,27 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { socket } from '../core/GridDeckSocket';
 
 // Module-level live icon revision store subscribed once to WebSocket `icons.ready` events
+const MAX_ICON_REVISIONS = 5000;
 const iconRevisions = new Map<string, number>();
 const keyListeners = new Map<string, Set<() => void>>();
 const wildcardListeners = new Set<() => void>();
 let globalRevision = 0;
 let socketSubscribed = false;
+
+function bumpIconRevision(key: string): number {
+  const prev = iconRevisions.get(key) || 0;
+  const nextRev = prev + 1;
+  if (prev > 0) {
+    iconRevisions.delete(key);
+  }
+  iconRevisions.set(key, nextRev);
+  while (iconRevisions.size > MAX_ICON_REVISIONS) {
+    const oldest = iconRevisions.keys().next().value;
+    if (oldest === undefined) break;
+    iconRevisions.delete(oldest);
+  }
+  return nextRev;
+}
 
 function ensureIconSocketSubscription(): void {
   if (socketSubscribed) return;
@@ -33,8 +49,7 @@ function ensureIconSocketSubscription(): void {
         globalRevision++;
         continue;
       }
-      const nextRev = (iconRevisions.get(k) || 0) + 1;
-      iconRevisions.set(k, nextRev);
+      bumpIconRevision(k);
       const set = keyListeners.get(k);
       if (set) {
         set.forEach((fn) => toNotify.add(fn));

@@ -12,6 +12,7 @@
   --panel: #2b313e;
   --panel-alt: #262b36;
   --panel-elev: #333a49;
+  --surface-deep: #171b23;
   --slot-bg: #1b1f28;
   --slot-hover: #353d4d;
   --border: #3e4758;
@@ -58,6 +59,7 @@
   --panel: #ffffff;
   --panel-alt: #f6f8fb;
   --panel-elev: #eef2f7;
+  --surface-deep: #dce3ee;
   --slot-bg: #e4e9f1;
   --slot-hover: #d8e1ee;
   --border: #cfd7e3;
@@ -86,6 +88,7 @@
   --panel: #fffcf6;
   --panel-alt: #f7f2e8;
   --panel-elev: #efe7d8;
+  --surface-deep: #ded4c2;
   --slot-bg: #e7dfd0;
   --slot-hover: #ddd2be;
   --border: #d6cab6;
@@ -114,6 +117,7 @@
   --panel: #ffffff;
   --panel-alt: #f4faf8;
   --panel-elev: #e6f2ef;
+  --surface-deep: #cfe2dc;
   --slot-bg: #dceae6;
   --slot-hover: #cde0da;
   --border: #c3dad4;
@@ -143,6 +147,7 @@
   --panel: #2e3440;
   --panel-alt: #292e39;
   --panel-elev: #373e4d;
+  --surface-deep: #1a1f28;
   --slot-bg: #1f242d;
   --slot-hover: #3b4252;
   --border: #434c5e;
@@ -171,6 +176,7 @@
   --panel: #26312b;
   --panel-alt: #212b26;
   --panel-elev: #2f3d35;
+  --surface-deep: #131916;
   --slot-bg: #171e1a;
   --slot-hover: #314038;
   --border: #394a41;
@@ -200,6 +206,7 @@
   --panel: #1e222a;
   --panel-alt: #181b22;
   --panel-elev: #262b35;
+  --surface-deep: #0c0e13;
   --slot-bg: #101318;
   --slot-hover: #292f3b;
   --border: #343b49;
@@ -228,6 +235,7 @@
   --panel: #241e19;
   --panel-alt: #1d1814;
   --panel-elev: #2e2620;
+  --surface-deep: #0e0c09;
   --slot-bg: #13100d;
   --slot-hover: #332b23;
   --border: #473a2e;
@@ -256,6 +264,7 @@
   --panel: #1a212d;
   --panel-alt: #151b25;
   --panel-elev: #232c3c;
+  --surface-deep: #090d14;
   --slot-bg: #0d1118;
   --slot-hover: #243042;
   --border: #303d52;
@@ -284,6 +293,7 @@
   --panel: #1d1d29;
   --panel-alt: #171722;
   --panel-elev: #262636;
+  --surface-deep: #0a0a10;
   --slot-bg: #0e0e15;
   --slot-hover: #2c2c3f;
   --border: #36364d;
@@ -359,6 +369,24 @@ body {
 }
 button, input, select, textarea {
   font-family: inherit;
+}
+
+/* Keyboard Focus Accessibility */
+.btn:focus-visible,
+.gd-nav-item:focus-visible,
+.gd-nav-sec-btn:focus-visible,
+.gd-collapse-btn:focus-visible,
+.gd-tab:focus-visible,
+.gd-seg-btn:focus-visible,
+.login-mode-btn:focus-visible,
+button:focus-visible,
+a:focus-visible,
+[role="button"]:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 /* Custom sleek dark industrial scrollbars */
@@ -619,6 +647,12 @@ tbody tr:hover td {
 /* ============================================================================
  * Shell: Collapsible Grouped Sidebar + Ultra-Slim 46px Topbar + Quick Popover
  * ============================================================================ */
+.gd-mobile-backdrop,
+.gd-mobile-menu-btn,
+.gd-mobile-close-btn {
+  display: none;
+}
+
 .gd-shell {
   display: flex;
   min-height: 100vh;
@@ -1453,21 +1487,21 @@ tbody tr:hover td {
 .ae-icon-fallback {
   width: 34px; height: 34px; border-radius: 2px;
   display: flex; align-items: center; justify-content: center;
-  font-size: 11px; font-weight: 700; color: #fff;
+  font-size: 0.79rem; font-weight: 700; color: #fff;
 }
 .ae-slot-count {
   position: absolute; right: 3px; bottom: 1px;
-  font-family: var(--mono); font-size: 10.5px; font-weight: 800;
+  font-family: var(--mono); font-size: 0.75rem; font-weight: 800;
   color: #fff; text-shadow: 1px 1px 0 #000, -1px 0 0 #000, 0 1px 2px #000;
 }
 .ae-badge-craft {
   position: absolute; left: 3px; top: 0;
-  font-family: var(--mono); font-size: 12px; font-weight: 800; color: var(--cyan);
+  font-family: var(--mono); font-size: 0.86rem; font-weight: 800; color: var(--cyan);
   text-shadow: 1px 1px 0 #000;
 }
 .ae-badge-pin {
   position: absolute; right: 3px; top: 0;
-  font-size: 10px; color: var(--amber);
+  font-size: 0.71rem; color: var(--amber);
 }
 .ae-flow-dot {
   position: absolute; left: 3px; bottom: 3px;
@@ -1762,7 +1796,7 @@ tbody tr:hover td {
 .rts-grp-btn {
   position: relative; min-width: 28px; height: 28px; border-radius: 3px;
   border: 1px solid var(--border); background: var(--slot-bg); color: var(--muted);
-  font-family: var(--mono); font-size: 12px; cursor: pointer;
+  font-family: var(--mono); font-size: 0.86rem; cursor: pointer;
   display: inline-flex; align-items: center; justify-content: center; gap: 2px; padding: 0 5px;
 }
 .rts-grp-btn:hover { border-color: var(--accent); color: var(--text); }
@@ -1780,7 +1814,7 @@ tbody tr:hover td {
 }
 .veh-dpad { display: grid; grid-template-columns: repeat(3, 44px); gap: 5px; justify-content: center; margin-top: 6px; }
 .veh-dpad .btn { padding: 6px 0; font-weight: 700; font-family: var(--mono); user-select: none; }
-.rts-grp-btn small { font-size: 9.5px; opacity: 0.85; }
+.rts-grp-btn small { font-size: 0.68rem; opacity: 0.85; }
 .rts-maint-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin-top: 10px; }
 .rts-ctrl-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; margin-top: 11px; padding-top: 9px; border-top: 1px dashed var(--border); }
 .rts-ctrl-grid .btn { padding: 5px 7px; font-size: 0.88rem; }
@@ -1894,7 +1928,7 @@ tbody tr:hover td {
   right: 2px;
   bottom: 1px;
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 0.71rem;
   font-weight: 800;
   line-height: 1.05;
   color: #f8fafc;
@@ -1905,13 +1939,13 @@ tbody tr:hover td {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.nei-slot.fluid .nei-slot-qty { color: #67e8f9; font-size: 9.5px; }
+.nei-slot.fluid .nei-slot-qty { color: #67e8f9; font-size: 0.68rem; }
 .nei-slot-cat {
   position: absolute;
   left: 2px;
   bottom: 1px;
   font-family: var(--mono);
-  font-size: 8.5px;
+  font-size: 0.61rem;
   font-weight: 800;
   padding: 0 3px;
   border-radius: 2px;
@@ -1927,7 +1961,7 @@ tbody tr:hover td {
   top: -5px;
   right: -5px;
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 0.64rem;
   font-weight: 800;
   padding: 1px 3px;
   border-radius: 2px;
@@ -1961,7 +1995,7 @@ tbody tr:hover td {
   border: 1px solid rgba(255, 255, 255, 0.3);
   padding: 0;
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 0.64rem;
   font-weight: 800;
   line-height: 1;
   display: inline-flex;
@@ -2056,8 +2090,73 @@ tbody tr:hover td {
   .gd-topbar-crumb { display: none; }
 }
 @media (max-width: 768px) {
-  .gd-sidebar:not(.collapsed) { width: 178px; }
-  .gd-topbar { padding: 0 10px; gap: 6px; }
+  .gd-mobile-menu-btn,
+  .gd-mobile-close-btn {
+    display: inline-flex;
+  }
+  .gd-desktop-collapse-btn {
+    display: none;
+  }
+  .gd-mobile-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 90;
+    background: rgba(0, 0, 0, 0.54);
+    backdrop-filter: blur(2px);
+  }
+  .gd-sidebar,
+  .gd-sidebar.collapsed,
+  .gd-sidebar:not(.collapsed) {
+    position: fixed;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 256px;
+    max-width: 82vw;
+    height: 100vh;
+    transform: translateX(-100%);
+    transition: transform 0.2s ease;
+    z-index: 95;
+    box-shadow: none;
+  }
+  .gd-sidebar.mobile-open {
+    transform: translateX(0);
+    box-shadow: 12px 0 32px rgba(0, 0, 0, 0.55);
+  }
+  .gd-main-col {
+    width: 100%;
+    max-width: 100vw;
+  }
+  .gd-topbar {
+    height: auto;
+    min-height: 46px;
+    padding: 6px 10px;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .gd-topbar-left {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: visible;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .gd-topbar-right {
+    flex: 1 1 auto;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .gd-net-select {
+    flex: 1 1 130px;
+    max-width: 100%;
+  }
+  .gd-quick-popover {
+    width: min(304px, calc(100vw - 20px));
+    max-width: calc(100vw - 20px);
+    right: 0;
+  }
   .gd-content { padding: 10px; }
   .gd-page-banner { flex-direction: column; align-items: flex-start; gap: 8px; padding: 10px 12px; }
   .gd-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
@@ -2179,6 +2278,9 @@ tbody tr:hover td {
 }
 :root[data-scheme="light"] .ae-modal-backdrop {
   background: rgba(15, 23, 42, 0.42);
+}
+:root[data-scheme="light"] .gd-mobile-backdrop {
+  background: rgba(15, 23, 42, 0.36);
 }
 :root[data-scheme="light"] .btn.danger {
   background: rgba(220, 38, 38, 0.08);

@@ -4,11 +4,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.io.Reader;
-import java.io.Writer;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -26,10 +21,12 @@ import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
 
 import com.general000.griddeck.core.spi.ContractResult;
 import com.general000.griddeck.core.spi.GridDeckContext;
+import com.general000.griddeck.core.util.AtomicJsonStore;
 import com.general000.griddeck.ext.social.bridge.SocialChatBridge;
 import com.general000.griddeck.ext.social.model.ChatMessage;
 import com.general000.griddeck.ext.social.model.OnlinePlayerInfo;
@@ -59,6 +56,8 @@ public final class SocialService {
     public static final int MAX_MESSAGE_LENGTH = 300;
     public static final int RATE_LIMIT_MAX_MESSAGES = 10;
     public static final long RATE_LIMIT_WINDOW_MS = 10_000L;
+    public static final int UPLOAD_RATE_LIMIT_MAX = 5;
+    public static final long UPLOAD_RATE_LIMIT_WINDOW_MS = 60_000L;
 
     public static final String TOPIC_CHAT_LIVE = "chat:live";
     public static final String EVENT_CHAT_MESSAGE = "chat.message";
@@ -67,6 +66,8 @@ public final class SocialService {
     public static final String HISTORY_FILE_NAME = "chat-history.json";
     public static final String SCREENSHOTS_DIR_NAME = "screenshots";
     public static final String SCREENSHOTS_INDEX_FILE = "screenshots-index.json";
+    private static final String HISTORY_FLUSH_TASK_ID = "social_history_flush";
+    private static final long HISTORY_FLUSH_PERIOD_MS = 5_000L;
 
     private static final int MAX_BASE64_CHARS = 2_100_000;
     private static final int MAX_EVICTED_MEMORY = 512;
@@ -106,6 +107,8 @@ public final class SocialService {
     private final Map<String, ScreenshotMeta> screenshots = new LinkedHashMap<String, ScreenshotMeta>();
     private final Set<String> evictedScreenshotIds = new LinkedHashSet<String>();
     private final Map<String, Deque<Long>> rateWindows = new HashMap<String, Deque<Long>>();
+    private final Map<String, Deque<Long>> uploadRateWindows = new HashMap<String, Deque<Long>>();
+    private final AtomicBoolean historyDirty = new AtomicBoolean(false);
 
     private volatile PlayersSnapshot cachedPlayers = new PlayersSnapshot(Collections.<OnlinePlayerInfo>emptyList(), 20);
 
@@ -133,6 +136,14 @@ public final class SocialService {
 
     /** Attaches the chat bridge listener to start capturing live in-game chat and player join/leave events. */
     public void start() {
+        if (ctx != null) {
+            ctx.scheduleAsync(HISTORY_FLUSH_TASK_ID, new Runnable() {
+                @Override
+                public void run() {
+                    flushDirtyHistory();
+                }
+            }, HISTORY_FLUSH_PERIOD_MS);
+        }
         if (bridge == null) {
             return;
         }
@@ -154,9 +165,25 @@ public final class SocialService {
         });
     }
 
+    /** Asynchronously flushes chat history if dirty (never called synchronously on game main thread). */
+    public void flushDirtyHistory() {
+        if (!historyDirty.compareAndSet(true, false)) {
+            return;
+        }
+        synchronized (stateLock) {
+            saveHistoryLocked();
+        }
+    }
+
+    /** Returns true when in-game chat/join/leave history changes are awaiting async disk flush. */
+    public boolean isHistoryDirty() {
+        return historyDirty.get();
+    }
+
     /** Flushes chat history and screenshot index to disk. */
     public void flush() {
         synchronized (stateLock) {
+            historyDirty.set(false);
             saveHistoryLocked();
             saveScreenshotsIndexLocked();
         }
@@ -164,6 +191,9 @@ public final class SocialService {
 
     /** Stops the chat bridge and flushes persisted state to disk. */
     public void shutdown() {
+        if (ctx != null) {
+            ctx.cancelTask(HISTORY_FLUSH_TASK_ID);
+        }
         if (bridge != null) {
             bridge.stop();
         }
@@ -312,6 +342,12 @@ public final class SocialService {
         if (isGuestUser(cleanSender, op)) {
             throw new SecurityException("访客只读会话不允许上传截图");
         }
+
+        // Enforce BOTH chat rate limit and stricter upload rate limit (5 uploads / 60s) before decoding payload
+        synchronized (stateLock) {
+            checkAndRecordUploadAndChatRateLimitsLocked(cleanSender);
+        }
+
         if (dataBase64 == null || dataBase64.trim().isEmpty()) {
             throw new IllegalArgumentException("截图数据不能为空");
         }
@@ -631,7 +667,7 @@ public final class SocialService {
 
         synchronized (stateLock) {
             appendMessageLocked(msg);
-            saveHistoryLocked();
+            historyDirty.set(true);
             recordCacheCountsLocked();
         }
         publishChatMessage(msg);
@@ -655,7 +691,7 @@ public final class SocialService {
 
         synchronized (stateLock) {
             appendMessageLocked(msg);
-            saveHistoryLocked();
+            historyDirty.set(true);
             recordCacheCountsLocked();
         }
 
@@ -682,7 +718,7 @@ public final class SocialService {
 
         synchronized (stateLock) {
             appendMessageLocked(msg);
-            saveHistoryLocked();
+            historyDirty.set(true);
             recordCacheCountsLocked();
         }
 
@@ -738,6 +774,7 @@ public final class SocialService {
                 return fresh;
             }
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (ctx.logger() != null) {
                 ctx.logger().debug("[ext.social] Using cached player list after main-thread query fallback: {}",
                     t.getMessage());
@@ -824,7 +861,7 @@ public final class SocialService {
         String key = sender.toLowerCase(Locale.ROOT);
 
         if (rateWindows.size() > MAX_RATE_BUCKETS) {
-            pruneRateWindowsLocked(cutoff);
+            pruneWindowsLocked(rateWindows, cutoff);
         }
 
         Deque<Long> bucket = rateWindows.get(key);
@@ -841,8 +878,50 @@ public final class SocialService {
         bucket.addLast(Long.valueOf(now));
     }
 
-    private void pruneRateWindowsLocked(long cutoff) {
-        Iterator<Map.Entry<String, Deque<Long>>> it = rateWindows.entrySet().iterator();
+    private void checkAndRecordUploadAndChatRateLimitsLocked(String sender) {
+        long now = clockMs.getAsLong();
+        long uploadCutoff = now - UPLOAD_RATE_LIMIT_WINDOW_MS;
+        long chatCutoff = now - RATE_LIMIT_WINDOW_MS;
+        String key = sender.toLowerCase(Locale.ROOT);
+
+        if (uploadRateWindows.size() > MAX_RATE_BUCKETS) {
+            pruneWindowsLocked(uploadRateWindows, uploadCutoff);
+        }
+        if (rateWindows.size() > MAX_RATE_BUCKETS) {
+            pruneWindowsLocked(rateWindows, chatCutoff);
+        }
+
+        Deque<Long> upBucket = uploadRateWindows.get(key);
+        if (upBucket == null) {
+            upBucket = new ArrayDeque<Long>();
+            uploadRateWindows.put(key, upBucket);
+        }
+        while (!upBucket.isEmpty() && upBucket.peekFirst().longValue() <= uploadCutoff) {
+            upBucket.removeFirst();
+        }
+        if (upBucket.size() >= UPLOAD_RATE_LIMIT_MAX) {
+            throw new IllegalArgumentException("截图上传过于频繁（每 60 秒最多 5 张），请稍后再试");
+        }
+
+        Deque<Long> chatBucket = rateWindows.get(key);
+        if (chatBucket == null) {
+            chatBucket = new ArrayDeque<Long>();
+            rateWindows.put(key, chatBucket);
+        }
+        while (!chatBucket.isEmpty() && chatBucket.peekFirst().longValue() <= chatCutoff) {
+            chatBucket.removeFirst();
+        }
+        if (chatBucket.size() >= RATE_LIMIT_MAX_MESSAGES) {
+            throw new IllegalArgumentException("发送过于频繁（每 10 秒最多 10 条），请稍后再试");
+        }
+
+        Long stamp = Long.valueOf(now);
+        upBucket.addLast(stamp);
+        chatBucket.addLast(stamp);
+    }
+
+    private static void pruneWindowsLocked(Map<String, Deque<Long>> windows, long cutoff) {
+        Iterator<Map.Entry<String, Deque<Long>>> it = windows.entrySet().iterator();
         while (it.hasNext()) {
             Deque<Long> dq = it.next().getValue();
             while (!dq.isEmpty() && dq.peekFirst().longValue() <= cutoff) {
@@ -936,11 +1015,11 @@ public final class SocialService {
 
     private void loadHistoryLocked() {
         messages.clear();
-        if (historyFile == null || !historyFile.isFile()) {
+        if (historyFile == null) {
             return;
         }
-        try (Reader r = new InputStreamReader(new FileInputStream(historyFile), StandardCharsets.UTF_8)) {
-            HistoryFilePayload fp = GSON.fromJson(r, HistoryFilePayload.class);
+        try {
+            HistoryFilePayload fp = AtomicJsonStore.readJsonWithFallback(historyFile, HistoryFilePayload.class, GSON);
             if (fp != null && fp.messages != null) {
                 int start = Math.max(0, fp.messages.size() - MAX_HISTORY);
                 for (int i = start; i < fp.messages.size(); i++) {
@@ -973,17 +1052,25 @@ public final class SocialService {
         }
         HistoryFilePayload fp = new HistoryFilePayload();
         fp.messages = new ArrayList<ChatMessage>(messages);
-        writeJsonAtomic(historyFile, fp);
+        try {
+            AtomicJsonStore.writeJsonAtomic(historyFile, fp, GSON);
+        } catch (Exception e) {
+            historyDirty.set(true);
+            if (ctx != null && ctx.logger() != null) {
+                ctx.logger().warn("[ext.social] Failed to save {}: {}", historyFile.getName(), e.getMessage());
+            }
+        }
     }
 
     private void loadScreenshotsIndexLocked() {
         screenshots.clear();
         evictedScreenshotIds.clear();
-        if (screenshotsIndexFile == null || !screenshotsIndexFile.isFile()) {
+        if (screenshotsIndexFile == null) {
             return;
         }
-        try (Reader r = new InputStreamReader(new FileInputStream(screenshotsIndexFile), StandardCharsets.UTF_8)) {
-            ScreenshotIndexPayload fp = GSON.fromJson(r, ScreenshotIndexPayload.class);
+        try {
+            ScreenshotIndexPayload fp = AtomicJsonStore.readJsonWithFallback(
+                screenshotsIndexFile, ScreenshotIndexPayload.class, GSON);
             if (fp != null) {
                 if (fp.screenshots != null) {
                     for (int i = 0; i < fp.screenshots.size(); i++) {
@@ -1026,43 +1113,11 @@ public final class SocialService {
         ScreenshotIndexPayload fp = new ScreenshotIndexPayload();
         fp.screenshots = new ArrayList<ScreenshotMeta>(screenshots.values());
         fp.evictedIds = new ArrayList<String>(evictedScreenshotIds);
-        writeJsonAtomic(screenshotsIndexFile, fp);
-    }
-
-    private void writeJsonAtomic(File target, Object payload) {
-        if (target == null) {
-            return;
-        }
-        File parent = target.getParentFile();
-        if (parent != null && !parent.exists()) {
-            parent.mkdirs();
-        }
-        File tmp = new File(parent, target.getName() + ".tmp");
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(tmp), StandardCharsets.UTF_8)) {
-            GSON.toJson(payload, w);
+        try {
+            AtomicJsonStore.writeJsonAtomic(screenshotsIndexFile, fp, GSON);
         } catch (Exception e) {
             if (ctx != null && ctx.logger() != null) {
-                ctx.logger().warn("[ext.social] Failed to write {}: {}", tmp.getName(), e.getMessage());
-            }
-            return;
-        }
-        if (target.exists() && !target.delete()) {
-            writeJsonDirect(target, payload);
-            tmp.delete();
-            return;
-        }
-        if (!tmp.renameTo(target)) {
-            writeJsonDirect(target, payload);
-            tmp.delete();
-        }
-    }
-
-    private void writeJsonDirect(File target, Object payload) {
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(target), StandardCharsets.UTF_8)) {
-            GSON.toJson(payload, w);
-        } catch (Exception e) {
-            if (ctx != null && ctx.logger() != null) {
-                ctx.logger().warn("[ext.social] Failed to write {}: {}", target.getName(), e.getMessage());
+                ctx.logger().warn("[ext.social] Failed to save {}: {}", screenshotsIndexFile.getName(), e.getMessage());
             }
         }
     }
@@ -1164,18 +1219,22 @@ public final class SocialService {
 
     /**
      * Validates decoded image magic bytes strictly against the normalized MIME type:
-     * PNG ({@code 89 50 4E 47}), JPEG ({@code FF D8 FF}), WEBP ({@code RIFF....WEBP}).
+     * PNG ({@code 89 50 4E 47 0D 0A 1A 0A}), JPEG ({@code FF D8 FF}), WEBP ({@code RIFF....WEBP}).
      */
     public static boolean matchesMagicBytes(String normalizedMime, byte[] bytes) {
         if (normalizedMime == null || bytes == null) {
             return false;
         }
         if ("image/png".equals(normalizedMime)) {
-            return bytes.length >= 4
+            return bytes.length >= 8
                 && (bytes[0] & 0xFF) == 0x89
                 && (bytes[1] & 0xFF) == 0x50
                 && (bytes[2] & 0xFF) == 0x4E
-                && (bytes[3] & 0xFF) == 0x47;
+                && (bytes[3] & 0xFF) == 0x47
+                && (bytes[4] & 0xFF) == 0x0D
+                && (bytes[5] & 0xFF) == 0x0A
+                && (bytes[6] & 0xFF) == 0x1A
+                && (bytes[7] & 0xFF) == 0x0A;
         }
         if ("image/jpeg".equals(normalizedMime)) {
             return bytes.length >= 3

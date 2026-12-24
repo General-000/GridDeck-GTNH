@@ -150,6 +150,8 @@ public final class ClientIconRenderer {
         if (lastWorldRef != mc.theWorld) {
             lastWorldRef = mc.theWorld;
             SEEN.clear();
+            QUEUE.clear();
+            NAME_QUEUE.clear();
         }
         ClientLangSyncer.INSTANCE.drainOutgoingChunks();
     }

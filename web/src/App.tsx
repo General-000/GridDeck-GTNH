@@ -1,7 +1,16 @@
 import { ComponentType } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { socket } from './core/GridDeckSocket';
-import { getPanel, PanelErrorBoundary, PanelProps, registerPanel, RouteHint, RtsFocusTarget } from './core/panelRegistry';
+import { clearPersonalAiKey, isBrowserNotifyEnabled } from './core/notify';
+import {
+  getPanel,
+  PanelErrorBoundary,
+  PanelProps,
+  registerPanel,
+  RouteHint,
+  RtsFocusTarget,
+  UiLang
+} from './core/panelRegistry';
 import { HelloMessage, isProtocolCompatible, NetworkDirectoryItem, ScaleReportMessage, TierPreset } from './core/protocol';
 import {
   labelExtName,
@@ -10,7 +19,8 @@ import {
   labelRole,
   labelScaleLevel,
   labelTier,
-  t
+  t,
+  tr
 } from './core/i18n';
 import {
   applyThemeToDocument,
@@ -26,9 +36,16 @@ import { LoginView } from './shell/LoginView';
 import { CustomTierDrawer } from './shell/CustomTierDrawer';
 import { Icon } from './shell/icons';
 import { ExamplePanel } from './panels/example/ExamplePanel';
-import { PlannedWavePanel } from './panels/common/PlannedWavePanel';
 
-function LazyPanel<P extends object>({ loader, props }: { loader: () => Promise<{ default: ComponentType<P> }>; props: P }) {
+function LazyPanel<P extends object>({
+  loader,
+  props,
+  lang
+}: {
+  loader: () => Promise<{ default: ComponentType<P> }>;
+  props: P;
+  lang?: UiLang;
+}) {
   const [loaded, setLoaded] = useState<{
     loader: () => Promise<{ default: ComponentType<P> }>;
     Comp: ComponentType<P>;
@@ -38,12 +55,26 @@ function LazyPanel<P extends object>({ loader, props }: { loader: () => Promise<
     let alive = true;
     setLoadErr(null);
     loader()
-      .then((m) => { if (alive) setLoaded({ loader, Comp: m.default }); })
-      .catch((e: unknown) => { if (alive) setLoadErr(e instanceof Error ? e.message : String(e)); });
-    return () => { alive = false; };
+      .then((m) => {
+        if (alive) setLoaded({ loader, Comp: m.default });
+      })
+      .catch((e: unknown) => {
+        if (alive) setLoadErr(e instanceof Error ? e.message : String(e));
+      });
+    return () => {
+      alive = false;
+    };
   }, [loader]);
-  if (loadErr) return <div class="card error-boundary">扩展面板加载失败：{loadErr}</div>;
-  if (!loaded || loaded.loader !== loader) return <div class="card muted">正在按需加载模块…</div>;
+  if (loadErr) {
+    return (
+      <div class="card error-boundary">
+        {t(lang, 'shell.moduleLoadFailed')}：{loadErr}
+      </div>
+    );
+  }
+  if (!loaded || loaded.loader !== loader) {
+    return <div class="card muted">{t(lang, 'shell.loadingModule')}</div>;
+  }
   const Comp = loaded.Comp;
   return <Comp {...props} />;
 }
@@ -77,28 +108,28 @@ const loadGtsrPanel = () => import('./panels/addons/GtsrHubPanel');
 
 registerPanel({
   key: 'ae.terminal',
-  title: 'AE 终端',
+  title: 'AE Terminal',
   extId: 'ae',
-  render: (props) => <LazyPanel loader={loadAePanel} props={props} />
+  render: (props) => <LazyPanel loader={loadAePanel} props={props} lang={props.lang} />
 });
 
 registerPanel({
   key: 'rts.sandbox',
-  title: '3D 指挥沙盘',
+  title: '3D RTS Sandbox',
   extId: 'rts',
-  render: (props) => <LazyPanel loader={loadRtsPanel} props={props} />
+  render: (props) => <LazyPanel loader={loadRtsPanel} props={props} lang={props.lang} />
 });
 
 registerPanel({
   key: 'vehicle.hangar',
-  title: '载具机库',
+  title: 'Vehicle Hangar',
   extId: 'vehicle',
-  render: (props) => <LazyPanel loader={loadVehiclePanel} props={props} />
+  render: (props) => <LazyPanel loader={loadVehiclePanel} props={props} lang={props.lang} />
 });
 
 registerPanel({
   key: 'example.demo',
-  title: '示例验证面板',
+  title: 'Example Panel',
   extId: 'example',
   render: (props) => <ExamplePanel {...props} />
 });
@@ -158,7 +189,7 @@ const NAV_ITEMS: NavItemDef[] = [
 
 const SIMPLE_NAV_IDS = new Set(['dashboard', 'storage', 'recipes', 'quests', 'power', 'alerts', 'admin', 'settings']);
 const TIER_ORDER: TierPreset[] = ['L1', 'L2', 'L3'];
-const UI_BUNDLE_VERSION = '2.5.1';
+const UI_BUNDLE_VERSION = typeof __APP_VERSION__ === 'string' && __APP_VERSION__ ? __APP_VERSION__ : '2.6.0';
 
 function PixelGdEmblem() {
   return (
@@ -173,6 +204,13 @@ function PixelGdEmblem() {
       </svg>
     </div>
   );
+}
+
+interface AuthMeResponse {
+  authenticated?: boolean;
+  allowLocalNoAuth?: boolean;
+  wsEndpoint?: string;
+  modVersion?: string;
 }
 
 export function App() {
@@ -196,15 +234,19 @@ export function App() {
   const [scales, setScales] = useState<ScaleReportMessage[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [quickMenuOpen, setQuickMenuOpen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [toast, setToast] = useState('');
   const [bwText, setBwText] = useState('0.0 KB/s · 0ms');
   const [rttMs, setRttMs] = useState(0);
 
   const quickMenuRef = useRef<HTMLDivElement | null>(null);
+  const langRef = useRef<UiLang>(prefs.lang);
+  langRef.current = prefs.lang;
 
   useEffect(() => {
     applyThemeToDocument(prefs);
     saveUiPrefs(prefs);
+    socket.setLang(prefs.lang);
   }, [prefs]);
 
   useEffect(() => {
@@ -225,10 +267,19 @@ export function App() {
     };
   }, [quickMenuOpen]);
 
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileNavOpen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [mobileNavOpen]);
+
   async function checkMe() {
     try {
       const resp = await fetch('/api/auth/me');
-      const data = await resp.json();
+      const data = (await resp.json()) as AuthMeResponse;
       setAllowLocal(Boolean(data.allowLocalNoAuth));
       setWsEndpoint(data.wsEndpoint || '');
       if (data.modVersion) {
@@ -254,7 +305,7 @@ export function App() {
   }
 
   useEffect(() => {
-    checkMe();
+    void checkMe();
   }, []);
 
   async function refreshNetworks() {
@@ -274,10 +325,17 @@ export function App() {
     if (!authed) return;
     const offStatus = socket.onStatus((s) => setWsStatus(s));
     const offText = socket.onText((msg) => {
+      const activeLang = langRef.current;
       if (msg.type === 'hello') {
         const h = msg as unknown as HelloMessage;
         if (!isProtocolCompatible(h.protocolVersion)) {
-          setToast(`协议主版本不兼容: ${h.protocolVersion}`);
+          setToast(
+            tr(
+              activeLang,
+              `协议主版本不兼容: ${h.protocolVersion}`,
+              `Incompatible protocol major version: ${h.protocolVersion}`
+            )
+          );
           return;
         }
         setHello(h);
@@ -305,23 +363,30 @@ export function App() {
             : prev
         );
       } else if (msg.type === 'extension.state') {
-        const extLabel = labelExtName(prefs.lang, String(msg.id));
-        const stLabel = labelExtState(prefs.lang, String(msg.state));
-        setToast(`扩展「${extLabel}」状态变为「${stLabel}」${msg.reason ? `：${String(msg.reason)}` : ''}`);
+        const extLabel = labelExtName(activeLang, String(msg.id));
+        const stLabel = labelExtState(activeLang, String(msg.state));
+        const reason = msg.reason ? String(msg.reason) : '';
+        setToast(
+          tr(
+            activeLang,
+            `扩展「${extLabel}」状态变为「${stLabel}」${reason ? `：${reason}` : ''}`,
+            `Extension "${extLabel}" changed state to "${stLabel}"${reason ? `: ${reason}` : ''}`
+          )
+        );
       } else if (msg.type === 'scale.report') {
         const sr = msg as unknown as ScaleReportMessage;
         setScales((prev) => [sr, ...prev.filter((x) => !(x.ext === sr.ext && x.target === sr.target))]);
       } else if (msg.type === 'ext.alerts.alert.fired') {
         const ap = (msg.payload || {}) as Record<string, unknown>;
         const sev = String(ap.severity || 'warn').toUpperCase();
-        const title = String(ap.title || ap.ruleName || '系统告警');
+        const title = String(ap.title || ap.ruleName || t(activeLang, 'shell.systemAlert'));
         const body = String(ap.message || '');
         setToast(`[${sev}] ${title}${body ? ` — ${body}` : ''}`);
         try {
           if (
             typeof Notification !== 'undefined' &&
             Notification.permission === 'granted' &&
-            localStorage.getItem('griddeck_browser_notify') === '1'
+            isBrowserNotifyEnabled()
           ) {
             new Notification(`GridDeck [${sev}] ${title}`, { body });
           }
@@ -344,13 +409,13 @@ export function App() {
     };
   }, [authed, wsEndpoint]);
 
-  // Global subscription to live alerts when ext.alerts is enabled
+  // Reference-counted global subscription to live alerts when ext.alerts is enabled
   useEffect(() => {
-    if (!authed || !hello || wsStatus !== 'open') return;
+    if (!authed || !hello) return;
     const alertsEnabled = (hello.extensions || []).some((e) => e.id === 'alerts' && e.state === 'ENABLED');
     if (!alertsEnabled) return;
-    socket.request('subscribe', { topic: 'ext.alerts:live', wantBinary: false }).catch(() => {});
-  }, [authed, hello, wsStatus]);
+    return socket.subscribeTopic('ext.alerts:live', { wantBinary: false });
+  }, [authed, hello]);
 
   // Auto-redirect away from optional addon panel if its extension becomes inactive
   useEffect(() => {
@@ -375,27 +440,42 @@ export function App() {
       setEffectiveParams(res.effectiveParams as Record<string, Record<string, unknown>>);
     }
     if (res.clamped) {
-      setToast(`档位已被服主上限钳制为 ${labelTier(prefs.lang, eff)}`);
+      const label = labelTier(prefs.lang, eff);
+      setToast(
+        tr(
+          prefs.lang,
+          `档位已被服主上限钳制为 ${label}`,
+          `Bandwidth tier was clamped by server policy to ${label}`
+        )
+      );
     }
   }
 
   async function logout() {
-    await fetch('/api/auth/logout', { method: 'POST' });
-    socket.disconnect();
-    setHello(null);
-    setAuthed(false);
+    clearPersonalAiKey();
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } finally {
+      socket.disconnect();
+      setHello(null);
+      setAuthed(false);
+      setMobileNavOpen(false);
+      setQuickMenuOpen(false);
+    }
   }
 
   function navigate(navId: string, hint?: RouteHint) {
     setActiveNav(navId);
     setRouteHint(hint);
     setQuickMenuOpen(false);
+    setMobileNavOpen(false);
   }
 
   function focusInRts(target: RtsFocusTarget) {
     setRtsFocusTarget({ ...target });
     setActiveNav('rts');
     setRouteHint(undefined);
+    setMobileNavOpen(false);
   }
 
   function toggleFullscreen() {
@@ -422,7 +502,7 @@ export function App() {
         <div class="card" style="padding:18px 24px">
           <div class="row" style="gap:10px">
             <PixelGdEmblem />
-            <span class="muted">正在连接 GridDeck 工业中枢…</span>
+            <span class="muted">{t(prefs.lang, 'shell.connectingHub')}</span>
           </div>
         </div>
       </div>
@@ -430,7 +510,15 @@ export function App() {
   }
 
   if (!authed) {
-    return <LoginView allowLocalNoAuth={allowLocal} modVersion={modVersion} onLoggedIn={() => checkMe()} />;
+    return (
+      <LoginView
+        allowLocalNoAuth={allowLocal}
+        modVersion={modVersion}
+        lang={prefs.lang}
+        onChangeLang={(nextLang) => setPrefs((p) => ({ ...p, lang: nextLang }))}
+        onLoggedIn={() => void checkMe()}
+      />
+    );
   }
 
   const maxRank = hello ? (hello.serverLimits.maxTier === 'L1' ? 1 : hello.serverLimits.maxTier === 'L2' ? 2 : 3) : 3;
@@ -450,6 +538,7 @@ export function App() {
   const visibleFullNavCount = NAV_ITEMS.filter(isNavItemVisible).length;
   const currentNavDef = NAV_ITEMS.find((it) => it.id === activeNav);
   const isEn = prefs.lang === 'en';
+  const sidebarCompact = prefs.sidebarCollapsed && !mobileNavOpen;
 
   const sharedPanelProps: PanelProps = {
     hello: hello!,
@@ -467,17 +556,32 @@ export function App() {
     onOpenTierDrawer: () => setDrawerOpen(true)
   };
 
+  function renderExtDisabledCard(extId: string, missingHint = false) {
+    return (
+      <div class="card muted">
+        {isEn ? 'Extension ' : '扩展 '}
+        <code>{extId}</code>{' '}
+        {missingHint ? t(prefs.lang, 'shell.extMissing') : t(prefs.lang, 'shell.extDisabled')}
+      </div>
+    );
+  }
+
   function renderMainContent() {
     if (!hello) {
-      return <div class="card"><span class="muted">正在等待 WebSocket hello 握手…</span></div>;
+      return (
+        <div class="card">
+          <span class="muted">{t(prefs.lang, 'shell.waitingHello')}</span>
+        </div>
+      );
     }
 
     if (activeNav === 'dashboard') {
       return (
-        <PanelErrorBoundary key="dashboard" panelKey="dashboard">
+        <PanelErrorBoundary key="dashboard" panelKey="dashboard" lang={prefs.lang}>
           <LazyPanel
             key="lazy-dashboard"
             loader={loadDashboardPanel}
+            lang={prefs.lang}
             props={{
               ...sharedPanelProps,
               widgets: prefs.dashboardWidgets,
@@ -490,18 +594,19 @@ export function App() {
 
     if (activeNav === 'admin' && hello.user.op) {
       return (
-        <PanelErrorBoundary key="admin" panelKey="admin">
-          <LazyPanel key="lazy-admin" loader={loadAdminConsolePanel} props={sharedPanelProps} />
+        <PanelErrorBoundary key="admin" panelKey="admin" lang={prefs.lang}>
+          <LazyPanel key="lazy-admin" loader={loadAdminConsolePanel} props={sharedPanelProps} lang={prefs.lang} />
         </PanelErrorBoundary>
       );
     }
 
     if (activeNav === 'settings') {
       return (
-        <PanelErrorBoundary key="settings" panelKey="settings">
+        <PanelErrorBoundary key="settings" panelKey="settings" lang={prefs.lang}>
           <LazyPanel
             key="lazy-settings"
             loader={loadSettingsPanel}
+            lang={prefs.lang}
             props={{
               ...sharedPanelProps,
               prefs,
@@ -517,10 +622,10 @@ export function App() {
 
     if (activeNav === 'rts') {
       if (!activeExtSet.has('rts')) {
-        return <div class="card muted">扩展 <code>rts</code> 当前未启用，可在管理控制台启用。</div>;
+        return renderExtDisabledCard('rts');
       }
       return (
-        <PanelErrorBoundary key="rts.sandbox" panelKey="rts.sandbox">
+        <PanelErrorBoundary key="rts.sandbox" panelKey="rts.sandbox" lang={prefs.lang}>
           {getPanel('rts.sandbox')!.render(sharedPanelProps)}
         </PanelErrorBoundary>
       );
@@ -528,10 +633,10 @@ export function App() {
 
     if (activeNav === 'vehicles') {
       if (!activeExtSet.has('vehicle')) {
-        return <div class="card muted">扩展 <code>vehicle</code> 当前未启用，可在管理控制台启用。</div>;
+        return renderExtDisabledCard('vehicle');
       }
       return (
-        <PanelErrorBoundary key="vehicle.hangar" panelKey="vehicle.hangar">
+        <PanelErrorBoundary key="vehicle.hangar" panelKey="vehicle.hangar" lang={prefs.lang}>
           {getPanel('vehicle.hangar')!.render(sharedPanelProps)}
         </PanelErrorBoundary>
       );
@@ -550,44 +655,48 @@ export function App() {
       ai: { extId: 'ai', loader: loadAiPanel },
       gtswn: { extId: 'gtswn', loader: loadGtswnPanel },
       gtmb: { extId: 'gtmb', loader: loadGtmbPanel },
-      drawers: { extId: 'storage_plus', requiredCapability: 'ext.storage_plus.functionalstorage', loader: loadStoragePlusPanel },
+      drawers: {
+        extId: 'storage_plus',
+        requiredCapability: 'ext.storage_plus.functionalstorage',
+        loader: loadStoragePlusPanel
+      },
       gtsr: { extId: 'gtsr', loader: loadGtsrPanel }
     };
     if (extDedicatedMap[activeNav]) {
       const entry = extDedicatedMap[activeNav];
       if (!activeExtSet.has(entry.extId) || (entry.requiredCapability && !capSet.has(entry.requiredCapability))) {
-        return <div class="card muted">扩展 <code>{entry.extId}</code> 当前未启用或未检测到对应模组，可在管理控制台查看状态。</div>;
+        return renderExtDisabledCard(entry.extId, true);
       }
       return (
-        <PanelErrorBoundary key={`ext-${activeNav}`} panelKey={`ext-${activeNav}`}>
-          <LazyPanel key={`lazy-ext-${activeNav}`} loader={entry.loader} props={sharedPanelProps} />
+        <PanelErrorBoundary key={`ext-${activeNav}`} panelKey={`ext-${activeNav}`} lang={prefs.lang}>
+          <LazyPanel key={`lazy-ext-${activeNav}`} loader={entry.loader} props={sharedPanelProps} lang={prefs.lang} />
         </PanelErrorBoundary>
       );
     }
 
     if (activeNav === 'power' || activeNav === 'gt' || activeNav === 'scanner') {
       if (!activeExtSet.has('gt')) {
-        return <div class="card muted">扩展 <code>gt</code> 当前未启用，可在管理控制台启用。</div>;
+        return renderExtDisabledCard('gt');
       }
       const gtLoader =
         activeNav === 'power' ? loadGtPowerPanel : activeNav === 'gt' ? loadGtMachinesPanel : loadGtScannerPanel;
       return (
-        <PanelErrorBoundary key={`gt-${activeNav}`} panelKey={`gt-${activeNav}`}>
-          <LazyPanel key={`lazy-gt-${activeNav}`} loader={gtLoader} props={sharedPanelProps} />
+        <PanelErrorBoundary key={`gt-${activeNav}`} panelKey={`gt-${activeNav}`} lang={prefs.lang}>
+          <LazyPanel key={`lazy-gt-${activeNav}`} loader={gtLoader} props={sharedPanelProps} lang={prefs.lang} />
         </PanelErrorBoundary>
       );
     }
 
     if (activeNav === 'storage') {
       if (!activeExtSet.has('ae')) {
-        return <div class="card muted">扩展 <code>ae</code> 当前未启用，可在管理控制台启用。</div>;
+        return renderExtDisabledCard('ae');
       }
       const mergedProps: PanelProps = {
         ...sharedPanelProps,
         routeHint: { subTab: 'storage', stackFilter: 'all', craftableOnly: false, ...(routeHint || {}) }
       };
       return (
-        <PanelErrorBoundary key="ae.terminal" panelKey="ae-storage">
+        <PanelErrorBoundary key="ae.terminal" panelKey="ae-storage" lang={prefs.lang}>
           {getPanel('ae.terminal')!.render(mergedProps)}
         </PanelErrorBoundary>
       );
@@ -603,16 +712,31 @@ export function App() {
     };
     if (aeDedicatedMap[activeNav]) {
       if (!activeExtSet.has('ae')) {
-        return <div class="card muted">扩展 <code>ae</code> 当前未启用，可在管理控制台启用。</div>;
+        return renderExtDisabledCard('ae');
       }
       return (
-        <PanelErrorBoundary key={`ae-${activeNav}`} panelKey={`ae-${activeNav}`}>
-          <LazyPanel key={`lazy-ae-${activeNav}`} loader={aeDedicatedMap[activeNav]} props={sharedPanelProps} />
+        <PanelErrorBoundary key={`ae-${activeNav}`} panelKey={`ae-${activeNav}`} lang={prefs.lang}>
+          <LazyPanel
+            key={`lazy-ae-${activeNav}`}
+            loader={aeDedicatedMap[activeNav]}
+            props={sharedPanelProps}
+            lang={prefs.lang}
+          />
         </PanelErrorBoundary>
       );
     }
 
-    return <PlannedWavePanel {...sharedPanelProps} navId={activeNav} />;
+    return (
+      <div class="card" style="max-width:640px">
+        <h3>{t(prefs.lang, 'shell.navUnavailableTitle')}</h3>
+        <p class="muted">
+          {t(prefs.lang, 'shell.navUnavailableDesc')} (<code>{activeNav}</code>)
+        </p>
+        <button type="button" class="btn primary" onClick={() => navigate('dashboard')}>
+          {t(prefs.lang, 'wave.openDash')}
+        </button>
+      </div>
+    );
   }
 
   const sections: Array<{ key: NavItemDef['section']; i18nKey: string }> = [
@@ -628,15 +752,32 @@ export function App() {
 
   return (
     <div class="gd-shell">
-      <aside class={`gd-sidebar ${prefs.sidebarCollapsed ? 'collapsed' : ''}`}>
+      {mobileNavOpen && (
+        <div
+          class="gd-mobile-backdrop"
+          onClick={() => setMobileNavOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
+      <aside class={`gd-sidebar ${sidebarCompact ? 'collapsed' : ''} ${mobileNavOpen ? 'mobile-open' : ''}`}>
         <div class="gd-sidebar-brand">
           <PixelGdEmblem />
-          {!prefs.sidebarCollapsed && (
-            <div style="overflow:hidden;line-height:1.18">
+          {!sidebarCompact && (
+            <div style="overflow:hidden;line-height:1.18;flex:1">
               <div class="gd-brand-text">GridDeck</div>
               <div class="gd-brand-ver">GTNH v{modVersion}</div>
             </div>
           )}
+          <button
+            type="button"
+            class="btn btn-icon gd-mobile-close-btn"
+            aria-label={t(prefs.lang, 'shell.closeMenu')}
+            title={t(prefs.lang, 'shell.closeMenu')}
+            onClick={() => setMobileNavOpen(false)}
+          >
+            <Icon name="close" size={14} />
+          </button>
         </div>
 
         <nav class="gd-nav-scroll">
@@ -648,12 +789,12 @@ export function App() {
                 (!prefs.simpleNavMode || SIMPLE_NAV_IDS.has(it.id))
             );
             if (items.length === 0) return null;
-            const isGroupCollapsed = !prefs.sidebarCollapsed && Boolean(prefs.collapsedSections[sec.key]);
+            const isGroupCollapsed = !sidebarCompact && Boolean(prefs.collapsedSections[sec.key]);
             const hasActiveChild = items.some((it) => it.id === activeNav);
 
             return (
               <div key={sec.key} class="gd-nav-group">
-                {!prefs.sidebarCollapsed && (
+                {!sidebarCompact && (
                   <button
                     type="button"
                     class="gd-nav-sec-btn"
@@ -678,11 +819,11 @@ export function App() {
                       onClick={() => navigate(it.id)}
                     >
                       <Icon name={it.icon} size={15} />
-                      {!prefs.sidebarCollapsed && (
+                      {!sidebarCompact && (
                         <>
                           <span class="gd-nav-label">{t(prefs.lang, `nav.${it.id}`)}</span>
                           {it.experimental && (
-                            <span class="gd-nav-exp-badge">{isEn ? 'Exp' : '实验'}</span>
+                            <span class="gd-nav-exp-badge">{t(prefs.lang, 'shell.experimental')}</span>
                           )}
                         </>
                       )}
@@ -694,7 +835,7 @@ export function App() {
         </nav>
 
         <div class="gd-sidebar-footer">
-          {!prefs.sidebarCollapsed && (
+          {!sidebarCompact && (
             <button
               type="button"
               class={`gd-collapse-btn ${prefs.simpleNavMode ? 'active' : ''}`}
@@ -712,31 +853,38 @@ export function App() {
               <Icon name={prefs.simpleNavMode ? 'dashboard' : 'settings'} size={13} />
               <span>
                 {prefs.simpleNavMode
-                  ? isEn
-                    ? `Full Menu (${visibleFullNavCount})`
-                    : `完整菜单 (${visibleFullNavCount})`
-                  : isEn
-                    ? 'Simple Mode'
-                    : '简洁模式'}
+                  ? `${t(prefs.lang, 'shell.fullMenu')} (${visibleFullNavCount})`
+                  : t(prefs.lang, 'shell.simpleMode')}
               </span>
             </button>
           )}
           <button
             type="button"
-            class="gd-collapse-btn"
-            title={prefs.sidebarCollapsed ? (isEn ? 'Expand sidebar' : '展开侧栏') : isEn ? 'Collapse sidebar' : '收起侧栏'}
+            class="gd-collapse-btn gd-desktop-collapse-btn"
+            title={prefs.sidebarCollapsed ? t(prefs.lang, 'shell.expand') : t(prefs.lang, 'shell.collapse')}
             onClick={() => setPrefs((p) => ({ ...p, sidebarCollapsed: !p.sidebarCollapsed }))}
           >
             <Icon name={prefs.sidebarCollapsed ? 'chevronRight' : 'chevronLeft'} size={14} />
-            {!prefs.sidebarCollapsed && <span>{isEn ? 'Collapse' : '收起菜单'}</span>}
+            {!sidebarCompact && <span>{t(prefs.lang, 'shell.collapse')}</span>}
           </button>
         </div>
       </aside>
 
       <div class="gd-main-col">
-        {/* Slim 46px Industrial Topbar: Page Title + Network Selector | Status + User + Quick Settings */}
+        {/* Slim 46px Industrial Topbar: Mobile Menu + Page Title + Network Selector | Status + User + Quick Settings */}
         <header class="gd-topbar">
           <div class="gd-topbar-left">
+            <button
+              type="button"
+              class="btn btn-icon gd-mobile-menu-btn"
+              aria-label={t(prefs.lang, 'shell.openMenu')}
+              aria-expanded={mobileNavOpen}
+              title={t(prefs.lang, 'shell.openMenu')}
+              onClick={() => setMobileNavOpen((v) => !v)}
+            >
+              <Icon name="menu" size={16} />
+            </button>
+
             <div class="gd-topbar-crumb">
               {currentNavDef && <Icon name={currentNavDef.icon} size={15} />}
               <span>{t(prefs.lang, `nav.${activeNav}`)}</span>
@@ -746,17 +894,25 @@ export function App() {
               class="gd-net-select"
               value={selectedNetworkId}
               onChange={(e) => setSelectedNetworkId((e.target as HTMLSelectElement).value)}
-              title={isEn ? 'Switch active AE/Base network' : '切换当前活跃网络'}
+              title={t(prefs.lang, 'shell.switchNetwork')}
             >
               <option value="">{t(prefs.lang, 'noNetwork')}</option>
               {networks.map((n) => (
                 <option key={n.networkId} value={n.networkId}>
-                  {n.name}（{labelNetStatus(prefs.lang, n.status)}）
+                  {isEn
+                    ? `${n.name} (${labelNetStatus(prefs.lang, n.status)})`
+                    : `${n.name}（${labelNetStatus(prefs.lang, n.status)}）`}
                 </option>
               ))}
             </select>
 
-            <button type="button" class="btn btn-icon" title={t(prefs.lang, 'refreshNetworks')} onClick={refreshNetworks}>
+            <button
+              type="button"
+              class="btn btn-icon"
+              title={t(prefs.lang, 'refreshNetworks')}
+              aria-label={t(prefs.lang, 'refreshNetworks')}
+              onClick={() => void refreshNetworks()}
+            >
               <Icon name="refresh" size={13} />
             </button>
 
@@ -765,10 +921,10 @@ export function App() {
                 type="button"
                 class="badge b-warn"
                 style="cursor:pointer"
-                title={isEn ? 'Click to exit Browsing Mode' : '点击退出只读浏览模式'}
+                title={t(prefs.lang, 'shell.exitReadOnly')}
                 onClick={() => setPrefs((p) => ({ ...p, browsingMode: false }))}
               >
-                {isEn ? 'READ-ONLY' : '浏览模式'} ✕
+                {t(prefs.lang, 'shell.readOnlyBadge')} ✕
               </button>
             )}
           </div>
@@ -798,61 +954,62 @@ export function App() {
             <button
               type="button"
               class={`btn btn-icon ${quickMenuOpen ? 'active' : ''}`}
-              title={isEn ? 'Quick Preferences (Theme / Font / Surface / Tier)' : '快捷偏好（主题 / 质感 / 字号 / 语言 / 档位）'}
+              title={t(prefs.lang, 'shell.quickPrefsTitle')}
+              aria-label={t(prefs.lang, 'shell.quickPrefsTitle')}
               onClick={() => setQuickMenuOpen((v) => !v)}
             >
               <Icon name="settings" size={14} />
             </button>
 
-            <button type="button" class="btn btn-xs" onClick={logout}>
+            <button type="button" class="btn btn-xs" onClick={() => void logout()}>
               {t(prefs.lang, 'logout')}
             </button>
 
             {quickMenuOpen && (
               <div class="gd-quick-popover">
                 <div class="gd-quick-row">
-                  <strong style="color:var(--accent)">
-                    {isEn ? 'Quick Appearance & Controls' : '快捷外观与中枢控制'}
-                  </strong>
+                  <strong style="color:var(--accent)">{t(prefs.lang, 'shell.quickHeader')}</strong>
                   <span class="muted mono-sm" style="font-size:0.85rem">{bwText}</span>
                 </div>
 
                 <div class="gd-quick-divider" />
 
                 <div class="gd-quick-row">
-                  <span class="muted">{isEn ? 'Theme' : '界面主题'}</span>
+                  <span class="muted">{t(prefs.lang, 'shell.theme')}</span>
                   <select
                     style="padding:3px 7px;font-size:0.86rem;max-width:176px"
                     value={prefs.theme}
-                    onChange={(e) => setPrefs((p) => ({ ...p, theme: (e.target as HTMLSelectElement).value as ThemePresetId }))}
+                    onChange={(e) =>
+                      setPrefs((p) => ({ ...p, theme: (e.target as HTMLSelectElement).value as ThemePresetId }))
+                    }
                   >
-                    <optgroup label={isEn ? 'Light / Airy' : '浅色清爽系'}>
+                    <optgroup label={t(prefs.lang, 'shell.themeLight')}>
                       {THEME_PRESETS.filter((tp) => tp.category === 'light').map((tp) => (
                         <option key={tp.id} value={tp.id}>
                           {isEn ? tp.labelEn : tp.labelZh}
                         </option>
                       ))}
                     </optgroup>
-                    <optgroup label={isEn ? 'Soft Dark' : '柔灰轻暗系'}>
+                    <optgroup label={t(prefs.lang, 'shell.themeSoft')}>
                       {THEME_PRESETS.filter((tp) => tp.category === 'soft').map((tp) => (
                         <option key={tp.id} value={tp.id}>
                           {isEn ? tp.labelEn : tp.labelZh}
                         </option>
                       ))}
                     </optgroup>
-                    <optgroup label={isEn ? 'GTNH Industrial Dark' : '经典工业深色系'}>
+                    <optgroup label={t(prefs.lang, 'shell.themeDark')}>
                       {THEME_PRESETS.filter((tp) => tp.category === 'dark').map((tp) => (
                         <option key={tp.id} value={tp.id}>
                           {isEn ? tp.labelEn : tp.labelZh}
                         </option>
                       ))}
                     </optgroup>
-                    <option value="custom">{isEn ? 'Custom Theme…' : '自定义主题配色…'}</option>
+                    <option value="custom">{t(prefs.lang, 'shell.themeCustom')}</option>
                   </select>
                 </div>
 
                 <div class="gd-quick-row">
-                  <span class="muted">{isEn ? 'Surface' : '界面质感'}</span>
+                  <span class="muted">{t(prefs.lang, 'shell.surface')}</span>
                   <div class="gd-seg">
                     {([
                       ['soft', '轻盈', 'Soft'],
@@ -872,13 +1029,15 @@ export function App() {
                 </div>
 
                 <div class="gd-quick-row">
-                  <span class="muted">{isEn ? 'Font Size' : '字体大小'}</span>
+                  <span class="muted">{t(prefs.lang, 'shell.fontSize')}</span>
                   <div class="gd-seg">
                     <button
                       type="button"
                       class="gd-seg-btn"
                       disabled={prefs.fontSize <= 12.5}
-                      onClick={() => setPrefs((p) => ({ ...p, fontSize: Math.max(12.5, Math.round((p.fontSize - 0.5) * 2) / 2) }))}
+                      onClick={() =>
+                        setPrefs((p) => ({ ...p, fontSize: Math.max(12.5, Math.round((p.fontSize - 0.5) * 2) / 2) }))
+                      }
                     >
                       A-
                     </button>
@@ -889,7 +1048,9 @@ export function App() {
                       type="button"
                       class="gd-seg-btn"
                       disabled={prefs.fontSize >= 20}
-                      onClick={() => setPrefs((p) => ({ ...p, fontSize: Math.min(20, Math.round((p.fontSize + 0.5) * 2) / 2) }))}
+                      onClick={() =>
+                        setPrefs((p) => ({ ...p, fontSize: Math.min(20, Math.round((p.fontSize + 0.5) * 2) / 2) }))
+                      }
                     >
                       A+
                     </button>
@@ -897,7 +1058,7 @@ export function App() {
                 </div>
 
                 <div class="gd-quick-row">
-                  <span class="muted">{isEn ? 'Language' : '界面语言'}</span>
+                  <span class="muted">{t(prefs.lang, 'shell.language')}</span>
                   <div class="gd-seg">
                     <button
                       type="button"
@@ -917,7 +1078,7 @@ export function App() {
                 </div>
 
                 <div class="gd-quick-row">
-                  <span class="muted">{isEn ? 'Bandwidth Tier' : '传输档位'}</span>
+                  <span class="muted">{t(prefs.lang, 'shell.bandwidthTier')}</span>
                   <div class="gd-seg">
                     {TIER_ORDER.map((tier, idx) => (
                       <button
@@ -934,7 +1095,7 @@ export function App() {
                     <button
                       type="button"
                       class={`gd-seg-btn ${tierPreset === 'CUSTOM' ? 'active' : ''}`}
-                      title={isEn ? 'Custom Tier Parameters' : '自定义传输参数'}
+                      title={t(prefs.lang, 'shell.customTierTitle')}
                       onClick={() => {
                         setQuickMenuOpen(false);
                         setDrawerOpen(true);
@@ -950,12 +1111,20 @@ export function App() {
                     <input
                       type="checkbox"
                       checked={prefs.simpleNavMode}
-                      onChange={(e) => setPrefs((p) => ({ ...p, simpleNavMode: (e.target as HTMLInputElement).checked }))}
+                      onChange={(e) =>
+                        setPrefs((p) => ({ ...p, simpleNavMode: (e.target as HTMLInputElement).checked }))
+                      }
                     />
-                    <span>{isEn ? 'Simple Nav Mode' : '简洁导航模式'}</span>
+                    <span>{t(prefs.lang, 'shell.simpleNavMode')}</span>
                   </label>
                   <span class="muted mono-sm" style="font-size:0.86rem">
-                    {prefs.simpleNavMode ? (isEn ? 'Core' : '精简') : isEn ? `All ${visibleFullNavCount}` : `全部 ${visibleFullNavCount}`}
+                    {prefs.simpleNavMode
+                      ? isEn
+                        ? 'Core'
+                        : '精简'
+                      : isEn
+                        ? `All ${visibleFullNavCount}`
+                        : `全部 ${visibleFullNavCount}`}
                   </span>
                 </div>
 
@@ -964,9 +1133,11 @@ export function App() {
                     <input
                       type="checkbox"
                       checked={prefs.browsingMode}
-                      onChange={(e) => setPrefs((p) => ({ ...p, browsingMode: (e.target as HTMLInputElement).checked }))}
+                      onChange={(e) =>
+                        setPrefs((p) => ({ ...p, browsingMode: (e.target as HTMLInputElement).checked }))
+                      }
                     />
-                    <span>{isEn ? 'Read-Only Browsing' : '只读浏览模式'}</span>
+                    <span>{t(prefs.lang, 'shell.readOnlyBrowsing')}</span>
                   </label>
                   <button type="button" class="btn btn-xs" onClick={toggleFullscreen}>
                     <Icon name="expand" size={12} />
@@ -983,7 +1154,7 @@ export function App() {
                     style="width:100%"
                     onClick={() => navigate('settings')}
                   >
-                    {isEn ? 'Open Full Theme & Font Studio →' : '打开完整主题、配色与字体设置 →'}
+                    {t(prefs.lang, 'shell.openSettings')}
                   </button>
                 </div>
               </div>
@@ -1003,7 +1174,7 @@ export function App() {
                   : `检测到服务端已升级至 v${staleBundleVer}（当前标签页缓存为 v${UI_BUNDLE_VERSION}），请刷新加载新版界面。`}
               </span>
               <button type="button" class="btn primary btn-xs" onClick={() => window.location.reload()}>
-                {isEn ? 'Refresh Now' : '立即刷新'}
+                {t(prefs.lang, 'shell.refreshNow')}
               </button>
             </div>
           )}
@@ -1014,7 +1185,7 @@ export function App() {
             >
               <span>{toast}</span>
               <button type="button" class="btn btn-xs" onClick={() => setToast('')}>
-                {isEn ? 'Dismiss' : '知道了'}
+                {t(prefs.lang, 'common.dismiss')}
               </button>
             </div>
           )}

@@ -18,6 +18,10 @@ public interface AeNetworkAnchor {
 
     void setCustomName(String name);
 
+    default String getOwnerPlayer() {
+        return "";
+    }
+
     World getWorldObj();
 
     int getDimId();

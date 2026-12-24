@@ -4,32 +4,34 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Deque;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 import com.general000.griddeck.core.spi.ContractCallContext;
 import com.general000.griddeck.core.spi.ContractResult;
 import com.general000.griddeck.core.spi.GridDeckContext;
+import com.general000.griddeck.core.spi.SessionQuery;
 import com.general000.griddeck.ext.vehicle.bridge.VehicleWorldBridge;
 import com.general000.griddeck.ext.vehicle.model.DroneInfo;
 import com.general000.griddeck.ext.vehicle.model.DroneWaypoint;
 
 /**
- * Pure-Java fleet governance, command validation, rate-limiting, audit logging,
- * zero-subscriber-hibernating telemetry broadcaster, and {@code vehicle.fleet.v1} contract provider.
+ * Pure-Java fleet governance, permanent multiplayer isolation, command validation, rate-limiting,
+ * audit logging, Core-scheduled telemetry broadcaster, and {@code vehicle.fleet.v1} contract provider.
  */
 public final class VehicleFleetCoordinator {
 
     public static final String TOPIC_FLEET_LIVE = "fleet:live";
+    public static final String TASK_VEHICLE_TICKER = "vehicle_ticker";
     public static final int MAX_BATCH_DRONES = 16;
     private static final int RATE_LIMIT_WINDOW_MS = 10_000;
     private static final int RATE_LIMIT_MAX = 15;
     private static final int DRIVE_RATE_LIMIT_MAX = 40;
+    private static final long RATE_PRUNE_INTERVAL_MS = 30_000L;
 
     private final GridDeckContext ctx;
     private final VehicleWorldBridge worldBridge;
@@ -38,9 +40,9 @@ public final class VehicleFleetCoordinator {
     private final ConcurrentHashMap<String, Deque<Long>> rateBuckets = new ConcurrentHashMap<String, Deque<Long>>();
     private final ConcurrentHashMap<String, Deque<Long>> driveRateBuckets = new ConcurrentHashMap<String, Deque<Long>>();
 
-    private ScheduledExecutorService scheduler;
     private volatile long lastTelemetryPushMs = 0L;
     private volatile long lastAnchorSyncMs = 0L;
+    private volatile long lastRatePruneMs = 0L;
     private volatile boolean started = false;
 
     public VehicleFleetCoordinator(GridDeckContext ctx, VehicleWorldBridge worldBridge,
@@ -55,31 +57,22 @@ public final class VehicleFleetCoordinator {
         if (started) return;
         started = true;
         worldBridge.reloadForCurrentWorld();
-        worldBridge.setInfiniteEnergy(settingsStore.snapshot().infiniteEnergy);
-        this.scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
-            Thread t = new Thread(r, "GridDeck-Vehicle-Ticker");
-            t.setDaemon(true);
-            return t;
-        });
-        this.scheduler.scheduleAtFixedRate(this::tickLoop, 300L, 200L, TimeUnit.MILLISECONDS);
+        VehicleSettingsStore.Data cfg = settingsStore.snapshot();
+        worldBridge.setInfiniteEnergy(cfg.infiniteEnergy);
+        worldBridge.setQuotaLimits(cfg.maxDronesPerPlayer, cfg.maxDronesGlobal);
+        ctx.scheduleAsync(TASK_VEHICLE_TICKER, this::tickLoop, 200L);
     }
 
     public synchronized void onServerStopping() {
         started = false;
-        if (scheduler != null) {
-            scheduler.shutdownNow();
-            scheduler = null;
-        }
+        ctx.cancelTask(TASK_VEHICLE_TICKER);
         anchorSync.unregisterAll();
         worldBridge.onServerStopping();
     }
 
     public synchronized void shutdown() {
         started = false;
-        if (scheduler != null) {
-            scheduler.shutdownNow();
-            scheduler = null;
-        }
+        ctx.cancelTask(TASK_VEHICLE_TICKER);
         anchorSync.unregisterAll();
         rateBuckets.clear();
         driveRateBuckets.clear();
@@ -89,9 +82,14 @@ public final class VehicleFleetCoordinator {
         if (!started) return;
         try {
             long now = System.currentTimeMillis();
+            if ((now - lastRatePruneMs) >= RATE_PRUNE_INTERVAL_MS) {
+                lastRatePruneMs = now;
+                pruneRateBuckets(now);
+            }
+
             VehicleSettingsStore.Data cfg = settingsStore.snapshot();
 
-            // 1. Sync rts.anchor.v1 leases at ~1 Hz whenever RTS is available
+            // 1. Sync rts.anchor.v1 leases at ~1 Hz whenever RTS is available (lock-free contract calls!)
             boolean needAnchorSync = (now - lastAnchorSyncMs) >= 1_000L;
             Collection<String> subs = ctx.sessions() != null
                 ? ctx.sessions().getSubscribers(TOPIC_FLEET_LIVE)
@@ -99,7 +97,7 @@ public final class VehicleFleetCoordinator {
 
             // Zero-subscriber hibernation: skip telemetry entirely when no WS client subscribes
             boolean needTelemetry = false;
-            if (!subs.isEmpty()) {
+            if (subs != null && !subs.isEmpty()) {
                 int maxHz = 1;
                 for (String sid : subs) {
                     Integer hz = ctx.tiers() != null
@@ -122,41 +120,166 @@ public final class VehicleFleetCoordinator {
                 lastAnchorSyncMs = now;
                 anchorSync.syncDrones(drones, cfg.maxMobileRadius);
             }
-            if (needTelemetry) {
+            if (needTelemetry && subs != null && !subs.isEmpty()) {
                 lastTelemetryPushMs = now;
-                enrichAnchorIds(drones);
-                Map<String, Object> msg = new LinkedHashMap<String, Object>();
-                msg.put("drones", drones);
-                msg.put("rtsAvailable", Boolean.valueOf(anchorSync.isRtsAvailable()));
-                msg.put("serverTimeMs", Long.valueOf(now));
-                ctx.publishText(TOPIC_FLEET_LIVE, "fleet.telemetry", msg);
+                publishIsolatedTelemetry(subs, drones, now);
             }
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (ctx.logger() != null) {
                 ctx.logger().debug("[ext.vehicle] tickLoop error: {}", t.getMessage());
             }
         }
     }
 
+    /**
+     * Broadcasts live telemetry on {@code fleet:live} without EVER leaking one player's vehicles to another.
+     * <ul>
+     *   <li>All subscribers are OP -> broadcast all drones.</li>
+     *   <li>All subscribers resolve to the same effective owner (e.g. player + their GUEST) -> broadcast only that owner's drones.</li>
+     *   <li>Multiple distinct non-OP owners subscribed concurrently -> omit {@code drones} array on shared topic so
+     *       each client stays strictly isolated via owner-scoped {@code fleet.list} refreshes.</li>
+     * </ul>
+     */
+    private void publishIsolatedTelemetry(Collection<String> subs, List<DroneInfo> allDrones, long now) {
+        SessionQuery sq = ctx.sessions();
+        boolean allOp = true;
+        String sharedOwner = null;
+        boolean mixedOwners = false;
+
+        if (sq != null) {
+            for (String sid : subs) {
+                boolean guest = sq.isGuest(sid);
+                boolean op = !guest && sq.isOp(sid);
+                if (!op) {
+                    allOp = false;
+                    String effOwner = guest ? safeTrim(sq.getGuestOwner(sid)) : safeTrim(sq.getUsername(sid));
+                    if (effOwner.isEmpty()) {
+                        mixedOwners = true;
+                        break;
+                    }
+                    if (sharedOwner == null) {
+                        sharedOwner = effOwner;
+                    } else if (!sharedOwner.equalsIgnoreCase(effOwner)) {
+                        mixedOwners = true;
+                        break;
+                    }
+                }
+            }
+        } else {
+            allOp = false;
+            mixedOwners = true;
+        }
+
+        // If OP + non-OP are both on the shared topic, only push if all non-OP share a single owner
+        if (!allOp && mixedOwners) {
+            Map<String, Object> msg = new LinkedHashMap<String, Object>();
+            msg.put("rtsAvailable", Boolean.valueOf(anchorSync.isRtsAvailable()));
+            msg.put("serverTimeMs", Long.valueOf(now));
+            ctx.publishText(TOPIC_FLEET_LIVE, "fleet.telemetry", msg);
+            return;
+        }
+
+        List<DroneInfo> payloadDrones;
+        if (allOp) {
+            payloadDrones = allDrones;
+        } else {
+            payloadDrones = new ArrayList<DroneInfo>();
+            for (DroneInfo d : allDrones) {
+                if (d != null && d.owner != null && !d.owner.trim().isEmpty()
+                    && d.owner.trim().equalsIgnoreCase(sharedOwner)) {
+                    payloadDrones.add(d);
+                }
+            }
+        }
+        enrichAnchorIds(payloadDrones);
+        Map<String, Object> msg = new LinkedHashMap<String, Object>();
+        msg.put("drones", payloadDrones);
+        msg.put("rtsAvailable", Boolean.valueOf(anchorSync.isRtsAvailable()));
+        msg.put("serverTimeMs", Long.valueOf(now));
+        ctx.publishText(TOPIC_FLEET_LIVE, "fleet.telemetry", msg);
+    }
+
+    // ---- Permanent Strict Multiplayer Isolation Helper ----
+
+    public static boolean canAccessVehicle(DroneInfo d, String username, boolean isOp,
+        String role, String guestOwner, boolean writeAccess) {
+        if (d == null) {
+            return false;
+        }
+        boolean isGuest = "GUEST".equalsIgnoreCase(role);
+        if (isGuest) {
+            if (writeAccess) {
+                return false;
+            }
+            String owner = safeTrim(d.owner);
+            String gOwner = safeTrim(guestOwner);
+            return !owner.isEmpty() && !gOwner.isEmpty() && owner.equalsIgnoreCase(gOwner);
+        }
+        if (isOp) {
+            return true;
+        }
+        String owner = safeTrim(d.owner);
+        String actor = safeTrim(username);
+        return !owner.isEmpty() && !actor.isEmpty() && owner.equalsIgnoreCase(actor);
+    }
+
+    private String resolveRole(String sessionId, boolean isOp) {
+        SessionQuery sq = ctx != null ? ctx.sessions() : null;
+        if (sq != null && sessionId != null) {
+            if (sq.isGuest(sessionId)) {
+                return "GUEST";
+            }
+            String r = sq.getRole(sessionId);
+            if (r != null && !r.trim().isEmpty()) {
+                return r.trim();
+            }
+        }
+        return isOp ? "OP" : "OWNER";
+    }
+
+    private String resolveGuestOwner(String sessionId) {
+        SessionQuery sq = ctx != null ? ctx.sessions() : null;
+        if (sq != null && sessionId != null) {
+            return safeTrim(sq.getGuestOwner(sessionId));
+        }
+        return "";
+    }
+
+    /** Fast non-blocking count for async {@code vehicle.ops.refresh.v1} (never calls {@code syncDrones}). */
+    public int countAllVehiclesSnapshot() {
+        VehicleSettingsStore.Data cfg = settingsStore.snapshot();
+        return worldBridge.listAllDrones(cfg.maxMobileRadius).size();
+    }
+
     // ---- RPC Handlers ----
 
-    public Map<String, Object> handleFleetList() {
+    public Map<String, Object> handleFleetList(String sessionId, String username, boolean isOp) {
         VehicleSettingsStore.Data cfg = settingsStore.snapshot();
-        List<DroneInfo> drones = worldBridge.listAllDrones(cfg.maxMobileRadius);
-        anchorSync.syncDrones(drones, cfg.maxMobileRadius);
-        enrichAnchorIds(drones);
+        String role = resolveRole(sessionId, isOp);
+        String guestOwner = resolveGuestOwner(sessionId);
+
+        // NEVER synchronously invoke anchorSync.syncDrones() inside handleFleetList() (prevents AB-BA deadlock!)
+        List<DroneInfo> all = worldBridge.listAllDrones(cfg.maxMobileRadius);
+        List<DroneInfo> visible = new ArrayList<DroneInfo>(all.size());
+        for (DroneInfo d : all) {
+            if (canAccessVehicle(d, username, isOp, role, guestOwner, false)) {
+                visible.add(d);
+            }
+        }
+        enrichAnchorIds(visible);
 
         int airCount = 0;
         int groundCount = 0;
-        for (DroneInfo d : drones) {
+        for (DroneInfo d : visible) {
             if ("ground".equalsIgnoreCase(d.vehicleClass)) groundCount++;
             else airCount++;
         }
 
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("ok", Boolean.TRUE);
-        out.put("drones", drones);
-        out.put("total", Integer.valueOf(drones.size()));
+        out.put("drones", visible);
+        out.put("total", Integer.valueOf(visible.size()));
         out.put("airCount", Integer.valueOf(airCount));
         out.put("groundCount", Integer.valueOf(groundCount));
         out.put("rtsAvailable", Boolean.valueOf(anchorSync.isRtsAvailable()));
@@ -203,7 +326,7 @@ public final class VehicleFleetCoordinator {
             return err(outcome.code, outcome.message);
         }
 
-        // Immediately sync rts.anchor.v1 lease so RTS sees the new vehicle right away
+        // Immediately sync rts.anchor.v1 lease outside any lock so RTS sees the new vehicle right away
         List<DroneInfo> after = worldBridge.listAllDrones(cfg.maxMobileRadius);
         anchorSync.syncDrones(after, cfg.maxMobileRadius);
         if (outcome.drone != null) {
@@ -239,8 +362,9 @@ public final class VehicleFleetCoordinator {
         if (cur == null) {
             return err("not_found", "未找到指定载具");
         }
-        boolean ownerMatch = cur.owner != null && !cur.owner.isEmpty() && cur.owner.equalsIgnoreCase(username);
-        if (!isOp && !ownerMatch) {
+        String role = resolveRole(sessionId, isOp);
+        String guestOwner = resolveGuestOwner(sessionId);
+        if (!canAccessVehicle(cur, username, isOp, role, guestOwner, true)) {
             return err("forbidden", "仅载具所有者 (" + cur.owner + ") 或 OP 可直控驾驶");
         }
         if (!"ground".equalsIgnoreCase(cur.vehicleClass)) {
@@ -288,6 +412,12 @@ public final class VehicleFleetCoordinator {
             return err("rate_limited", "操作过于频繁，请稍候重试（10 秒内最多 15 次载具指令）");
         }
 
+        String role = resolveRole(sessionId, isOp);
+        String guestOwner = resolveGuestOwner(sessionId);
+        if ("GUEST".equalsIgnoreCase(role)) {
+            return err("forbidden", "访客会话禁止执行载具操控指令");
+        }
+
         VehicleSettingsStore.Data cfg = settingsStore.snapshot();
         if ("move".equals(act)) {
             if (tx == null || ty == null || tz == null || !isFinite(tx) || !isFinite(ty) || !isFinite(tz)) {
@@ -311,7 +441,7 @@ public final class VehicleFleetCoordinator {
         List<Map<String, Object>> results;
         try {
             results = ctx.runOnMainThread(() -> executeBatchOnMain(
-                username, isOp, droneIds, act, tx, ty, tz, waypoints, cfg
+                username, isOp, role, guestOwner, droneIds, act, tx, ty, tz, waypoints, cfg
             )).get(4, TimeUnit.SECONDS);
         } catch (Exception e) {
             return err("exec_timeout", "主线程执行载具指令超时: " + e.getMessage());
@@ -325,8 +455,10 @@ public final class VehicleFleetCoordinator {
         }
 
         if ("recall".equals(act)) {
-            for (String id : droneIds) {
-                anchorSync.unregisterOne(id);
+            for (Map<String, Object> r : results) {
+                if (Boolean.TRUE.equals(r.get("ok")) && r.get("droneId") != null) {
+                    anchorSync.unregisterOne(String.valueOf(r.get("droneId")));
+                }
             }
         } else {
             anchorSync.syncDrones(worldBridge.listAllDrones(cfg.maxMobileRadius), cfg.maxMobileRadius);
@@ -347,8 +479,9 @@ public final class VehicleFleetCoordinator {
         return out;
     }
 
-    private List<Map<String, Object>> executeBatchOnMain(String username, boolean isOp, List<String> droneIds,
-        String act, Double tx, Double ty, Double tz, List<DroneWaypoint> waypoints, VehicleSettingsStore.Data cfg) {
+    private List<Map<String, Object>> executeBatchOnMain(String username, boolean isOp, String role, String guestOwner,
+        List<String> droneIds, String act, Double tx, Double ty, Double tz, List<DroneWaypoint> waypoints,
+        VehicleSettingsStore.Data cfg) {
 
         List<Map<String, Object>> results = new ArrayList<Map<String, Object>>(droneIds.size());
         int total = droneIds.size();
@@ -360,8 +493,7 @@ public final class VehicleFleetCoordinator {
                 results.add(itemResult(id, false, "not_found", "未找到指定无人机", null));
                 continue;
             }
-            boolean ownerMatch = cur.owner != null && !cur.owner.isEmpty() && cur.owner.equalsIgnoreCase(username);
-            if (!isOp && !ownerMatch) {
+            if (!canAccessVehicle(cur, username, isOp, role, guestOwner, true)) {
                 results.add(itemResult(id, false, "forbidden", "仅无人机所有者 (" + cur.owner + ") 或 OP 可操控", null));
                 continue;
             }
@@ -410,6 +542,10 @@ public final class VehicleFleetCoordinator {
     }
 
     public Map<String, Object> handleRename(String username, boolean isOp, String droneId, String newName) {
+        return handleRename(null, username, isOp, droneId, newName);
+    }
+
+    public Map<String, Object> handleRename(String sessionId, String username, boolean isOp, String droneId, String newName) {
         if (droneId == null || droneId.trim().isEmpty() || newName == null || newName.trim().isEmpty()) {
             return err("bad_request", "droneId 与 name 不能为空");
         }
@@ -418,8 +554,9 @@ public final class VehicleFleetCoordinator {
         if (cur == null) {
             return err("not_found", "未找到指定无人机");
         }
-        boolean ownerMatch = cur.owner != null && cur.owner.equalsIgnoreCase(username);
-        if (!isOp && !ownerMatch) {
+        String role = resolveRole(sessionId, isOp);
+        String guestOwner = resolveGuestOwner(sessionId);
+        if (!canAccessVehicle(cur, username, isOp, role, guestOwner, true)) {
             return err("forbidden", "仅无人机所有者或 OP 可改名");
         }
 
@@ -453,11 +590,18 @@ public final class VehicleFleetCoordinator {
         }
         VehicleSettingsStore.Data updated = settingsStore.update(maxPerPlayer, maxGlobal, maxMobileR, maxCmdDist, infiniteEnergy);
         worldBridge.setInfiniteEnergy(updated.infiniteEnergy);
+        worldBridge.setQuotaLimits(updated.maxDronesPerPlayer, updated.maxDronesGlobal);
         anchorSync.syncDrones(worldBridge.listAllDrones(updated.maxMobileRadius), updated.maxMobileRadius);
         return settingsStore.toMap();
     }
 
-    /** Public host-verified cross-extension contract handler for {@code vehicle.fleet.v1}. */
+    /**
+     * Public host-verified cross-extension contract handler for {@code vehicle.fleet.v1}.
+     * <p>
+     * Supports strict actor-scoped {@code list}, {@code hover_all}, {@code move}, and {@code rth}
+     * accepting {@code actor} (or legacy {@code owner}/{@code username}), {@code op}, {@code role},
+     * and {@code guestOwner}.
+     */
     public ContractResult handleFleetContract(ContractCallContext callCtx, Object payloadObj) {
         String callerExt = callCtx != null ? callCtx.callerExtId() : null;
         if (callerExt == null || callerExt.trim().isEmpty()) {
@@ -467,40 +611,143 @@ public final class VehicleFleetCoordinator {
             return ContractResult.error("bad_request", "请求负载必须为 Map");
         }
         Map<?, ?> p = (Map<?, ?>) payloadObj;
-        String action = p.get("action") != null ? String.valueOf(p.get("action")).trim() : "list";
+        String action = mapStr(p, "action");
+        if (action.isEmpty()) {
+            action = "list";
+        }
+        action = action.toLowerCase();
+
+        String actor = mapStr(p, "actor");
+        if (actor.isEmpty()) actor = mapStr(p, "owner");
+        if (actor.isEmpty()) actor = mapStr(p, "username");
+        boolean isOp = mapBool(p, "op", false);
+        String role = mapStr(p, "role");
+        if (role.isEmpty()) role = isOp ? "OP" : "OWNER";
+        String guestOwner = mapStr(p, "guestOwner");
+
         VehicleSettingsStore.Data cfg = settingsStore.snapshot();
 
         if ("list".equals(action)) {
-            List<DroneInfo> list = worldBridge.listAllDrones(cfg.maxMobileRadius);
-            enrichAnchorIds(list);
+            List<DroneInfo> raw = worldBridge.listAllDrones(cfg.maxMobileRadius);
+            List<DroneInfo> visible = new ArrayList<DroneInfo>(raw.size());
+            for (DroneInfo d : raw) {
+                if (canAccessVehicle(d, actor, isOp, role, guestOwner, false)) {
+                    visible.add(d);
+                }
+            }
+            enrichAnchorIds(visible);
             int air = 0;
             int ground = 0;
-            for (DroneInfo d : list) {
+            for (DroneInfo d : visible) {
                 if ("ground".equalsIgnoreCase(d.vehicleClass)) ground++;
                 else air++;
             }
             Map<String, Object> out = new LinkedHashMap<String, Object>();
             out.put("callerExt", callerExt);
-            out.put("drones", list);
+            out.put("drones", visible);
+            out.put("vehicles", visible);
             out.put("airCount", Integer.valueOf(air));
             out.put("groundCount", Integer.valueOf(ground));
             out.put("rtsAvailable", Boolean.valueOf(anchorSync.isRtsAvailable()));
             return ContractResult.ok(out);
         }
+
         if ("hover_all".equals(action)) {
+            if ("GUEST".equalsIgnoreCase(role)) {
+                return ContractResult.error("forbidden", "访客无权执行载具悬停指令");
+            }
+            if (!isOp && actor.isEmpty()) {
+                return ContractResult.error("forbidden", "缺少操作者身份 actor，拒绝跨玩家悬停指令");
+            }
             List<DroneInfo> list = worldBridge.listAllDrones(cfg.maxMobileRadius);
             int count = 0;
             for (DroneInfo d : list) {
-                if (d.loaded) {
-                    VehicleWorldBridge.ActionOutcome o = worldBridge.commandHover(d.droneId, cfg.maxMobileRadius);
-                    if (o.ok) count++;
+                if (!d.loaded) continue;
+                if (!canAccessVehicle(d, actor, isOp, role, guestOwner, true)) {
+                    continue;
                 }
+                VehicleWorldBridge.ActionOutcome o = worldBridge.commandHover(d.droneId, cfg.maxMobileRadius);
+                if (o.ok) count++;
             }
             Map<String, Object> out = new LinkedHashMap<String, Object>();
             out.put("callerExt", callerExt);
             out.put("hovered", Integer.valueOf(count));
             return ContractResult.ok(out);
         }
+
+        if ("move".equals(action)) {
+            if ("GUEST".equalsIgnoreCase(role)) {
+                return ContractResult.error("forbidden", "访客无权调度载具");
+            }
+            String droneId = resolveContractDroneId(p);
+            if (droneId.isEmpty()) {
+                return ContractResult.error("bad_request", "move 指令必须提供 droneId");
+            }
+            Double tx = mapDouble(p, "x");
+            Double ty = mapDouble(p, "y");
+            Double tz = mapDouble(p, "z");
+            if (tx == null || ty == null || tz == null) {
+                return ContractResult.error("bad_request", "move 指令必须提供有限坐标 x, y, z");
+            }
+            if (ty.doubleValue() < 1.0D || ty.doubleValue() > 254.0D) {
+                return ContractResult.error("bad_request", "目标高度 Y 必须在 1..254 范围内");
+            }
+            DroneInfo cur = worldBridge.findDrone(droneId, cfg.maxMobileRadius);
+            if (cur == null) {
+                return ContractResult.error("not_found", "未找到指定载具: " + droneId);
+            }
+            if (!canAccessVehicle(cur, actor, isOp, role, guestOwner, true)) {
+                return ContractResult.error("forbidden", "仅载具所有者或 OP 可调度该载具");
+            }
+            double dist = Math.sqrt(
+                sq(tx.doubleValue() - cur.x) + sq(ty.doubleValue() - cur.y) + sq(tz.doubleValue() - cur.z));
+            if (dist > cfg.maxCommandDistance) {
+                return ContractResult.error("distance_exceeded",
+                    String.format("目标距离 %.0f 格超过单次最大航程限制 (%d 格)",
+                        Double.valueOf(dist), Integer.valueOf(cfg.maxCommandDistance)));
+            }
+            VehicleWorldBridge.ActionOutcome o = worldBridge.commandMove(
+                droneId, tx.doubleValue(), ty.doubleValue(), tz.doubleValue(), cfg.maxMobileRadius);
+            if (!o.ok) {
+                return ContractResult.error(o.code, o.message);
+            }
+            Map<String, Object> out = new LinkedHashMap<String, Object>();
+            out.put("callerExt", callerExt);
+            out.put("action", "move");
+            out.put("droneId", droneId);
+            out.put("message", o.message);
+            out.put("drone", o.drone);
+            return ContractResult.ok(out);
+        }
+
+        if ("rth".equals(action)) {
+            if ("GUEST".equalsIgnoreCase(role)) {
+                return ContractResult.error("forbidden", "访客无权指令载具返航");
+            }
+            String droneId = resolveContractDroneId(p);
+            if (droneId.isEmpty()) {
+                return ContractResult.error("bad_request", "rth 指令必须提供 droneId");
+            }
+            DroneInfo cur = worldBridge.findDrone(droneId, cfg.maxMobileRadius);
+            if (cur == null) {
+                return ContractResult.error("not_found", "未找到指定载具: " + droneId);
+            }
+            if (!canAccessVehicle(cur, actor, isOp, role, guestOwner, true)) {
+                return ContractResult.error("forbidden", "仅载具所有者或 OP 可指令该载具返航");
+            }
+            VehicleWorldBridge.ActionOutcome o = worldBridge.commandReturnHome(droneId, cfg.maxMobileRadius);
+            if (!o.ok) {
+                return ContractResult.error(o.code, o.message);
+            }
+            Map<String, Object> out = new LinkedHashMap<String, Object>();
+            out.put("callerExt", callerExt);
+            out.put("action", "rth");
+            out.put("droneId", droneId);
+            out.put("message", o.message);
+            out.put("drone", o.drone);
+            return ContractResult.ok(out);
+        }
+
         return ContractResult.error("bad_request", "未知 action: " + action);
     }
 
@@ -538,6 +785,9 @@ public final class VehicleFleetCoordinator {
     private boolean checkAndRecordRateLimit(ConcurrentHashMap<String, Deque<Long>> buckets, String key, int maxInWindow) {
         String k = key != null ? key : "_anon";
         long now = System.currentTimeMillis();
+        if (buckets.size() > 64) {
+            pruneBucketMap(buckets, now);
+        }
         Deque<Long> q = buckets.computeIfAbsent(k, ignored -> new ArrayDeque<Long>());
         synchronized (q) {
             while (!q.isEmpty() && (now - q.peekFirst().longValue()) > RATE_LIMIT_WINDOW_MS) {
@@ -549,6 +799,85 @@ public final class VehicleFleetCoordinator {
             q.addLast(Long.valueOf(now));
             return true;
         }
+    }
+
+    /** Prunes expired and disconnected session rate-limit buckets to prevent unbounded memory growth. */
+    public void pruneRateBuckets(long nowMs) {
+        pruneBucketMap(rateBuckets, nowMs);
+        pruneBucketMap(driveRateBuckets, nowMs);
+    }
+
+    private void pruneBucketMap(ConcurrentHashMap<String, Deque<Long>> buckets, long nowMs) {
+        SessionQuery sq = ctx != null ? ctx.sessions() : null;
+        Iterator<Map.Entry<String, Deque<Long>>> it = buckets.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<String, Deque<Long>> entry = it.next();
+            String k = entry.getKey();
+            Deque<Long> q = entry.getValue();
+            boolean empty;
+            synchronized (q) {
+                while (!q.isEmpty() && (nowMs - q.peekFirst().longValue()) > RATE_LIMIT_WINDOW_MS) {
+                    q.pollFirst();
+                }
+                empty = q.isEmpty();
+            }
+            boolean disconnected = sq != null && !"_anon".equals(k) && !sq.isSessionConnected(k);
+            if (empty || disconnected) {
+                it.remove();
+            }
+        }
+    }
+
+    private static String resolveContractDroneId(Map<?, ?> p) {
+        String id = mapStr(p, "droneId");
+        if (!id.isEmpty()) return id;
+        Object listObj = p.get("droneIds");
+        if (listObj instanceof Collection) {
+            for (Object item : (Collection<?>) listObj) {
+                if (item != null) {
+                    String s = String.valueOf(item).trim();
+                    if (!s.isEmpty()) return s;
+                }
+            }
+        }
+        return "";
+    }
+
+    private static String mapStr(Map<?, ?> m, String key) {
+        Object v = m.get(key);
+        return v == null ? "" : String.valueOf(v).trim();
+    }
+
+    private static boolean mapBool(Map<?, ?> m, String key, boolean def) {
+        Object v = m.get(key);
+        if (v instanceof Boolean) return ((Boolean) v).booleanValue();
+        if (v instanceof String) {
+            String s = ((String) v).trim();
+            if ("true".equalsIgnoreCase(s)) return true;
+            if ("false".equalsIgnoreCase(s)) return false;
+        }
+        return def;
+    }
+
+    private static Double mapDouble(Map<?, ?> m, String key) {
+        Object v = m.get(key);
+        if (v instanceof Number) {
+            double d = ((Number) v).doubleValue();
+            return isFinite(d) ? Double.valueOf(d) : null;
+        }
+        if (v instanceof String) {
+            try {
+                double d = Double.parseDouble(((String) v).trim());
+                return isFinite(d) ? Double.valueOf(d) : null;
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static String safeTrim(String s) {
+        return s == null ? "" : s.trim();
     }
 
     private static Map<String, Object> itemResult(String id, boolean ok, String code, String message, DroneInfo drone) {

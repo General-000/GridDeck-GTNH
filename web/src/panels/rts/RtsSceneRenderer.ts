@@ -215,6 +215,7 @@ export class RtsSceneRenderer {
   private rafId = 0;
   private resizeRafId = 0;
   private disposed = false;
+  private contextLost = false;
   private resizeObserver: ResizeObserver | null = null;
   private lastFrameTs = performance.now();
   private fpsFrames = 0;
@@ -293,7 +294,7 @@ export class RtsSceneRenderer {
 
     this.updateCameraTransform();
     this.bindEvents();
-    this.loop();
+    this.scheduleLoop();
   }
 
   private createDualModeMaterial(translucent: boolean): THREE.MeshLambertMaterial {
@@ -415,11 +416,13 @@ export class RtsSceneRenderer {
     this.chunks.forEach((rec) => this.disposeChunkRecord(rec, this.voxelGroup));
     this.chunks.clear();
     this.topColumns.clear();
+    this.latestMachines = [];
     this.clearSliceOverlay();
     this.clearGroup(this.haloGroup, true);
     this.clearGroup(this.multiSelectGroup, true);
     this.clearGroup(this.entityGroup, true);
     this.clearGroup(this.unloadedGroup, true);
+    this.clearGroup(this.droneGroup, true);
     this.selectionMesh.visible = false;
   }
 
@@ -1168,16 +1171,36 @@ export class RtsSceneRenderer {
     this.keysDown.delete(e.key.toLowerCase());
   };
 
+  private onWindowBlur = (): void => {
+    this.keysDown.clear();
+  };
+
+  private onVisibilityChange = (): void => {
+    if (typeof document !== 'undefined' && document.hidden) {
+      this.keysDown.clear();
+      this.stopLoop();
+    } else {
+      this.lastFrameTs = performance.now();
+      this.scheduleLoop();
+    }
+  };
+
   private onWebGLContextLost = (e: Event): void => {
     e.preventDefault();
+    this.contextLost = true;
+    this.keysDown.clear();
+    this.stopLoop();
     this.cb.onContextLost(true);
   };
 
   private onWebGLContextRestored = (): void => {
+    this.contextLost = false;
     this.cb.onContextLost(false);
     this.rebuildAllChunkMeshes();
     this.rebuildPrimaryRing();
     this.rebuildMarkers();
+    this.lastFrameTs = performance.now();
+    this.scheduleLoop();
   };
 
   private handleResize = (): void => {
@@ -1199,6 +1222,10 @@ export class RtsSceneRenderer {
     dom.addEventListener('contextmenu', this.onContextMenu);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onWindowBlur);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.onVisibilityChange);
+    }
     dom.addEventListener('webglcontextlost', this.onWebGLContextLost);
     dom.addEventListener('webglcontextrestored', this.onWebGLContextRestored);
 
@@ -1215,8 +1242,23 @@ export class RtsSceneRenderer {
     window.addEventListener('resize', this.handleResize);
   }
 
+  private stopLoop(): void {
+    if (this.rafId) {
+      window.cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
+    }
+  }
+
+  private scheduleLoop(): void {
+    if (this.disposed || this.contextLost || this.rafId) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    this.rafId = window.requestAnimationFrame(this.loop);
+  }
+
   private loop = (): void => {
-    if (this.disposed) return;
+    this.rafId = 0;
+    if (this.disposed || this.contextLost) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
     this.rafId = window.requestAnimationFrame(this.loop);
 
     const now = performance.now();
@@ -1297,6 +1339,10 @@ export class RtsSceneRenderer {
     dom.removeEventListener('contextmenu', this.onContextMenu);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onWindowBlur);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    }
     dom.removeEventListener('webglcontextlost', this.onWebGLContextLost);
     dom.removeEventListener('webglcontextrestored', this.onWebGLContextRestored);
     window.removeEventListener('resize', this.handleResize);

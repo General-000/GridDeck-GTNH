@@ -51,6 +51,10 @@ public final class BlockPlaceholderGuard implements RegistrationContext {
         globalServerOnlyMode = enabled;
     }
 
+    public static boolean isGlobalServerOnlyMode() {
+        return globalServerOnlyMode;
+    }
+
     public void setServerOnlyMode(boolean enabled) {
         this.serverOnlyMode = enabled;
     }

@@ -194,10 +194,11 @@ public final class MonitorServicesUnitTest {
 
         MonitorExtension ext = new MonitorExtension();
         Assert.assertEquals("monitor", ext.id());
-        Assert.assertEquals("2.0.0-alpha.3", ext.version());
+        Assert.assertEquals("2.6.0", ext.version());
         Assert.assertEquals(3, ext.minCoreApi());
         Assert.assertEquals(Collections.singleton("monitor.bindings"), ext.providedPanels());
         Assert.assertTrue(ext.optional().contains("ae.storage.query.v1"));
+        Assert.assertTrue(ext.optional().contains("ae.storage.query_batch.v1"));
         Assert.assertTrue(ext.optional().contains("gt.power.query.v1"));
 
         ext.onEnable(ctx);
@@ -231,6 +232,80 @@ public final class MonitorServicesUnitTest {
         Assert.assertTrue("Exceeding MAX_BINDINGS must fail", threw);
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testStrictOwnershipIsolationBatchAeAndHibernation() throws Exception {
+        File dir = tmp.newFolder("monitor-isolation");
+        MockContext ctx = new MockContext(dir);
+        ctx.aeAvailable = true;
+        ctx.aeBatchAvailable = true;
+        ctx.aeStock.put("item:minecraft:iron_ingot@0", Long.valueOf(100L));
+        ctx.aeStock.put("item:minecraft:gold_ingot@0", Long.valueOf(200L));
+
+        MonitorBindingService svc = new MonitorBindingService(ctx);
+        String aliceId1 = idOf(svc.saveBinding(
+            null, "Alice Iron", "ae_item", "b1", "item:minecraft:iron_ingot@0", "line", "个", 500.0D, "Alice", false));
+        String aliceId2 = idOf(svc.saveBinding(
+            null, "Alice Gold", "ae_item", "b1", "item:minecraft:gold_ingot@0", "line", "个", 500.0D, "Alice", false));
+        String bobId = idOf(svc.saveBinding(
+            null, "Bob LSC", "gt_lsc_fill", "", "", "progress", "%", 100.0D, "Bob", false));
+        String unownedId = idOf(svc.saveBinding(
+            null, "Unowned LSC", "gt_lsc_fill", "", "", "progress", "%", 100.0D, "", true));
+
+        // Non-OP cannot bind another player's wireless EU
+        boolean wirelessBlocked = false;
+        try {
+            svc.saveBinding(null, "Spy", "gt_wireless_eu", "", "Bob", "value", "EU", 0.0D, "Alice", false);
+        } catch (SecurityException se) {
+            wirelessBlocked = true;
+        }
+        Assert.assertTrue("Non-OP binding another player's gt_wireless_eu must throw SecurityException", wirelessBlocked);
+
+        // Read isolation: Alice sees ONLY her 2 bindings; GUEST for Alice sees 2; OP sees all 4
+        Assert.assertEquals(Integer.valueOf(2), svc.listBindings("Alice", false, "OWNER", "").get("total"));
+        Assert.assertEquals(Integer.valueOf(2), svc.listBindings("guest@Alice", false, "GUEST", "Alice").get("total"));
+        Assert.assertEquals(Integer.valueOf(4), svc.listBindings("Admin", true, "OP", "").get("total"));
+
+        // Cross-player & unowned preview/update/delete MUST throw SecurityException
+        assertForbidden(() -> svc.previewBinding(bobId, false, "Alice", false, "OWNER", ""));
+        assertForbidden(() -> svc.previewBinding(unownedId, false, "Alice", false, "OWNER", ""));
+        assertForbidden(() -> svc.saveBinding(bobId, "Hacked", "gt_lsc_fill", "", "", "progress", "%", 100.0D, "Alice", false));
+        assertForbidden(() -> svc.deleteBinding(bobId, "Alice", false));
+        assertForbidden(() -> svc.deleteBinding(unownedId, "Alice", false));
+
+        // Zero-session hibernation skips sampling completely
+        ctx.activeSessions = 0;
+        Assert.assertEquals(0, svc.sampleAllBindings());
+        Assert.assertEquals(0, ctx.contractCalls.get());
+
+        // Scanning paused skips sampling even with active sessions
+        ctx.activeSessions = 2;
+        ctx.scanningPaused = true;
+        Assert.assertEquals(0, svc.sampleAllBindings());
+        Assert.assertEquals(0, ctx.contractCalls.get());
+
+        // Active sessions + unpaused -> samples Alice's 2 AE bindings in 1 single batch call!
+        ctx.scanningPaused = false;
+        int sampled = svc.sampleAllBindings();
+        Assert.assertEquals(2, sampled);
+        Assert.assertEquals(1, ctx.aeBatchCalls.get());
+        Assert.assertEquals(0, ctx.aeSingleCalls.get());
+        Assert.assertEquals(100.0D,
+            ((Number) svc.previewBinding(aliceId1, false, "Alice", false, "OWNER", "").get("latestValue")).doubleValue(), 0.01D);
+        Assert.assertEquals(200.0D,
+            ((Number) svc.previewBinding(aliceId2, false, "Alice", false, "OWNER", "").get("latestValue")).doubleValue(), 0.01D);
+    }
+
+    private static void assertForbidden(Runnable r) {
+        boolean denied = false;
+        try {
+            r.run();
+        } catch (SecurityException se) {
+            denied = true;
+        }
+        Assert.assertTrue("Cross-player / unowned access must throw SecurityException", denied);
+    }
+
     @SuppressWarnings("unchecked")
     private static String idOf(Map<String, Object> saveResult) {
         Map<String, Object> b = (Map<String, Object>) saveResult.get("binding");
@@ -247,9 +322,14 @@ public final class MonitorServicesUnitTest {
         final java.util.List<String> cancelledTasks = new java.util.ArrayList<String>();
         final Map<String, Long> aeStock = new LinkedHashMap<String, Long>();
         final AtomicInteger contractCalls = new AtomicInteger(0);
+        final AtomicInteger aeBatchCalls = new AtomicInteger(0);
+        final AtomicInteger aeSingleCalls = new AtomicInteger(0);
 
         boolean aeAvailable = false;
+        boolean aeBatchAvailable = false;
         boolean gtAvailable = false;
+        boolean scanningPaused = false;
+        int activeSessions = 1;
         String wirelessStoredEu = "0";
         double lscFillPct = 0.0D;
         long lscNetEuPerTick = 0L;
@@ -284,6 +364,7 @@ public final class MonitorServicesUnitTest {
 
                 @Override
                 public boolean isAvailable(String contractKey) {
+                    if (aeBatchAvailable && MonitorBindingService.CONTRACT_AE_STORAGE_BATCH.equals(contractKey)) return true;
                     if (MonitorBindingService.CONTRACT_AE_STORAGE.equals(contractKey)) return aeAvailable;
                     if (MonitorBindingService.CONTRACT_GT_POWER.equals(contractKey)) return gtAvailable;
                     return false;
@@ -292,7 +373,25 @@ public final class MonitorServicesUnitTest {
                 @Override
                 public CompletableFuture<ContractResult> call(String contractKey, Object payload, long timeoutMs) {
                     contractCalls.incrementAndGet();
+                    if (aeBatchAvailable && MonitorBindingService.CONTRACT_AE_STORAGE_BATCH.equals(contractKey)) {
+                        aeBatchCalls.incrementAndGet();
+                        Map<String, Object> results = new LinkedHashMap<String, Object>();
+                        if (payload instanceof Map && ((Map<?, ?>) payload).get("keys") instanceof List) {
+                            List<?> keys = (List<?>) ((Map<?, ?>) payload).get("keys");
+                            for (Object ko : keys) {
+                                String key = String.valueOf(ko);
+                                Long cnt = aeStock.get(key);
+                                Map<String, Object> m = new LinkedHashMap<String, Object>();
+                                m.put("found", Boolean.valueOf(cnt != null));
+                                m.put("count", Long.valueOf(cnt != null ? cnt.longValue() : 0L));
+                                results.put(key, m);
+                            }
+                        }
+                        return CompletableFuture.completedFuture(
+                            ContractResult.ok(Collections.singletonMap("results", results)));
+                    }
                     if (aeAvailable && MonitorBindingService.CONTRACT_AE_STORAGE.equals(contractKey)) {
+                        aeSingleCalls.incrementAndGet();
                         String key = null;
                         if (payload instanceof Map) {
                             Object k = ((Map<?, ?>) payload).get("key");
@@ -370,7 +469,21 @@ public final class MonitorServicesUnitTest {
             cancelledTasks.add(taskId);
         }
 
-        @Override public SessionQuery sessions() { return null; }
+        @Override
+        public boolean isScanningPaused() {
+            return scanningPaused;
+        }
+
+        @Override
+        public SessionQuery sessions() {
+            return new SessionQuery() {
+                @Override public int activeSessionCount() { return activeSessions; }
+                @Override public boolean isSessionConnected(String sessionId) { return true; }
+                @Override public String getUsername(String sessionId) { return "Alice"; }
+                @Override public boolean isOp(String sessionId) { return false; }
+                @Override public java.util.Collection<String> getSubscribers(String subTopic) { return Collections.emptyList(); }
+            };
+        }
         @Override public AssetRegistry assets() { return null; }
     }
 }

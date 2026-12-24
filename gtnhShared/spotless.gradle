@@ -38,13 +38,12 @@ spotless {
         scalafmt('3.7.15')
     }
     json {
-        ratchetFrom 'origin/master' // only format files which have changed since origin/master
-
         target(
             'src/**/mcmod.info',
             'src/**/*.json',
             'src/**/*.mcmeta'
         )
+        targetExclude 'src/main/resources/assets/griddeck/web/**'
 
         prettier().config([
             parser: 'json',

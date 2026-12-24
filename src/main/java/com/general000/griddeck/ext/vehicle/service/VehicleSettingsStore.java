@@ -1,18 +1,12 @@
 package com.general000.griddeck.ext.vehicle.service;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.io.Reader;
-import java.io.Writer;
-import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
 import org.apache.logging.log4j.Logger;
 
+import com.general000.griddeck.core.util.AtomicJsonStore;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 
@@ -88,9 +82,9 @@ public final class VehicleSettingsStore {
     }
 
     private void load() {
-        if (file == null || !file.isFile()) return;
-        try (Reader r = new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8)) {
-            Data loaded = GSON.fromJson(r, Data.class);
+        if (file == null) return;
+        try {
+            Data loaded = AtomicJsonStore.readJsonWithFallback(file, Data.class, GSON);
             if (loaded != null) {
                 data.maxDronesPerPlayer = clamp(loaded.maxDronesPerPlayer, 1, 16);
                 data.maxDronesGlobal = clamp(loaded.maxDronesGlobal, 1, 64);
@@ -106,11 +100,7 @@ public final class VehicleSettingsStore {
     private void save() {
         if (file == null) return;
         try {
-            File parent = file.getParentFile();
-            if (parent != null && !parent.exists()) parent.mkdirs();
-            try (Writer w = new OutputStreamWriter(new FileOutputStream(file), StandardCharsets.UTF_8)) {
-                GSON.toJson(data, w);
-            }
+            AtomicJsonStore.writeJsonAtomic(file, data, GSON);
         } catch (Exception e) {
             if (log != null) log.warn("[ext.vehicle] Failed to save settings.json: {}", e.getMessage());
         }

@@ -14,6 +14,12 @@ public final class RtsGeometry {
 
     public static final int MIN_Y = 0;
     public static final int MAX_Y = 255;
+    /** Maximum valid Minecraft world coordinate (preventing world-border abuse & integer overflow). */
+    public static final int MAX_WORLD_COORD = 29_999_984;
+
+    public static boolean isValidWorldCoord(int x, int z) {
+        return Math.abs((long) x) <= MAX_WORLD_COORD && Math.abs((long) z) <= MAX_WORLD_COORD;
+    }
 
     public static final class ChunkCoord {
         public final int cx;
@@ -97,10 +103,10 @@ public final class RtsGeometry {
      */
     public static List<ChunkCoord> chunksInCylinderSorted(int centerX, int centerZ, int radius) {
         if (radius < 0) return Collections.emptyList();
-        int minCx = blockToChunk(centerX - radius);
-        int maxCx = blockToChunk(centerX + radius);
-        int minCz = blockToChunk(centerZ - radius);
-        int maxCz = blockToChunk(centerZ + radius);
+        int minCx = (int) (((long) centerX - (long) radius) >> 4);
+        int maxCx = (int) (((long) centerX + (long) radius) >> 4);
+        int minCz = (int) (((long) centerZ - (long) radius) >> 4);
+        int maxCz = (int) (((long) centerZ + (long) radius) >> 4);
         List<ChunkCoord> out = new ArrayList<ChunkCoord>();
         for (int cx = minCx; cx <= maxCx; cx++) {
             for (int cz = minCz; cz <= maxCz; cz++) {

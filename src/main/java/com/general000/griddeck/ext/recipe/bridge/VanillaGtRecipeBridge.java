@@ -113,6 +113,7 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
             Class.forName("net.minecraft.item.crafting.FurnaceRecipes");
             return new VanillaGtRecipeBridge(assets, log);
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (log != null) {
                 log.info("[ext.recipe] Minecraft recipe registries unavailable ({}), using FallbackRecipeBridge",
                     t.getClass().getSimpleName());
@@ -204,10 +205,13 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
                     }
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
         try {
             return Loader.isModLoaded("gregtech") ? "gt5u" : "mc1.7.10";
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return "gt5u";
         }
     }
@@ -258,6 +262,7 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
             CraftingManager cm = CraftingManager.getInstance();
             list = cm != null ? (List<IRecipe>) cm.getRecipeList() : null;
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (log != null) {
                 log.warn("[ext.recipe] Failed to read CraftingManager.getRecipeList()", t);
             }
@@ -284,7 +289,8 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
                 } else {
                     skipped[0]++;
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
                 skipped[0]++;
             }
         }
@@ -439,6 +445,7 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
             FurnaceRecipes fr = FurnaceRecipes.smelting();
             smeltingMap = fr != null ? fr.getSmeltingList() : null;
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (log != null) {
                 log.warn("[ext.recipe] Failed to read FurnaceRecipes.smelting().getSmeltingList()", t);
             }
@@ -484,7 +491,8 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
                 rec.outputs.add(outRef);
                 out.add(rec);
                 catIdx++;
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
                 skipped[0]++;
             }
         }
@@ -498,6 +506,7 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
         try {
             allMapsObj = fAllRecipeMaps.get(null);
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (log != null) {
                 log.warn("[ext.recipe] Failed to read RecipeMap.ALL_RECIPE_MAPS", t);
             }
@@ -632,7 +641,8 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
                     } else {
                         skipped[0]++;
                     }
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
                     skipped[0]++;
                 }
             }
@@ -663,7 +673,9 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
                 if (v instanceof Number && ((Number) v).intValue() > 0) {
                     return ((Number) v).intValue();
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
         }
         if (fMapAmps != null) {
             int amps = readIntField(fMapAmps, mapObj, 1);
@@ -679,7 +691,9 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
                 if (v instanceof String && !((String) v).trim().isEmpty()) {
                     return ((String) v).trim();
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
         }
         if (fMapUnlocalizedName != null) {
             try {
@@ -687,7 +701,9 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
                 if (v instanceof String && !((String) v).trim().isEmpty()) {
                     return ((String) v).trim();
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
         }
         return mapObj.getClass().getSimpleName();
     }
@@ -699,7 +715,9 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
                 if (res instanceof Collection) {
                     return (Collection<?>) res;
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
         }
         if (mMapGetBackend != null) {
             try {
@@ -713,7 +731,9 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
                         }
                     }
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
         }
         if (fMapRecipeList != null) {
             try {
@@ -721,7 +741,9 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
                 if (res instanceof Collection) {
                     return (Collection<?>) res;
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
         }
         return Collections.emptyList();
     }
@@ -801,7 +823,9 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
                             if (v instanceof Number && ((Number) v).intValue() > 0) {
                                 ch = ((Number) v).intValue();
                             }
-                        } catch (Throwable ignored) {}
+                        } catch (Throwable t) {
+                            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+                        }
                     }
                     ref.chance = ch;
                     rec.outputs.add(ref);
@@ -839,7 +863,9 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
                         return clean;
                     }
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
         }
         String translated = translateSafe(catKey, null);
         if (translated != null && !translated.isEmpty() && !translated.equals(catKey)) {
@@ -878,7 +904,9 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
                     return t;
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
         return fallback;
     }
 
@@ -942,30 +970,32 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
             if (stack == null || stack.getItem() == null) return null;
             Item item = stack.getItem();
             int rawMeta = stack.getItemDamage();
-            int meta = (rawMeta == OreDictionary.WILDCARD_VALUE || rawMeta < 0) ? 0 : rawMeta;
+            // Preserve OreDictionary.WILDCARD_VALUE (32767) in RecipeStackRef.meta/key so wildcard
+            // crafting recipes match non-zero-meta variants; use meta 0 only for iconKey & display lookup.
+            boolean wildcard = (rawMeta == OreDictionary.WILDCARD_VALUE || rawMeta < 0);
+            int storedMeta = wildcard ? OreDictionary.WILDCARD_VALUE : rawMeta;
+            int iconMeta = wildcard ? 0 : rawMeta;
 
             String regName = resolveItemRegName(item);
             if (regName == null || regName.isEmpty()) return null;
 
-            String key = "item:" + regName + "@" + meta;
-            ResolvedStackMeta rm = metaCache.get(key);
+            String key = "item:" + regName + "@" + storedMeta;
+            String iconKey = "item:" + regName + "@" + iconMeta;
+            ResolvedStackMeta rm = metaCache.get(iconKey);
             if (rm == null) {
-                if (assets != null) {
-                    assets.registerIconDescriptor(key, "item", regName, meta);
-                }
-                ItemStack target = (rawMeta == OreDictionary.WILDCARD_VALUE || rawMeta < 0)
-                    ? new ItemStack(item, 1, meta)
-                    : stack;
+                // Defer AssetRegistry.registerIconDescriptor to RecipeIndexService.queuePageAssets
+                // (never eagerly register 40k items during index rebuild)
+                ItemStack target = wildcard ? new ItemStack(item, 1, iconMeta) : stack;
                 String unloc = readItemUnlocName(target, item);
                 String enName = readItemEnName(target, regName);
-                String resolved = RecipeCategoryL10n.resolveStackName(key, unloc, enName, assets);
+                String resolved = RecipeCategoryL10n.resolveStackName(iconKey, unloc, enName, assets);
                 if (resolved == null || resolved.isEmpty()) {
                     resolved = enName;
                 }
                 rm = new ResolvedStackMeta(resolved, enName, unloc);
-                metaCache.put(key, rm);
+                metaCache.put(iconKey, rm);
             }
-            RecipeStackRef ref = new RecipeStackRef(key, key, rm.name, regName, meta, amount, false);
+            RecipeStackRef ref = new RecipeStackRef(key, iconKey, rm.name, regName, storedMeta, amount, false);
             ref.enName = rm.enName;
             ref.unlocName = rm.unlocName;
             return ref;
@@ -981,9 +1011,7 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
             String key = "fluid:" + regName;
             ResolvedStackMeta rm = metaCache.get(key);
             if (rm == null) {
-                if (assets != null) {
-                    assets.registerIconDescriptor(key, "fluid", regName, 0);
-                }
+                // Defer icon registration to queuePageAssets
                 String unloc = readFluidUnlocName(fs, fluid);
                 String enName = readFluidEnName(fs, fluid, regName);
                 String resolved = RecipeCategoryL10n.resolveStackName(key, unloc, enName, assets);
@@ -1005,19 +1033,25 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
             String reg = null;
             try {
                 reg = GameData.getItemRegistry().getNameForObject(item);
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
             if (reg == null || reg.isEmpty()) {
                 try {
                     GameRegistry.UniqueIdentifier uid = GameRegistry.findUniqueIdentifierFor(item);
                     if (uid != null && uid.modId != null && uid.name != null) {
                         reg = uid.modId + ":" + uid.name;
                     }
-                } catch (Throwable ignored) {}
+                } catch (Throwable t) {
+                    if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+                }
             }
             if (reg == null || reg.isEmpty()) {
                 try {
                     reg = item.getUnlocalizedName();
-                } catch (Throwable ignored) {}
+                } catch (Throwable t) {
+                    if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+                }
             }
             if (reg == null || reg.isEmpty()) {
                 reg = "unknown:item";
@@ -1032,13 +1066,17 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
                 if (u != null && !u.trim().isEmpty()) {
                     return u.trim();
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
             try {
                 String u = item.getUnlocalizedName();
                 if (u != null && !u.trim().isEmpty()) {
                     return u.trim();
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
             return null;
         }
 
@@ -1048,7 +1086,9 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
                 if (disp != null && !disp.trim().isEmpty()) {
                     return stripColor(disp).trim();
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
             return regName;
         }
 
@@ -1058,13 +1098,17 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
                 if (u != null && !u.trim().isEmpty()) {
                     return u.trim();
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
             try {
                 String u = fluid.getUnlocalizedName();
                 if (u != null && !u.trim().isEmpty()) {
                     return u.trim();
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
             return null;
         }
 
@@ -1074,13 +1118,17 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
                 if (disp != null && !disp.trim().isEmpty()) {
                     return stripColor(disp).trim();
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
             try {
                 String disp = fluid.getLocalizedName(fs);
                 if (disp != null && !disp.trim().isEmpty()) {
                     return stripColor(disp).trim();
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
             return regName;
         }
     }
@@ -1090,7 +1138,8 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
     private static Class<?> loadClass(String name) {
         try {
             return Class.forName(name);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return null;
         }
     }
@@ -1101,14 +1150,18 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
             Method m = cls.getMethod(name, params);
             m.setAccessible(true);
             return m;
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
         Class<?> cur = cls;
         while (cur != null && cur != Object.class) {
             try {
                 Method m = cur.getDeclaredMethod(name, params);
                 m.setAccessible(true);
                 return m;
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
             cur = cur.getSuperclass();
         }
         return null;
@@ -1120,14 +1173,18 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
             Field f = cls.getField(name);
             f.setAccessible(true);
             return f;
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
         Class<?> cur = cls;
         while (cur != null && cur != Object.class) {
             try {
                 Field f = cur.getDeclaredField(name);
                 f.setAccessible(true);
                 return f;
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
             cur = cur.getSuperclass();
         }
         return null;
@@ -1137,7 +1194,8 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
         if (f == null || target == null) return null;
         try {
             return f.get(target);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return null;
         }
     }
@@ -1146,7 +1204,8 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
         if (f == null || target == null) return def;
         try {
             return f.getBoolean(target);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return def;
         }
     }
@@ -1156,7 +1215,8 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
         try {
             Object v = f.get(target);
             return v instanceof Number ? ((Number) v).intValue() : def;
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return def;
         }
     }
@@ -1166,7 +1226,8 @@ public final class VanillaGtRecipeBridge implements RecipeCollectorBridge {
         try {
             Object v = f.get(target);
             return v instanceof Number ? ((Number) v).longValue() : def;
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return def;
         }
     }

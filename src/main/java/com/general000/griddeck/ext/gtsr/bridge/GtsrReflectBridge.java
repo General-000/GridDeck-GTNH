@@ -2,10 +2,8 @@ package com.general000.griddeck.ext.gtsr.bridge;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.nbt.NBTTagList;
@@ -15,10 +13,11 @@ import net.minecraft.world.WorldServer;
 
 import org.apache.logging.log4j.Logger;
 
+import com.general000.griddeck.core.util.ExtReflectUtil;
+import com.general000.griddeck.core.util.LoadedChunkTeScanner;
 import com.general000.griddeck.ext.gtsr.model.GtsrModels;
 
 import cpw.mods.fml.common.Loader;
-import cpw.mods.fml.common.ModContainer;
 
 /**
  * Pure-reflection bridge for GT Steam Reborn ({@code gtsr}, verified against {@code gtsr-v1.21.1.jar}).
@@ -26,7 +25,7 @@ import cpw.mods.fml.common.ModContainer;
  * Guarantees:
  * <ul>
  *   <li>Zero compile-time {@code com.miaokatze.*}, {@code gregtech.*}, or {@code appeng.*} imports.</li>
- *   <li>Zero implicit chunk loading: scans {@code WorldServer.loadedTileEntityList} and always checks
+ *   <li>Zero implicit chunk loading: scans loaded chunks via {@link LoadedChunkTeScanner} and always checks
  *       {@code world.blockExists(x, y, z)} before positional {@code getTileEntity(x, y, z)}.</li>
  *   <li>Safe write subset only: teleport, recycle, and upgrade are intentionally unexposed.</li>
  *   <li>Graceful empty fallback when GTSR or Minecraft runtime is absent (e.g. unit tests / vanilla GTNH).</li>
@@ -62,6 +61,7 @@ public final class GtsrReflectBridge implements GtsrWorldBridge {
     private final Class<?> clsIGregTechTE;
     private final Method mGetMetaTileEntity;
     private final Method mIsActive;
+    private final Method mGetOwnerName;
     private final Method mGetLocalName;
     private final Method mGetMetaName;
 
@@ -140,6 +140,7 @@ public final class GtsrReflectBridge implements GtsrWorldBridge {
         Class<?> clsBaseMte = loadClass(CLS_BASE_MTE);
         this.mGetMetaTileEntity = findMethod(this.clsIGregTechTE, clsBaseMte, "getMetaTileEntity");
         this.mIsActive = findMethod(this.clsIGregTechTE, clsBaseMte, "isActive");
+        this.mGetOwnerName = findMethod(this.clsIGregTechTE, clsBaseMte, "getOwnerName");
         this.mGetLocalName = findMethod(clsImte, null, "getLocalName");
         this.mGetMetaName = findMethod(clsImte, null, "getMetaName");
 
@@ -283,86 +284,73 @@ public final class GtsrReflectBridge implements GtsrWorldBridge {
             return snap;
         }
         MinecraftServer server = getServerSafe();
-        if (server == null || server.worldServers == null) {
+        if (server == null) {
             return snap;
         }
 
-        int scanned = 0;
-        WorldServer[] worlds = server.worldServers;
-        outer:
-        for (int wi = 0; wi < worlds.length; wi++) {
-            WorldServer ws = worlds[wi];
-            if (ws == null || ws.loadedTileEntityList == null) {
+        LoadedChunkTeScanner.ScanResult scan = LoadedChunkTeScanner.scan(
+            server,
+            MAX_SCAN_TES,
+            te -> clsIGregTechTE.isInstance(te));
+        snap.scannedTileEntities = scan.scannedCount;
+        snap.truncated = scan.truncated;
+
+        for (int i = 0; i < scan.tiles.size(); i++) {
+            TileEntity te = scan.tiles.get(i);
+            Object mte = invokeObj(mGetMetaTileEntity, te);
+            if (mte == null) {
                 continue;
             }
-            int dim = ws.provider != null ? ws.provider.dimensionId : 0;
-            List<Object> snapshot = new ArrayList<Object>(ws.loadedTileEntityList);
-            for (int i = 0; i < snapshot.size(); i++) {
-                if (scanned >= MAX_SCAN_TES) {
-                    snap.truncated = true;
-                    break outer;
-                }
-                scanned++;
-                Object obj = snapshot.get(i);
-                if (!(obj instanceof TileEntity)) {
-                    continue;
-                }
-                TileEntity te = (TileEntity) obj;
-                if (te.isInvalid() || !clsIGregTechTE.isInstance(te)) {
-                    continue;
-                }
-                Object mte = invokeObj(mGetMetaTileEntity, te);
-                if (mte == null) {
-                    continue;
-                }
+            int dim = (te.getWorldObj() != null && te.getWorldObj().provider != null)
+                ? te.getWorldObj().provider.dimensionId
+                : 0;
 
-                if (isHubArray(mte)) {
-                    if (snap.hubs.size() < MAX_CONTROLLERS_PER_KIND) {
-                        GtsrModels.HubArrayEntry entry = readHubArray(dim, te, mte);
-                        if (entry != null) {
-                            snap.hubs.add(entry);
-                        }
-                    } else {
-                        snap.truncated = true;
+            if (isHubArray(mte)) {
+                if (snap.hubs.size() < MAX_CONTROLLERS_PER_KIND) {
+                    GtsrModels.HubArrayEntry entry = readHubArray(dim, te, mte);
+                    if (entry != null) {
+                        snap.hubs.add(entry);
                     }
-                } else if (clsDrillHub != null && clsDrillHub.isInstance(mte)) {
-                    if (snap.drills.size() < MAX_CONTROLLERS_PER_KIND) {
-                        GtsrModels.DrillingHubEntry entry = readDrillingHub(dim, te, mte);
-                        if (entry != null) {
-                            snap.drills.add(entry);
-                        }
-                    } else {
-                        snap.truncated = true;
+                } else {
+                    snap.truncated = true;
+                }
+            } else if (clsDrillHub != null && clsDrillHub.isInstance(mte)) {
+                if (snap.drills.size() < MAX_CONTROLLERS_PER_KIND) {
+                    GtsrModels.DrillingHubEntry entry = readDrillingHub(dim, te, mte);
+                    if (entry != null) {
+                        snap.drills.add(entry);
                     }
-                } else if (clsCluster != null && clsCluster.isInstance(mte)) {
-                    if (snap.clusters.size() < MAX_CONTROLLERS_PER_KIND) {
-                        GtsrModels.LogisticsClusterEntry entry = readLogisticsCluster(dim, te, mte);
-                        if (entry != null) {
-                            snap.clusters.add(entry);
-                        }
-                    } else {
-                        snap.truncated = true;
+                } else {
+                    snap.truncated = true;
+                }
+            } else if (clsCluster != null && clsCluster.isInstance(mte)) {
+                if (snap.clusters.size() < MAX_CONTROLLERS_PER_KIND) {
+                    GtsrModels.LogisticsClusterEntry entry = readLogisticsCluster(dim, te, mte);
+                    if (entry != null) {
+                        snap.clusters.add(entry);
                     }
-                } else if (clsTcds != null && clsTcds.isInstance(mte)) {
-                    if (snap.tcds.size() < MAX_CONTROLLERS_PER_KIND) {
-                        GtsrModels.TcdsEntry entry = readTcds(dim, te, mte);
-                        if (entry != null) {
-                            snap.tcds.add(entry);
-                        }
-                    } else {
-                        snap.truncated = true;
+                } else {
+                    snap.truncated = true;
+                }
+            } else if (clsTcds != null && clsTcds.isInstance(mte)) {
+                if (snap.tcds.size() < MAX_CONTROLLERS_PER_KIND) {
+                    GtsrModels.TcdsEntry entry = readTcds(dim, te, mte);
+                    if (entry != null) {
+                        snap.tcds.add(entry);
                     }
+                } else {
+                    snap.truncated = true;
                 }
             }
         }
-        snap.scannedTileEntities = scanned;
         return snap;
     }
 
     @Override
     public GtsrModels.GtsrActionResult performHubAction(int hubDim, int hubX, int hubY, int hubZ,
         int nodeDim, int nodeX, int nodeY, int nodeZ,
-        String op, String name, Boolean outputMode, Long rate, Long capacity, Boolean auto) {
+        String op, String name, Boolean outputMode, Long rate, Long capacity, Boolean auto,
+        String callerUser, boolean isOp) {
         if (!available) {
             return GtsrModels.GtsrActionResult.error("gtsr_unavailable", "GTSR 模组未加载或反射不可用");
         }
@@ -373,6 +361,7 @@ public final class GtsrReflectBridge implements GtsrWorldBridge {
         if (!isHubArray(target.mte)) {
             return GtsrModels.GtsrActionResult.error("wrong_controller", "目标坐标不是蒸汽/蓄水枢纽阵列控制器");
         }
+        enforceTargetOwnership(target.te, callerUser, isOp);
 
         // GTSR MTEHubArrayBase.*FromGui methods take (int x, int y, int z, int dim, ...)
         try {
@@ -441,7 +430,7 @@ public final class GtsrReflectBridge implements GtsrWorldBridge {
     @Override
     public GtsrModels.GtsrActionResult performDrillAction(int hubDim, int hubX, int hubY, int hubZ,
         int nodeDim, int nodeX, int nodeY, int nodeZ,
-        String op, Boolean active, String name) {
+        String op, Boolean active, String name, String callerUser, boolean isOp) {
         if (!available) {
             return GtsrModels.GtsrActionResult.error("gtsr_unavailable", "GTSR 模组未加载或反射不可用");
         }
@@ -452,6 +441,7 @@ public final class GtsrReflectBridge implements GtsrWorldBridge {
         if (clsDrillHub == null || !clsDrillHub.isInstance(target.mte)) {
             return GtsrModels.GtsrActionResult.error("wrong_controller", "目标坐标不是奇点钻井枢纽控制器");
         }
+        enforceTargetOwnership(target.te, callerUser, isOp);
 
         // GTSR MTESingularityDrillingHub.*FromGui methods take (int x, int y, int z, int dim, ...)
         try {
@@ -486,7 +476,8 @@ public final class GtsrReflectBridge implements GtsrWorldBridge {
     }
 
     @Override
-    public GtsrModels.GtsrActionResult setTcdsFlow(int dim, int x, int y, int z, int flow) {
+    public GtsrModels.GtsrActionResult setTcdsFlow(int dim, int x, int y, int z, int flow,
+        String callerUser, boolean isOp) {
         if (!available) {
             return GtsrModels.GtsrActionResult.error("gtsr_unavailable", "GTSR 模组未加载或反射不可用");
         }
@@ -497,6 +488,7 @@ public final class GtsrReflectBridge implements GtsrWorldBridge {
         if (clsTcds == null || !clsTcds.isInstance(target.mte)) {
             return GtsrModels.GtsrActionResult.error("wrong_controller", "目标坐标不是 TCDS 致密蒸汽发生器控制器");
         }
+        enforceTargetOwnership(target.te, callerUser, isOp);
         if (mTcdsSetFlow == null) {
             return GtsrModels.GtsrActionResult.error("unsupported", "TCDS setFlow(int) 不可用");
         }
@@ -522,6 +514,7 @@ public final class GtsrReflectBridge implements GtsrWorldBridge {
                 || mte.getClass().getSimpleName().toLowerCase(Locale.ROOT).contains("water");
             e.kind = isWater ? "water" : "steam";
             e.name = resolveMteName(mte, isWater ? "Water Hub Array" : "Steam Hub Array");
+            e.owner = readOwnerName(te);
             e.dim = dim;
             e.x = te.xCoord;
             e.y = te.yCoord;
@@ -541,29 +534,7 @@ public final class GtsrReflectBridge implements GtsrWorldBridge {
                     if (tag == null) {
                         continue;
                     }
-                    GtsrModels.HubNodeEntry node = new GtsrModels.HubNodeEntry();
-                    node.idx = i;
-                    node.x = tag.getInteger("x");
-                    node.y = tag.getInteger("y");
-                    node.z = tag.getInteger("z");
-                    node.dim = tag.getInteger("dim");
-                    node.type = safeStr(tag.getString("type"));
-                    String customName = safeStr(tag.getString("name"));
-                    node.name = customName.isEmpty() ? node.type : customName;
-                    node.fluid = safeStr(tag.getString("fluid"));
-                    node.stored = tag.getLong("stored");
-                    node.capacity = tag.getLong("cap");
-                    node.maxCap = tag.getLong("maxCap");
-                    node.capPct = tag.getInteger("capPct");
-                    node.ratePct = tag.getInteger("rate");
-                    long actualRate = tag.getLong("actualRate");
-                    node.rate = actualRate > 0L ? actualRate : (long) node.ratePct;
-                    node.maxRate = tag.getLong("maxRate");
-                    node.out = tag.getBoolean("out");
-                    node.mode = node.out ? "output" : "input";
-                    node.auto = tag.getBoolean("auto");
-                    node.modeLocked = tag.getBoolean("modeLocked");
-                    e.boundNodes.add(node);
+                    e.boundNodes.add(parseHubNodeTag(i, tag));
                 }
             }
             return e;
@@ -575,10 +546,40 @@ public final class GtsrReflectBridge implements GtsrWorldBridge {
         }
     }
 
+    /**
+     * Parses a bound cache-node NBT compound, preserving {@code actualRate == 0} whenever the tag
+     * contains key {@code "actualRate"} instead of mistakenly substituting {@code ratePct} (%) into L/t.
+     */
+    public static GtsrModels.HubNodeEntry parseHubNodeTag(int idx, NBTTagCompound tag) {
+        GtsrModels.HubNodeEntry node = new GtsrModels.HubNodeEntry();
+        node.idx = idx;
+        node.x = tag.getInteger("x");
+        node.y = tag.getInteger("y");
+        node.z = tag.getInteger("z");
+        node.dim = tag.getInteger("dim");
+        node.type = safeStr(tag.getString("type"));
+        String customName = safeStr(tag.getString("name"));
+        node.name = customName.isEmpty() ? node.type : customName;
+        node.fluid = safeStr(tag.getString("fluid"));
+        node.stored = tag.getLong("stored");
+        node.capacity = tag.getLong("cap");
+        node.maxCap = tag.getLong("maxCap");
+        node.capPct = tag.getInteger("capPct");
+        node.ratePct = tag.getInteger("rate");
+        node.rate = tag.hasKey("actualRate") ? tag.getLong("actualRate") : (long) node.ratePct;
+        node.maxRate = tag.getLong("maxRate");
+        node.out = tag.getBoolean("out");
+        node.mode = node.out ? "output" : "input";
+        node.auto = tag.getBoolean("auto");
+        node.modeLocked = tag.getBoolean("modeLocked");
+        return node;
+    }
+
     private GtsrModels.DrillingHubEntry readDrillingHub(int dim, TileEntity te, Object mte) {
         try {
             GtsrModels.DrillingHubEntry e = new GtsrModels.DrillingHubEntry();
             e.name = resolveMteName(mte, "Singularity Drilling Hub");
+            e.owner = readOwnerName(te);
             e.dim = dim;
             e.x = te.xCoord;
             e.y = te.yCoord;
@@ -631,6 +632,7 @@ public final class GtsrReflectBridge implements GtsrWorldBridge {
         try {
             GtsrModels.LogisticsClusterEntry e = new GtsrModels.LogisticsClusterEntry();
             e.name = resolveMteName(mte, "Steam Mineral Logistics Cluster");
+            e.owner = readOwnerName(te);
             e.dim = dim;
             e.x = te.xCoord;
             e.y = te.yCoord;
@@ -685,6 +687,7 @@ public final class GtsrReflectBridge implements GtsrWorldBridge {
         try {
             GtsrModels.TcdsEntry e = new GtsrModels.TcdsEntry();
             e.name = resolveMteName(mte, "Thermo-Chemical Dense Steam Generator");
+            e.owner = readOwnerName(te);
             e.dim = dim;
             e.x = te.xCoord;
             e.y = te.yCoord;
@@ -823,22 +826,34 @@ public final class GtsrReflectBridge implements GtsrWorldBridge {
         return "LINK#" + failingIdx;
     }
 
+    private String readOwnerName(TileEntity te) {
+        if (te == null || mGetOwnerName == null) {
+            return "";
+        }
+        Object raw = invokeObj(mGetOwnerName, te);
+        return raw != null ? safeStr(String.valueOf(raw)) : "";
+    }
+
+    private void enforceTargetOwnership(TileEntity te, String callerUser, boolean isOp) {
+        if (isOp) {
+            return;
+        }
+        String owner = readOwnerName(te);
+        if (owner.isEmpty() || callerUser == null || callerUser.trim().isEmpty()
+            || !owner.equalsIgnoreCase(callerUser.trim())) {
+            throw new SecurityException("无权操作其他玩家或无归属的 GTSR 设备");
+        }
+    }
+
     public static String detectGtsrModVersion() {
-        try {
-            Loader loader = Loader.instance();
-            if (loader != null) {
-                Map<String, ModContainer> mods = loader.getIndexedModList();
-                if (mods != null) {
-                    ModContainer mc = mods.get("gtsr");
-                    if (mc != null && mc.getVersion() != null && !mc.getVersion().trim().isEmpty()) {
-                        return mc.getVersion().trim();
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
+        String ver = ExtReflectUtil.detectModVersion("gtsr");
+        if (ver != null && !ver.isEmpty()) {
+            return ver;
+        }
         try {
             return Loader.isModLoaded("gtsr") ? "unknown" : "not_loaded";
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return "not_loaded";
         }
     }
@@ -852,61 +867,19 @@ public final class GtsrReflectBridge implements GtsrWorldBridge {
     }
 
     private static Class<?> loadClass(String name) {
-        try {
-            return Class.forName(name);
-        } catch (Throwable ignored) {
-            return null;
-        }
+        return ExtReflectUtil.loadClass(name);
     }
 
     private static Method findMethod(Class<?> primary, Class<?> fallback, String name, Class<?>... params) {
-        Method m = findMethodInHierarchy(primary, name, params);
+        Method m = ExtReflectUtil.findMethod(primary, name, params);
         if (m != null) {
             return m;
         }
-        return findMethodInHierarchy(fallback, name, params);
-    }
-
-    private static Method findMethodInHierarchy(Class<?> cls, String name, Class<?>... params) {
-        if (cls == null) {
-            return null;
-        }
-        try {
-            Method m = cls.getMethod(name, params);
-            m.setAccessible(true);
-            return m;
-        } catch (Throwable ignored) {}
-        Class<?> cur = cls;
-        while (cur != null && cur != Object.class) {
-            try {
-                Method m = cur.getDeclaredMethod(name, params);
-                m.setAccessible(true);
-                return m;
-            } catch (Throwable ignored) {}
-            cur = cur.getSuperclass();
-        }
-        return null;
+        return ExtReflectUtil.findMethod(fallback, name, params);
     }
 
     private static Field findField(Class<?> cls, String name) {
-        if (cls == null) {
-            return null;
-        }
-        try {
-            Field f = cls.getField(name);
-            f.setAccessible(true);
-            return f;
-        } catch (Throwable ignored) {}
-        Class<?> cur = cls;
-        while (cur != null && cur != Object.class) {
-            try {
-                Field f = cur.getDeclaredField(name);
-                f.setAccessible(true);
-                return f;
-            } catch (Throwable ignored) {}
-            cur = cur.getSuperclass();
-        }
-        return null;
+        return ExtReflectUtil.findField(cls, name);
     }
 
     private static String[] resolveEnumNames(Class<?> enumCls) {

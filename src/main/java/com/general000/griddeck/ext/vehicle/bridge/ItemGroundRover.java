@@ -95,7 +95,14 @@ public class ItemGroundRover extends Item {
     @Override
     public boolean onItemUse(ItemStack stack, EntityPlayer player, World world, int x, int y, int z,
         int side, float hitX, float hitY, float hitZ) {
-        if (world.isRemote) return true;
+        if (world.isRemote || player == null || stack == null || stack.stackSize <= 0) return true;
+
+        String ownerName = player.getCommandSenderName();
+        String quotaErr = DroneSaveIndex.checkSpawnQuota(ownerName);
+        if (quotaErr != null) {
+            player.addChatMessage(new ChatComponentText("\u00A7c[GridDeck] 无法部署陆地载具：" + quotaErr));
+            return false;
+        }
 
         double sx = x + 0.5D;
         double sy = y + 1.0D;
@@ -111,7 +118,7 @@ public class ItemGroundRover extends Item {
             if (tag.hasKey("GridDeckDroneName")) name = tag.getString("GridDeckDroneName");
             if (tag.hasKey("GridDeckEnergy")) energy = tag.getInteger("GridDeckEnergy");
         }
-        if (id != null && !id.isEmpty() && DroneSaveIndex.getLive(id) != null) {
+        if (id == null || id.isEmpty() || DroneSaveIndex.hasIdConflict(id)) {
             id = DroneSaveIndex.newDroneId("rov");
         }
 
@@ -119,8 +126,11 @@ public class ItemGroundRover extends Item {
         rover.setPosition(sx, sy, sz);
         rover.rotationYaw = player.rotationYaw;
         int dim = world.provider != null ? world.provider.dimensionId : 0;
-        rover.initializeNew(id, name, player.getCommandSenderName(), tier, energy, dim, sx, sy, sz);
-        world.spawnEntityInWorld(rover);
+        rover.initializeNew(id, name, ownerName, tier, energy, dim, sx, sy, sz);
+        if (!world.spawnEntityInWorld(rover)) {
+            player.addChatMessage(new ChatComponentText("\u00A7e[GridDeck] 世界或保护插件拒绝生成陆地载具实体，未消耗物品"));
+            return false;
+        }
         DroneSaveIndex.registerLive(rover);
         DroneSaveIndex.updateSnapshot(rover, true);
 

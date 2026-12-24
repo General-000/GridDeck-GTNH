@@ -48,7 +48,7 @@ import cpw.mods.fml.common.gameevent.TickEvent;
  */
 public final class GridDeckCore {
 
-    public static final int API_VERSION = 3;
+    public static final int API_VERSION = 4;
     public static final String PROTOCOL_VERSION = "1.3";
 
     private final Logger log;
@@ -92,13 +92,14 @@ public final class GridDeckCore {
         this.perfProbe = new PerfDiagnosticsProbe();
         this.networkRegistry = new NetworkRegistry(log);
         this.secretVault = new SecretVault(log);
-        this.jvmProfiler = new JvmHotspotProfiler(perfProbe, config.profilerMaxHistory);
+        this.jvmProfiler = new JvmHotspotProfiler(perfProbe, () -> config.profilerMaxHistory);
         this.consoleService = new ServerConsoleService(log, config, scheduler);
         this.qqBotSpi = new QqBotSpiRegistry();
         this.auditLogger = new AuditLogger(log);
 
         this.scheduler.setPerfProbe(perfProbe);
         this.consoleService.setAuditLogger(auditLogger);
+        this.authLayer.setOnSessionsInvalidated(tokens -> sessionManager.closeByAuthTokens(tokens));
 
         this.extensionHost = new ExtensionHost(
             API_VERSION, log, config, scheduler, sessionManager, contractBus, tierGovernor, assetCache);
@@ -114,6 +115,7 @@ public final class GridDeckCore {
             PROTOCOL_VERSION, API_VERSION, modVersion, config, authLayer,
             sessionManager, extensionHost, assetCache, scheduler);
         this.httpHandler.setAuditLogger(auditLogger);
+        this.httpHandler.setWorkerExecutor(messageRouter.getWorkerExecutor());
         this.webServer = new WebServerLayer(
             log, config, authLayer, sessionManager, httpHandler, messageRouter);
 
@@ -147,6 +149,7 @@ public final class GridDeckCore {
         networkRegistry.init(configDir);
         secretVault.init(configDir);
         consoleService.init(configDir);
+        IconSyncNetwork.setOpChecker(name -> authLayer.resolveOp(name).op);
         IconSyncNetwork.init(assetCache, null);
         extensionHost.discoverFromServiceLoader(classLoader);
         extensionHost.runPreInitRegistration();
@@ -167,6 +170,8 @@ public final class GridDeckCore {
 
         event.registerServerCommand(new CommandGridDeck(this));
 
+        messageRouter.ensureWorkerStarted();
+        httpHandler.setWorkerExecutor(messageRouter.getWorkerExecutor());
         scheduler.start();
         extensionHost.startAllForServer();
         try {
@@ -182,9 +187,21 @@ public final class GridDeckCore {
     }
 
     public void onServerStopped() {
+        try {
+            jvmProfiler.stopSampling();
+        } catch (Throwable ignored) {}
+        scheduler.beginStop();
         webServer.stop();
+        messageRouter.shutdown();
         extensionHost.stopAllForServer();
         scheduler.stop();
+        auditLogger.flush();
+
+        networkRegistry.resetLiveEntries();
+        extensionHost.resetForServerStop();
+        perfProbe.resetForServerStop();
+        scheduler.resetForServerStop();
+        pendingLangCheckTicks.clear();
     }
 
     @SubscribeEvent
@@ -205,8 +222,11 @@ public final class GridDeckCore {
 
         long metricsStart = System.nanoTime();
         perfProbe.onServerTickEnd(scheduler.getTasksExecutedLastTick());
-        perfProbe.maybeWritePerfLog(config.enablePerfLog, scheduler.getMainQueueDepth(),
-            networkRegistry.activeNetworkCount());
+        perfProbe.maybeWritePerfLog(
+            config.enablePerfLog,
+            scheduler.getMainQueueDepth(),
+            networkRegistry.activeNetworkCount(),
+            scheduler.getAsyncPoolIfActive());
         perfProbe.recordTickStage("metrics", System.nanoTime() - metricsStart);
     }
 
@@ -238,6 +258,7 @@ public final class GridDeckCore {
         int sent = 0;
         for (EntityPlayerMP p : players) {
             if (p != null && AssetCacheService.hasGridDeckClientMod(p)) {
+                assetCache.getLangService().authorizeLangUpload(p.getCommandSenderName());
                 IconSyncNetwork.CHANNEL.sendTo(new IconSyncNetwork.PacketLangSyncCheck(fp, force), p);
                 sent++;
             }
@@ -264,6 +285,7 @@ public final class GridDeckCore {
             pendingLangCheckTicks.remove(entry.getKey());
             EntityPlayerMP player = server.getConfigurationManager().func_152612_a(entry.getKey());
             if (player != null && AssetCacheService.hasGridDeckClientMod(player)) {
+                assetCache.getLangService().authorizeLangUpload(player.getCommandSenderName());
                 IconSyncNetwork.CHANNEL.sendTo(
                     new IconSyncNetwork.PacketLangSyncCheck(assetCache.translationFingerprint(), false), player);
             }
@@ -287,7 +309,7 @@ public final class GridDeckCore {
         if (bundleUpdated || !readyNames.isEmpty()) {
             messageRouter.broadcastLangUpdated(
                 assetCache.translationCount(),
-                ((Number) assetCache.getStats().get("localizedNames")).intValue(),
+                assetCache.localizedNameCount(),
                 bundleUpdated,
                 readyNames);
         }
@@ -317,7 +339,7 @@ public final class GridDeckCore {
         if (modPlayers.isEmpty()) {
             return;
         }
-        EntityPlayerMP target = modPlayers.get(Math.abs(playerRoundRobin++) % modPlayers.size());
+        EntityPlayerMP target = modPlayers.get((playerRoundRobin++ & 0x7FFFFFFF) % modPlayers.size());
         List<AssetCacheService.IconDescriptor> batch = assetCache.pollPending(24);
         if (!batch.isEmpty()) {
             IconSyncNetwork.CHANNEL.sendTo(new IconSyncNetwork.PacketRequestIcons(batch), target);

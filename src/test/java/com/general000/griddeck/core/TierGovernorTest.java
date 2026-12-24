@@ -50,5 +50,20 @@ public class TierGovernorTest {
 
         gov.reportScale("example", "hub", ScaleLevel.LARGE, TierLevel.L2, Collections.<String, Object>singletonMap("n", 5000));
         assertEquals(1, gov.getLatestScales().size());
+
+        // Non-finite (NaN / Infinity) and unparseable numeric strings fall back safely without crashing
+        Map<String, Object> badOv = new LinkedHashMap<String, Object>();
+        badOv.put("hz", Double.valueOf(Double.NaN));
+        badOv.put("pushMs", "not-a-number");
+        TierGovernor.ApplyResult badRes = gov.applySessionTier(
+            "s2", TierLevel.CUSTOM, Collections.singletonMap("example", badOv));
+        assertTrue(badRes.clamped);
+        assertEquals(Double.valueOf(4.0D), gov.getEffectiveValue("s2", "example", "hz", Double.class));
+        assertEquals(Integer.valueOf(1500), gov.getEffectiveValue("s2", "example", "pushMs", Integer.class));
+
+        Map<String, Object> infOv = new LinkedHashMap<String, Object>();
+        infOv.put("hz", Double.valueOf(Double.POSITIVE_INFINITY));
+        gov.applySessionTier("s3", TierLevel.CUSTOM, Collections.singletonMap("example", infOv));
+        assertEquals(Double.valueOf(4.0D), gov.getEffectiveValue("s3", "example", "hz", Double.class));
     }
 }

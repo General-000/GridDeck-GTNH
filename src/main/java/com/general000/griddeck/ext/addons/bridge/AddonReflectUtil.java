@@ -2,13 +2,18 @@ package com.general000.griddeck.ext.addons.bridge;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.Map;
 
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.tileentity.TileEntity;
+import net.minecraft.world.World;
 import net.minecraft.world.WorldServer;
 import net.minecraftforge.common.DimensionManager;
 import net.minecraftforge.common.util.ForgeDirection;
+
+import com.general000.griddeck.core.util.ExtReflectUtil;
 
 import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.ModContainer;
@@ -136,30 +141,32 @@ public final class AddonReflectUtil {
             return "not_loaded";
         }
         String key = modId.trim();
+        String direct = ExtReflectUtil.detectModVersion(key);
+        if (direct != null && !direct.isEmpty()) {
+            return direct;
+        }
         try {
             Loader loader = Loader.instance();
             if (loader != null) {
                 Map<String, ModContainer> mods = loader.getIndexedModList();
                 if (mods != null) {
-                    ModContainer mc = mods.get(key);
-                    if (mc == null) {
-                        for (Map.Entry<String, ModContainer> e : mods.entrySet()) {
-                            if (e.getKey() != null && e.getKey().equalsIgnoreCase(key)) {
-                                mc = e.getValue();
-                                break;
+                    for (Map.Entry<String, ModContainer> e : mods.entrySet()) {
+                        if (e.getKey() != null && e.getKey().equalsIgnoreCase(key)) {
+                            ModContainer mc = e.getValue();
+                            if (mc != null) {
+                                String ver = mc.getVersion();
+                                if (ver != null && !ver.trim().isEmpty()) {
+                                    return ver.trim();
+                                }
+                                return "unknown";
                             }
                         }
                     }
-                    if (mc != null) {
-                        String ver = mc.getVersion();
-                        if (ver != null && !ver.trim().isEmpty()) {
-                            return ver.trim();
-                        }
-                        return "unknown";
-                    }
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
         return isModLoaded(key) ? "unknown" : "not_loaded";
     }
 
@@ -217,6 +224,56 @@ public final class AddonReflectUtil {
         return "DIM" + dim;
     }
 
+    static int getTileDim(TileEntity te) {
+        if (te == null) {
+            return 0;
+        }
+        try {
+            World w = te.getWorldObj();
+            if (w != null && w.provider != null) {
+                return w.provider.dimensionId;
+            }
+        } catch (Throwable ignored) {}
+        return 0;
+    }
+
+    static String readTileOwner(TileEntity te, Object secondary) {
+        GtTileReflect g = gt();
+        if (te != null && g.clsIGregTechTE != null && g.mGetOwnerName != null && g.clsIGregTechTE.isInstance(te)) {
+            String gtOwner = asStr(invoke(g.mGetOwnerName, te), "");
+            if (!gtOwner.isEmpty()) {
+                return gtOwner;
+            }
+        }
+        String owner = readObjectOwner(secondary);
+        if (!owner.isEmpty()) {
+            return owner;
+        }
+        return readObjectOwner(te);
+    }
+
+    static String readObjectOwner(Object obj) {
+        if (obj == null) {
+            return "";
+        }
+        Class<?> cls = obj.getClass();
+        Method m = findAnyMethod(cls, "getOwnerName", "getOwner", "getPlayerName", "getTeamName");
+        if (m != null) {
+            String s = asStr(invoke(m, obj), "");
+            if (!s.isEmpty()) {
+                return s;
+            }
+        }
+        Field f = findField(cls, "ownerName", "owner", "mOwnerName", "playerName");
+        if (f != null) {
+            String s = asStr(getField(f, obj), "");
+            if (!s.isEmpty()) {
+                return s;
+            }
+        }
+        return "";
+    }
+
     static Class<?> loadClass(String... candidates) {
         if (candidates == null) {
             return null;
@@ -226,9 +283,10 @@ public final class AddonReflectUtil {
             if (name == null || name.isEmpty()) {
                 continue;
             }
-            try {
-                return Class.forName(name);
-            } catch (Throwable ignored) {}
+            Class<?> cls = ExtReflectUtil.loadClass(name);
+            if (cls != null) {
+                return cls;
+            }
         }
         return null;
     }
@@ -242,64 +300,15 @@ public final class AddonReflectUtil {
     }
 
     static Method findMethod(Class<?> cls, String name, Class<?>... params) {
-        if (cls == null || name == null) {
-            return null;
-        }
-        try {
-            Method m = cls.getMethod(name, params);
-            m.setAccessible(true);
-            return m;
-        } catch (Throwable ignored) {}
-        Class<?> cur = cls;
-        while (cur != null && cur != Object.class) {
-            try {
-                Method m = cur.getDeclaredMethod(name, params);
-                m.setAccessible(true);
-                return m;
-            } catch (Throwable ignored) {}
-            cur = cur.getSuperclass();
-        }
-        return null;
+        return ExtReflectUtil.findMethod(cls, name, params);
     }
 
     static Method findAnyMethod(Class<?> cls, String... names) {
-        if (cls == null || names == null) {
-            return null;
-        }
-        for (int i = 0; i < names.length; i++) {
-            Method m = findMethod(cls, names[i]);
-            if (m != null) {
-                return m;
-            }
-        }
-        return null;
+        return ExtReflectUtil.findMethodAny(cls, names);
     }
 
     static Field findField(Class<?> cls, String... names) {
-        if (cls == null || names == null) {
-            return null;
-        }
-        for (int i = 0; i < names.length; i++) {
-            String name = names[i];
-            if (name == null) {
-                continue;
-            }
-            try {
-                Field f = cls.getField(name);
-                f.setAccessible(true);
-                return f;
-            } catch (Throwable ignored) {}
-            Class<?> cur = cls;
-            while (cur != null && cur != Object.class) {
-                try {
-                    Field f = cur.getDeclaredField(name);
-                    f.setAccessible(true);
-                    return f;
-                } catch (Throwable ignored) {}
-                cur = cur.getSuperclass();
-            }
-        }
-        return null;
+        return ExtReflectUtil.findFieldAny(cls, names);
     }
 
     static Object invoke(Method m, Object target, Object... args) {
@@ -308,7 +317,8 @@ public final class AddonReflectUtil {
         }
         try {
             return m.invoke(target, args);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return null;
         }
     }
@@ -319,7 +329,8 @@ public final class AddonReflectUtil {
         }
         try {
             return f.get(target);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return null;
         }
     }
@@ -355,16 +366,61 @@ public final class AddonReflectUtil {
         return def;
     }
 
+    static BigInteger asBigInteger(Object v) {
+        if (v == null) {
+            return BigInteger.ZERO;
+        }
+        if (v instanceof BigInteger) {
+            return (BigInteger) v;
+        }
+        if (v instanceof BigDecimal) {
+            return ((BigDecimal) v).toBigInteger();
+        }
+        if (v instanceof Double || v instanceof Float) {
+            double d = ((Number) v).doubleValue();
+            if (Double.isNaN(d) || Double.isInfinite(d)) {
+                return BigInteger.ZERO;
+            }
+            return BigDecimal.valueOf(d).toBigInteger();
+        }
+        if (v instanceof Number) {
+            return BigInteger.valueOf(((Number) v).longValue());
+        }
+        if (v instanceof String) {
+            String s = ((String) v).trim();
+            if (s.isEmpty()) {
+                return BigInteger.ZERO;
+            }
+            try {
+                return new BigInteger(s);
+            } catch (NumberFormatException ignored) {
+                try {
+                    return new BigDecimal(s).toBigInteger();
+                } catch (NumberFormatException ignored2) {}
+            }
+        }
+        return BigInteger.ZERO;
+    }
+
+    static long clampToLong(BigInteger bi) {
+        if (bi == null) {
+            return 0L;
+        }
+        if (bi.compareTo(BigInteger.valueOf(Long.MAX_VALUE)) > 0) {
+            return Long.MAX_VALUE;
+        }
+        if (bi.compareTo(BigInteger.valueOf(Long.MIN_VALUE)) < 0) {
+            return Long.MIN_VALUE;
+        }
+        return bi.longValue();
+    }
+
     static long asLong(Object v, long def) {
         if (v instanceof BigInteger) {
-            BigInteger bi = (BigInteger) v;
-            if (bi.compareTo(BigInteger.valueOf(Long.MAX_VALUE)) > 0) {
-                return Long.MAX_VALUE;
-            }
-            if (bi.compareTo(BigInteger.valueOf(Long.MIN_VALUE)) < 0) {
-                return Long.MIN_VALUE;
-            }
-            return bi.longValue();
+            return clampToLong((BigInteger) v);
+        }
+        if (v instanceof BigDecimal) {
+            return clampToLong(((BigDecimal) v).toBigInteger());
         }
         if (v instanceof Number) {
             return ((Number) v).longValue();
@@ -372,7 +428,11 @@ public final class AddonReflectUtil {
         if (v instanceof String) {
             try {
                 return Long.parseLong(((String) v).trim());
-            } catch (NumberFormatException ignored) {}
+            } catch (NumberFormatException ignored) {
+                try {
+                    return clampToLong(new BigInteger(((String) v).trim()));
+                } catch (NumberFormatException ignored2) {}
+            }
         }
         return def;
     }

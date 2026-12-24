@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { socket } from '../../core/GridDeckSocket';
+import { formatCompact, formatCompactBig, formatDuration, formatTime } from '../../core/format';
+import { labelExtName, labelExtState, labelNetStatus, t, tr } from '../../core/i18n';
 import { PanelProps } from '../../core/panelRegistry';
-import { labelExtName, labelExtState, labelNetStatus, t } from '../../core/i18n';
+import { asArr, asBool, asNum, asRec, asStr } from '../../core/parse';
 import { DashboardWidgetConfig, DEFAULT_DASHBOARD_WIDGETS } from '../../core/uiPrefs';
+import { usePolling } from '../../core/usePolling';
 import { Icon } from '../../shell/icons';
 
 interface VitalsPayload {
@@ -156,101 +159,25 @@ const QUICK_LAUNCH_TILES: QuickLaunchDef[] = [
   { navId: 'chat', extId: 'social', icon: 'chat', colorVar: '--gt-luv', subZh: '游戏互通与截图', subEn: 'In-Game & Media', labelZh: '聊天与截图', labelEn: 'Chat & Media' }
 ];
 
-const SUFFIXES = ['', 'K', 'M', 'G', 'T', 'P', 'E', 'Z', 'Y'];
-
-function asRec(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
-}
-
-function asArr(v: unknown): unknown[] {
-  return Array.isArray(v) ? v : [];
-}
-
-function asStr(v: unknown, def = ''): string {
-  return v === null || v === undefined ? def : String(v);
-}
-
-function asNum(v: unknown, def = 0): number {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (typeof v === 'string' && v.trim() !== '') {
-    const n = Number(v);
-    if (Number.isFinite(n)) return n;
-  }
-  return def;
-}
-
-function asBool(v: unknown, def = false): boolean {
-  return typeof v === 'boolean' ? v : def;
-}
-
 function fmtUptime(sec: number, isEn: boolean): string {
+  if (isEn) {
+    return formatDuration(sec);
+  }
   const h = Math.floor(sec / 3600);
   const m = Math.floor((sec % 3600) / 60);
   const s = Math.floor(sec % 60);
-  if (isEn) {
-    return h > 0 ? `${h}h ${m}m` : `${m}m ${s}s`;
-  }
   return h > 0 ? `${h}时${m}分` : `${m}分${s}秒`;
 }
 
-function fmtClock(ts: number): string {
-  if (!ts) return '--:--:--';
-  try {
-    return new Date(ts).toTimeString().slice(0, 8);
-  } catch {
-    return '--:--:--';
-  }
-}
-
-function fmtCompactCount(n: number): string {
-  if (!Number.isFinite(n)) return '0';
-  const abs = Math.abs(n);
-  if (abs >= 1_000_000) return `${(n / 1_000_000).toFixed(2).replace(/\.?0+$/, '')}M`;
-  if (abs >= 10_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
-  return Math.round(n).toLocaleString();
-}
-
 function formatNumRate(val: number, unit = 'EU/t', signed = false): string {
-  if (!Number.isFinite(val)) return `0 ${unit}`;
-  const sign = signed && val > 0 ? '+' : val < 0 ? '-' : '';
-  const abs = Math.abs(val);
-  if (abs === 0) return `0 ${unit}`;
-  if (abs < 1000) {
-    const txt = abs >= 100 || Number.isInteger(abs) ? Math.round(abs).toString() : abs.toFixed(1);
-    return `${sign}${txt} ${unit}`;
-  }
-  const group = Math.min(SUFFIXES.length - 1, Math.floor(Math.log10(abs) / 3));
-  const scaled = abs / Math.pow(1000, group);
-  const txt = scaled >= 100 ? scaled.toFixed(0) : scaled >= 10 ? scaled.toFixed(1) : scaled.toFixed(2);
-  return `${sign}${txt} ${SUFFIXES[group]}${unit}`;
+  if (!Number.isFinite(val) || val === 0) return `0 ${unit}`;
+  const prefix = signed && val > 0 ? '+' : '';
+  return `${prefix}${formatCompact(val)} ${unit}`;
 }
 
 function formatBigEu(raw: string | number | undefined, unit = 'EU'): string {
   if (raw === null || raw === undefined) return `0 ${unit}`;
-  let s = String(raw).trim();
-  if (!s) return `0 ${unit}`;
-  let neg = false;
-  if (s.startsWith('-')) {
-    neg = true;
-    s = s.slice(1);
-  }
-  if (s.includes('.') || s.includes('e') || s.includes('E')) {
-    const n = Number(s);
-    if (!Number.isFinite(n)) return `${neg ? '-' : ''}${s} ${unit}`;
-    return formatNumRate(neg ? -n : n, unit);
-  }
-  s = s.replace(/^0+/, '') || '0';
-  if (s.length <= 3) return `${neg ? '-' : ''}${s} ${unit}`;
-  const group = Math.floor((s.length - 1) / 3);
-  if (group < SUFFIXES.length) {
-    const intLen = s.length - group * 3;
-    const intPart = s.slice(0, intLen);
-    const fracPart = s.slice(intLen, intLen + 2).replace(/0+$/, '');
-    const sep = fracPart ? `.${fracPart}` : '';
-    return `${neg ? '-' : ''}${intPart}${sep} ${SUFFIXES[group]}${unit}`;
-  }
-  const exp = s.length - 1;
-  return `${neg ? '-' : ''}${s[0]}.${s.slice(1, 3)}e${exp} ${unit}`;
+  return `${formatCompactBig(raw)} ${unit}`;
 }
 
 function calcBigPct(storedRaw: string, capRaw: string, fallbackPct: number): number {
@@ -438,17 +365,21 @@ export default function DashboardPanel({
   const [redoStack, setRedoStack] = useState<DashboardWidgetConfig[][]>([]);
   const [loading, setLoading] = useState(false);
   const [lastUpdatedAt, setLastUpdatedAt] = useState(0);
+  const [degradedSources, setDegradedSources] = useState<string[]>([]);
 
   const mountedRef = useRef(true);
   const helloRef = useRef(hello);
   helloRef.current = hello;
   const selectedNetRef = useRef(selectedNetworkId);
   selectedNetRef.current = selectedNetworkId;
+  const widgetsRef = useRef(widgets);
+  widgetsRef.current = widgets;
 
   const isEn = lang === 'en';
   const effectiveEdit = editMode && !browsingMode;
   const activeExtIds = new Set((hello.extensions || []).filter((e) => e.state === 'ENABLED').map((e) => e.id));
   const activeExtSig = Array.from(activeExtIds).sort().join(',');
+  const widgetTypeSig = Array.from(new Set(widgets.map((w) => w.type))).sort().join(',');
 
   function getEnabledExtSet(): Set<string> {
     return new Set((helloRef.current.extensions || []).filter((e) => e.state === 'ENABLED').map((e) => e.id));
@@ -456,172 +387,224 @@ export default function DashboardPanel({
 
   async function refreshFast(showSpinner = false) {
     if (showSpinner) setLoading(true);
+    const degraded: string[] = [];
     try {
       const extSet = getEnabledExtSet();
       const targetNet = selectedNetRef.current;
+      const mountedTypes = new Set(widgetsRef.current.map((w) => w.type));
 
-      const vitalsTask = (async () => {
-        try {
-          const vRes = await socket.request('platform.vitals', {}, 5000);
-          if (mountedRef.current && vRes.payload) {
-            setVitals(vRes.payload as VitalsPayload);
-          }
-        } catch {
-          // ignore transient disconnects
-        }
-      })();
+      const needVitals =
+        mountedTypes.has('vitals') || mountedTypes.has('networks') || mountedTypes.has('tick_budget');
+      const needAeNet = mountedTypes.has('ae_storage') || mountedTypes.has('ae_cpus');
+      const needAeCpu = mountedTypes.has('ae_cpus');
+      const needGt = mountedTypes.has('gt_power');
+      const needAlerts = mountedTypes.has('alerts_live');
+      const needPlayers = mountedTypes.has('vitals') || mountedTypes.has('alerts_live');
+      const needFleet = mountedTypes.has('rts_fleet');
 
-      const aeTask = (async () => {
-        if (!extSet.has('ae')) return;
-        try {
-          const nRes = await socket.request('ext.ae.networks.list', {}, 5000);
-          const p = asRec(nRes.payload);
-          const nets = asArr(p.networks).map((n) => {
-            const r = asRec(n);
-            return { bridgeId: asStr(r.bridgeId), entryCount: asNum(r.entryCount, 0) };
-          });
-          const aeNetworks = nets.length;
-          const aeEntries = nets.reduce((acc, n) => acc + n.entryCount, 0);
-          let aeBusyCpus = 0;
-          let aeTotalCpus = 0;
-          const activeJobs: ActiveCpuJob[] = [];
+      const tasks: Array<Promise<void>> = [];
 
-          const targetId = targetNet || nets[0]?.bridgeId;
-          if (targetId) {
+      if (needVitals) {
+        tasks.push(
+          (async () => {
             try {
-              const cRes = await socket.request('ext.ae.cpu.status', { payload: { bridgeId: targetId } }, 5000);
-              const cp = asRec(cRes.payload);
-              const cpus = asArr(cp.cpus);
-              aeTotalCpus = cpus.length;
-              for (const rawCpu of cpus) {
-                const c = asRec(rawCpu);
-                if (c.busy) {
-                  aeBusyCpus++;
-                  if (activeJobs.length < 3) {
-                    activeJobs.push({
-                      cpuName: asStr(c.name, `CPU #${asNum(c.index, aeBusyCpus)}`),
-                      outputName: asStr(c.outputName, isEn ? 'Crafting job' : '合成任务'),
-                      remaining: Math.max(0, asNum(c.remaining, 0)),
-                      startCount: Math.max(0, asNum(c.startCount ?? c.outputAmount, 0)),
-                      suspended: Boolean(c.suspended)
-                    });
+              const vRes = await socket.request('platform.vitals', {}, 5000);
+              if (mountedRef.current && vRes.payload) {
+                setVitals(vRes.payload as VitalsPayload);
+              }
+            } catch (err) {
+              console.warn('[Dashboard] platform.vitals failed:', err);
+              degraded.push('Vitals');
+            }
+          })()
+        );
+      }
+
+      if (needAeNet && extSet.has('ae')) {
+        tasks.push(
+          (async () => {
+            try {
+              const nRes = await socket.request('ext.ae.networks.list', {}, 5000);
+              const p = asRec(nRes.payload);
+              const nets = asArr(p.networks).map((n) => {
+                const r = asRec(n);
+                return { bridgeId: asStr(r.bridgeId), entryCount: asNum(r.entryCount, 0) };
+              });
+              const aeNetworks = nets.length;
+              const aeEntries = nets.reduce((acc, n) => acc + n.entryCount, 0);
+              let aeBusyCpus = 0;
+              let aeTotalCpus = 0;
+              const activeJobs: ActiveCpuJob[] = [];
+
+              const targetId = targetNet || nets[0]?.bridgeId;
+              if (needAeCpu && targetId) {
+                try {
+                  const cRes = await socket.request('ext.ae.cpu.status', { payload: { bridgeId: targetId } }, 5000);
+                  const cp = asRec(cRes.payload);
+                  const cpus = asArr(cp.cpus);
+                  aeTotalCpus = cpus.length;
+                  for (const rawCpu of cpus) {
+                    const c = asRec(rawCpu);
+                    if (c.busy) {
+                      aeBusyCpus++;
+                      if (activeJobs.length < 3) {
+                        activeJobs.push({
+                          cpuName: asStr(c.name, `CPU #${asNum(c.index, aeBusyCpus)}`),
+                          outputName: asStr(c.outputName, tr(lang, '合成任务', 'Crafting job')),
+                          remaining: Math.max(0, asNum(c.remaining, 0)),
+                          startCount: Math.max(0, asNum(c.startCount ?? c.outputAmount, 0)),
+                          suspended: Boolean(c.suspended)
+                        });
+                      }
+                    }
                   }
+                } catch (err) {
+                  console.warn('[Dashboard] ext.ae.cpu.status failed:', err);
+                  degraded.push('AE CPU');
                 }
               }
-            } catch {
-              // CPU status optional
+              if (mountedRef.current) {
+                setAeSummary((prev) => ({
+                  networks: aeNetworks,
+                  entries: aeEntries,
+                  busyCpus: needAeCpu ? aeBusyCpus : prev.busyCpus,
+                  totalCpus: needAeCpu ? aeTotalCpus : prev.totalCpus,
+                  activeJobs: needAeCpu ? activeJobs : prev.activeJobs
+                }));
+              }
+            } catch (err) {
+              console.warn('[Dashboard] ext.ae.networks.list failed:', err);
+              degraded.push('AE');
             }
-          }
-          if (mountedRef.current) {
-            setAeSummary({
-              networks: aeNetworks,
-              entries: aeEntries,
-              busyCpus: aeBusyCpus,
-              totalCpus: aeTotalCpus,
-              activeJobs
-            });
-          }
-        } catch {
-          // AE optional
-        }
-      })();
+          })()
+        );
+      }
 
-      const gtTask = (async () => {
-        if (!extSet.has('gt')) return;
-        try {
-          const [pRes, mRes] = await Promise.all([
-            socket
-              .request('ext.gt.power.snapshot', { payload: targetNet ? { bridgeId: targetNet } : {} }, 5500)
-              .catch(() => null),
-            socket
-              .request('ext.gt.machines.list', { payload: { query: '', status: 'all', onlyMulti: false } }, 5500)
-              .catch(() => null)
-          ]);
-          if (!mountedRef.current) return;
-          if (pRes || mRes) {
-            setGtSummary((prev) => ({
-              ...prev,
-              loaded: true,
-              ...(pRes ? parseGtPowerFields(pRes.payload) : {}),
-              ...(mRes ? parseGtMachineCounts(mRes.payload) : {})
-            }));
-          }
-        } catch {
-          // GT optional
-        }
-      })();
+      if (needGt && extSet.has('gt')) {
+        tasks.push(
+          (async () => {
+            try {
+              const [pRes, mRes] = await Promise.all([
+                socket
+                  .request('ext.gt.power.snapshot', { payload: targetNet ? { bridgeId: targetNet } : {} }, 5500)
+                  .catch((err) => {
+                    console.warn('[Dashboard] ext.gt.power.snapshot failed:', err);
+                    degraded.push('GT Power');
+                    return null;
+                  }),
+                socket
+                  .request('ext.gt.machines.list', { payload: { query: '', status: 'all', onlyMulti: false } }, 5500)
+                  .catch((err) => {
+                    console.warn('[Dashboard] ext.gt.machines.list failed:', err);
+                    degraded.push('GT Units');
+                    return null;
+                  })
+              ]);
+              if (!mountedRef.current) return;
+              if (pRes || mRes) {
+                setGtSummary((prev) => ({
+                  ...prev,
+                  loaded: true,
+                  ...(pRes ? parseGtPowerFields(pRes.payload) : {}),
+                  ...(mRes ? parseGtMachineCounts(mRes.payload) : {})
+                }));
+              }
+            } catch (err) {
+              console.warn('[Dashboard] GT telemetry failed:', err);
+              degraded.push('GT');
+            }
+          })()
+        );
+      }
 
-      const alertsTask = (async () => {
-        if (!extSet.has('alerts')) return;
-        try {
-          const res = await socket.request(
-            'ext.alerts.history.list',
-            { payload: { severity: 'all', onlyUnacked: false, query: '', limit: 6 } },
-            5000
-          );
-          const p = asRec(res.payload);
-          const recent = asArr(p.items ?? p.history ?? p.alerts)
-            .map((it, i) => parseAlertItem(it, i))
-            .filter((it): it is DashboardAlertItem => it !== null)
-            .slice(0, 6);
-          const unackedCount =
-            p.unackedCount !== undefined
-              ? Math.max(0, Math.round(asNum(p.unackedCount, 0)))
-              : recent.filter((x) => !x.acked).length;
-          const total = Math.max(recent.length, Math.round(asNum(p.total, recent.length)));
-          if (mountedRef.current) {
-            setAlertsSummary({ loaded: true, unackedCount, total, recent });
-          }
-        } catch {
-          // Alerts optional
-        }
-      })();
+      if (needAlerts && extSet.has('alerts')) {
+        tasks.push(
+          (async () => {
+            try {
+              const res = await socket.request(
+                'ext.alerts.history.list',
+                { payload: { severity: 'all', onlyUnacked: false, query: '', limit: 6 } },
+                5000
+              );
+              const p = asRec(res.payload);
+              const recent = asArr(p.items ?? p.history ?? p.alerts)
+                .map((it, i) => parseAlertItem(it, i))
+                .filter((it): it is DashboardAlertItem => it !== null)
+                .slice(0, 6);
+              const unackedCount =
+                p.unackedCount !== undefined
+                  ? Math.max(0, Math.round(asNum(p.unackedCount, 0)))
+                  : recent.filter((x) => !x.acked).length;
+              const total = Math.max(recent.length, Math.round(asNum(p.total, recent.length)));
+              if (mountedRef.current) {
+                setAlertsSummary({ loaded: true, unackedCount, total, recent });
+              }
+            } catch (err) {
+              console.warn('[Dashboard] ext.alerts.history.list failed:', err);
+              degraded.push('Alerts');
+            }
+          })()
+        );
+      }
 
-      const playersTask = (async () => {
-        if (!extSet.has('social')) return;
-        try {
-          const res = await socket.request('ext.social.players.list', { payload: {} }, 5000);
-          const p = asRec(res.payload);
-          const list = asArr(p.players ?? p.list);
-          const names = list
-            .map((item) => asStr(asRec(item).name ?? asRec(item).username ?? asRec(item).player, '').trim())
-            .filter(Boolean);
-          const onlineCount = Math.max(0, Math.round(asNum(p.onlineCount, names.length)));
-          const maxPlayers = Math.max(0, Math.round(asNum(p.maxPlayers, 0)));
-          if (mountedRef.current) {
-            setPlayersSummary({ loaded: true, onlineCount, maxPlayers, names });
-          }
-        } catch {
-          // Social optional
-        }
-      })();
+      if (needPlayers && extSet.has('social')) {
+        tasks.push(
+          (async () => {
+            try {
+              const res = await socket.request('ext.social.players.list', { payload: {} }, 5000);
+              const p = asRec(res.payload);
+              const list = asArr(p.players ?? p.list);
+              const names = list
+                .map((item) => asStr(asRec(item).name ?? asRec(item).username ?? asRec(item).player, '').trim())
+                .filter(Boolean);
+              const onlineCount = Math.max(0, Math.round(asNum(p.onlineCount, names.length)));
+              const maxPlayers = Math.max(0, Math.round(asNum(p.maxPlayers, 0)));
+              if (mountedRef.current) {
+                setPlayersSummary({ loaded: true, onlineCount, maxPlayers, names });
+              }
+            } catch (err) {
+              console.warn('[Dashboard] ext.social.players.list failed:', err);
+              degraded.push('Players');
+            }
+          })()
+        );
+      }
 
-      const fleetTask = (async () => {
-        let rtsAnchors = 0;
-        let vehiclesTotal = 0;
-        if (extSet.has('rts')) {
-          try {
-            const rRes = await socket.request('ext.rts.anchors.list', {}, 5000);
-            rtsAnchors = asArr(asRec(rRes.payload).anchors).length;
-          } catch {
-            // RTS optional
-          }
-        }
-        if (extSet.has('vehicle')) {
-          try {
-            const fRes = await socket.request('ext.vehicle.fleet.list', {}, 5000);
-            vehiclesTotal = asArr(asRec(fRes.payload).vehicles).length;
-          } catch {
-            // Vehicle optional
-          }
-        }
-        if (mountedRef.current) {
-          setFleetSummary({ rtsAnchors, vehiclesTotal });
-        }
-      })();
+      if (needFleet && (extSet.has('rts') || extSet.has('vehicle'))) {
+        tasks.push(
+          (async () => {
+            let rtsAnchors = 0;
+            let vehiclesTotal = 0;
+            if (extSet.has('rts')) {
+              try {
+                const rRes = await socket.request('ext.rts.nodes.list', { payload: {} }, 5000);
+                const rp = asRec(rRes.payload);
+                rtsAnchors = asArr(rp.nodes ?? rp.anchors).length;
+              } catch (err) {
+                console.warn('[Dashboard] ext.rts.nodes.list failed:', err);
+                degraded.push('RTS');
+              }
+            }
+            if (extSet.has('vehicle')) {
+              try {
+                const fRes = await socket.request('ext.vehicle.fleet.list', { payload: {} }, 5000);
+                const fp = asRec(fRes.payload);
+                vehiclesTotal = asArr(fp.drones ?? fp.vehicles).length;
+              } catch (err) {
+                console.warn('[Dashboard] ext.vehicle.fleet.list failed:', err);
+                degraded.push('Vehicle');
+              }
+            }
+            if (mountedRef.current) {
+              setFleetSummary({ rtsAnchors, vehiclesTotal });
+            }
+          })()
+        );
+      }
 
-      await Promise.all([vitalsTask, aeTask, gtTask, alertsTask, playersTask, fleetTask]);
+      await Promise.all(tasks);
       if (mountedRef.current) {
+        setDegradedSources(degraded);
         setLastUpdatedAt(Date.now());
       }
     } finally {
@@ -662,8 +645,8 @@ export default function DashboardPanel({
             chapters: lines.length
           });
         }
-      } catch {
-        // Questbook optional
+      } catch (err) {
+        console.warn('[Dashboard] ext.quest.lines.list failed:', err);
       }
     })();
 
@@ -690,8 +673,8 @@ export default function DashboardPanel({
             status
           });
         }
-      } catch {
-        // Recipe index optional
+      } catch (err) {
+        console.warn('[Dashboard] ext.recipe.meta failed:', err);
       }
     })();
 
@@ -714,18 +697,30 @@ export default function DashboardPanel({
     };
   }, []);
 
-  // Lightweight 6s telemetry refresh (vitals, AE, GT, alerts, players, RTS/fleet)
+  // Lightweight 6s visibility- & socket-aware telemetry polling (only queries mounted widget types)
+  usePolling(() => refreshFast(false), 6000, { socket, enabled: true, immediate: true });
+
+  // Refresh immediately when selected network, active extensions, or mounted widget types change
+  const prevDepSigRef = useRef('');
   useEffect(() => {
-    void refreshFast(true);
-    const timer = window.setInterval(() => {
+    const depSig = `${selectedNetworkId || ''}|${activeExtSig}|${widgetTypeSig}`;
+    if (prevDepSigRef.current && prevDepSigRef.current !== depSig && socket.isOpen) {
       void refreshFast(false);
-    }, 6000);
-    return () => window.clearInterval(timer);
-  }, [selectedNetworkId, activeExtSig]);
+    }
+    prevDepSigRef.current = depSig;
+  }, [selectedNetworkId, activeExtSig, widgetTypeSig]);
 
   // Heavy fetches (quest lines + NEI recipe meta) strictly on mount / extension activation (NOT on timer)
   useEffect(() => {
-    void refreshHeavy();
+    if (socket.isOpen) {
+      void refreshHeavy();
+    }
+    const offStatus = socket.onStatus((status) => {
+      if (status === 'open') {
+        void refreshHeavy();
+      }
+    });
+    return () => offStatus();
   }, [activeExtSig]);
 
   // Instant UI update when a live alert event arrives over WebSocket
@@ -1037,7 +1032,7 @@ export default function DashboardPanel({
             </div>
             <div class="gd-kpi-mini">
               <div class="gd-kpi-label">{isEn ? 'Indexed Types' : '已索引种类'}</div>
-              <div class="gd-kpi-val">{fmtCompactCount(aeSummary.entries)}</div>
+              <div class="gd-kpi-val">{formatCompact(aeSummary.entries)}</div>
             </div>
           </div>
           {gtSummary.aeAvailable && gtSummary.aeAvgPowerUsage > 0 && (
@@ -1098,7 +1093,7 @@ export default function DashboardPanel({
                     {job.outputName}
                   </span>
                   <span class={`badge ${job.suspended ? 'b-warn' : 'b-info'}`}>
-                    {job.suspended ? (isEn ? 'Paused' : '暂停') : `×${fmtCompactCount(job.remaining || job.startCount)}`}
+                    {job.suspended ? (isEn ? 'Paused' : '暂停') : `×${formatCompact(job.remaining || job.startCount)}`}
                   </span>
                 </div>
               ))}
@@ -1185,7 +1180,7 @@ export default function DashboardPanel({
                               : '提示'}
                       </span>
                       <span class="muted mono-sm" style="font-size:0.85rem">
-                        {fmtClock(a.ts)}
+                        {formatTime(a.ts)}
                       </span>
                     </div>
                   </div>
@@ -1304,7 +1299,20 @@ export default function DashboardPanel({
             <span class="gd-live-dot" title={isEn ? 'Live 6s Telemetry' : '6 秒实时遥测'} />
             {lastUpdatedAt > 0 && (
               <span class="badge" style="font-size:0.85rem">
-                {fmtClock(lastUpdatedAt)}
+                {formatTime(lastUpdatedAt)}
+              </span>
+            )}
+            {degradedSources.length > 0 && (
+              <span
+                class="badge b-warn"
+                style="font-size:0.85rem"
+                title={tr(
+                  lang,
+                  `部分数据源读取异常：${degradedSources.join(', ')}`,
+                  `Partial telemetry degraded: ${degradedSources.join(', ')}`
+                )}
+              >
+                {tr(lang, `降级 ${degradedSources.length}`, `Degraded ${degradedSources.length}`)}
               </span>
             )}
           </div>
@@ -1430,7 +1438,7 @@ export default function DashboardPanel({
           <div class="gd-gauge-main">
             {activeExtIds.has('ae') ? (
               <>
-                {fmtCompactCount(aeSummary.entries)}
+                {formatCompact(aeSummary.entries)}
                 <span class="gd-kpi-unit">{isEn ? 'items/fluids' : '物品/流体'}</span>
               </>
             ) : (
@@ -1571,7 +1579,7 @@ export default function DashboardPanel({
               </span>
             ) : recipeSummary.loaded ? (
               <>
-                {fmtCompactCount(recipeSummary.totalRecipes)}
+                {formatCompact(recipeSummary.totalRecipes)}
                 <span class="gd-kpi-unit">{isEn ? 'recipes' : '配方'}</span>
               </>
             ) : (

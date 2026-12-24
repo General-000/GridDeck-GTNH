@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { socket } from '../../core/GridDeckSocket';
+import { tr } from '../../core/i18n';
 import { PanelProps } from '../../core/panelRegistry';
+import { asArr, asNum, asRec, asStr } from '../../core/parse';
 import { Icon } from '../../shell/icons';
 import { AeSlotGrid, AeStackEntry } from './AeSlotGrid';
 import { AeTerminalBar, AeTerminalInfo } from './AeTerminalBar';
@@ -112,18 +114,37 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
     }
   });
 
-  const aeParams = (effectiveParams?.ae || {}) as Record<string, unknown>;
-  const pageSize = Number(aeParams.pageSize || 300);
-  const iconPreload = String(aeParams.iconPreload || 'prefetch1');
+  const aeParams = asRec(effectiveParams?.ae);
+  const pageSize = asNum(aeParams.pageSize, 300);
+  const iconPreload = asStr(aeParams.iconPreload, 'prefetch1');
   const wantPaged = tierPreset === 'L1' || overview?.scale === 'mega';
 
   const pageFetchRef = useRef<number | null>(null);
+  const reqSeqRef = useRef(0);
+  const filterRef = useRef({
+    query,
+    stackFilter,
+    craftableOnly,
+    sortBy,
+    sortDir,
+    page,
+    pageSize
+  });
+  filterRef.current = {
+    query,
+    stackFilter,
+    craftableOnly,
+    sortBy,
+    sortDir,
+    page,
+    pageSize
+  };
 
   async function loadNetworks() {
     const res = await socket.request('ext.ae.networks.list');
-    const p = (res.payload || {}) as { available?: boolean; networks?: AeNetworkSummary[] };
+    const p = asRec(res.payload);
     setAvailable(p.available !== false);
-    const list = p.networks || [];
+    const list = asArr(p.networks) as AeNetworkSummary[];
     setNetworks(list);
     if (list.length > 0) {
       setBridgeId((cur) => (cur && list.some((n) => n.bridgeId === cur) ? cur : list[0].bridgeId));
@@ -131,84 +152,110 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
   }
 
   async function loadSnapshot(id: string) {
+    const mySeq = ++reqSeqRef.current;
     setLoading(true);
     try {
       const res = await socket.request('ext.ae.storage.snapshot', { payload: { bridgeId: id } });
-      const p = (res.payload || {}) as Record<string, unknown>;
+      if (mySeq !== reqSeqRef.current) return;
+      const p = asRec(res.payload);
       setOverview((p.overview as AeNetworkSummary) || null);
-      setStackTypes((p.stackTypes as AeStackTypeInfo[]) || []);
-      setTerminals((p.terminals as AeTerminalInfo[]) || []);
+      setStackTypes(asArr(p.stackTypes) as AeStackTypeInfo[]);
+      setTerminals(asArr(p.terminals) as AeTerminalInfo[]);
       if (p.terminalAccess) setTerminalAccess(p.terminalAccess as AeTerminalAccess);
       if (p.syncMode === 'paged') {
         setSyncMode('paged');
-        setPagedItems((p.items as AeStackEntry[]) || []);
-        setPagedTotal(Number(p.total || 0));
+        setPagedItems(asArr(p.items) as AeStackEntry[]);
+        setPagedTotal(asNum(p.total, 0));
       } else {
         setSyncMode('delta');
         const next = new Map<string, AeStackEntry>();
-        for (const it of (p.items as AeStackEntry[]) || []) {
+        for (const it of asArr(p.items) as AeStackEntry[]) {
           next.set(it.key, it);
         }
         setItemsMap(next);
       }
       const mh = await socket.request('ext.ae.metrics.history', { payload: { bridgeId: id } });
-      setMetrics(((mh.payload as Record<string, unknown>)?.points as AeMetricsPoint[]) || []);
+      if (mySeq !== reqSeqRef.current) return;
+      setMetrics(asArr(asRec(mh.payload).points) as AeMetricsPoint[]);
     } catch (e) {
-      setNotice((e as Error).message);
+      if (mySeq === reqSeqRef.current) {
+        setNotice(e instanceof Error ? e.message : String(e));
+      }
     } finally {
-      setLoading(false);
+      if (mySeq === reqSeqRef.current) {
+        setLoading(false);
+      }
     }
   }
 
-  async function loadPage(id: string, targetPage = page) {
+  async function loadPage(id: string, targetPage?: number) {
+    const mySeq = ++reqSeqRef.current;
+    const f = filterRef.current;
+    const resolvedPage = targetPage !== undefined ? targetPage : f.page;
     setLoading(true);
     try {
       const res = await socket.request('ext.ae.storage.page', {
-        payload: { bridgeId: id, query, stackType: stackFilter, craftableOnly, sortBy, sortDir, page: targetPage, pageSize }
+        payload: {
+          bridgeId: id,
+          query: f.query,
+          stackType: f.stackFilter,
+          craftableOnly: f.craftableOnly,
+          sortBy: f.sortBy,
+          sortDir: f.sortDir,
+          page: resolvedPage,
+          pageSize: f.pageSize
+        }
       });
-      const p = (res.payload || {}) as Record<string, unknown>;
+      if (mySeq !== reqSeqRef.current) return;
+      const p = asRec(res.payload);
       setSyncMode('paged');
       setOverview((p.overview as AeNetworkSummary) || null);
-      setStackTypes((p.stackTypes as AeStackTypeInfo[]) || []);
-      setTerminals((p.terminals as AeTerminalInfo[]) || []);
+      setStackTypes(asArr(p.stackTypes) as AeStackTypeInfo[]);
+      setTerminals(asArr(p.terminals) as AeTerminalInfo[]);
       if (p.terminalAccess) setTerminalAccess(p.terminalAccess as AeTerminalAccess);
-      setPagedItems((p.items as AeStackEntry[]) || []);
-      setPagedTotal(Number(p.total || 0));
+      setPagedItems(asArr(p.items) as AeStackEntry[]);
+      setPagedTotal(asNum(p.total, 0));
     } catch (e) {
-      setNotice((e as Error).message);
+      if (mySeq === reqSeqRef.current) {
+        setNotice(e instanceof Error ? e.message : String(e));
+      }
     } finally {
-      setLoading(false);
+      if (mySeq === reqSeqRef.current) {
+        setLoading(false);
+      }
     }
   }
 
   useEffect(() => {
-    loadNetworks().catch((e) => setNotice((e as Error).message));
+    loadNetworks().catch((e) => setNotice(e instanceof Error ? e.message : String(e)));
   }, []);
 
-  // Subscribe & auto-unsubscribe on bridge change or unmount (zero-subscriber hibernation!)
+  // Subscribe with ref-counted auto-resubscribe on reconnect & clean unmount hibernation
   useEffect(() => {
     if (!bridgeId) return;
     const storageTopic = `ext.ae:network:${bridgeId}:storage`;
     const overviewTopic = `ext.ae:network:${bridgeId}:overview`;
 
     if (wantPaged) {
-      loadPage(bridgeId, 1);
+      void loadPage(bridgeId, 1);
     } else {
-      loadSnapshot(bridgeId);
+      void loadSnapshot(bridgeId);
     }
 
-    socket.request('subscribe', { topic: storageTopic }).catch(() => {});
-    socket.request('subscribe', { topic: overviewTopic }).catch(() => {});
+    const offStorageSub = socket.subscribeTopic(storageTopic);
+    const offOverviewSub = socket.subscribeTopic(overviewTopic);
 
-    const off = socket.onText((msg) => {
+    const offText = socket.onText((msg) => {
       if (msg.type === 'ext.ae.storage.delta' && msg.topic === storageTopic) {
-        const p = (msg.payload || {}) as Record<string, unknown>;
+        const p = asRec(msg.payload);
         if (p.mode === 'paged') {
           if (pageFetchRef.current) window.clearTimeout(pageFetchRef.current);
-          pageFetchRef.current = window.setTimeout(() => loadPage(bridgeId), 250);
+          pageFetchRef.current = window.setTimeout(() => {
+            void loadPage(bridgeId);
+          }, 250);
         } else if (p.mode === 'delta') {
-          const upserts = (p.upserts as AeStackEntry[]) || [];
-          const removals = (p.removals as string[]) || [];
+          const upserts = asArr(p.upserts) as AeStackEntry[];
+          const removals = asArr(p.removals).map((r) => asStr(r));
           setItemsMap((prev) => {
             const next = new Map(prev);
             for (const rem of removals) next.delete(rem);
@@ -217,24 +264,39 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
           });
         }
       } else if (msg.type === 'ext.ae.overview.update' && msg.topic === overviewTopic) {
-        const p = (msg.payload || {}) as Record<string, unknown>;
+        const p = asRec(msg.payload);
         if (p.overview) setOverview(p.overview as AeNetworkSummary);
-        if (p.terminals) setTerminals(p.terminals as AeTerminalInfo[]);
+        if (p.terminals) setTerminals(asArr(p.terminals) as AeTerminalInfo[]);
+      }
+    });
+
+    let sawClosed = false;
+    const offStatus = socket.onStatus((status) => {
+      if (status === 'closed') {
+        sawClosed = true;
+      } else if (status === 'open' && sawClosed) {
+        sawClosed = false;
+        if (wantPaged) {
+          void loadPage(bridgeId);
+        } else {
+          void loadSnapshot(bridgeId);
+        }
       }
     });
 
     return () => {
-      off();
+      offText();
+      offStatus();
       if (pageFetchRef.current) window.clearTimeout(pageFetchRef.current);
-      socket.request('unsubscribe', { topic: storageTopic }).catch(() => {});
-      socket.request('unsubscribe', { topic: overviewTopic }).catch(() => {});
+      offStorageSub();
+      offOverviewSub();
     };
   }, [bridgeId, wantPaged]);
 
   // Refetch server page when filters change in paged mode
   useEffect(() => {
     if (!bridgeId || syncMode !== 'paged') return;
-    const t = window.setTimeout(() => loadPage(bridgeId, page), 220);
+    const t = window.setTimeout(() => void loadPage(bridgeId, page), 220);
     return () => window.clearTimeout(t);
   }, [query, stackFilter, craftableOnly, sortBy, sortDir, page, pageSize]);
 
@@ -249,7 +311,7 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
 
   async function renameCurrent() {
     if (!bridgeId || !overview) return;
-    const next = window.prompt('输入新的 AE 网络名称：', overview.name);
+    const next = window.prompt(tr(lang, '输入新的 AE 网络名称：', 'Enter new AE network name:'), overview.name);
     if (!next || !next.trim()) return;
     await socket.request('ext.ae.networks.rename', { payload: { bridgeId, name: next.trim() } });
     await loadNetworks();
@@ -286,13 +348,17 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
       <div class="card" style="border-left:3px solid var(--amber)">
         <div class="gd-page-title" style="margin-bottom:6px">
           <Icon name="storage" size={17} />
-          <span>AE 终端（ext.ae）未就绪</span>
+          <span>{tr(lang, 'AE 终端（ext.ae）未就绪', 'AE Terminal (ext.ae) Not Ready')}</span>
         </div>
         <div
           class="muted"
           style="background:var(--slot-bg);border-top:2px solid var(--slot-lo);border-left:2px solid var(--slot-lo);border-right:1px solid var(--slot-hi);border-bottom:1px solid var(--slot-hi);border-radius:3px;padding:12px 14px"
         >
-          服务端未检测到 Applied Energistics 2 或 API 探针已降级。
+          {tr(
+            lang,
+            '服务端未检测到 Applied Energistics 2 或 API 探针已降级。',
+            'Applied Energistics 2 was not detected on the server, or its reflection bridge is degraded.'
+          )}
         </div>
       </div>
     );
@@ -302,9 +368,9 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
     if (!id) return;
     try {
       const res = await socket.request('ext.ae.terminals.status', { payload: { bridgeId: id } });
-      const p = (res.payload || {}) as { terminals?: AeTerminalInfo[]; terminalAccess?: AeTerminalAccess };
-      if (p.terminals) setTerminals(p.terminals);
-      if (p.terminalAccess) setTerminalAccess(p.terminalAccess);
+      const p = asRec(res.payload);
+      if (p.terminals) setTerminals(asArr(p.terminals) as AeTerminalInfo[]);
+      if (p.terminalAccess) setTerminalAccess(p.terminalAccess as AeTerminalAccess);
     } catch {
       // ignore
     }
@@ -314,9 +380,13 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
     try {
       await socket.request('ext.ae.settings.set', { payload: { requirePhysicalTerminal: nextRequire } });
       await refreshTerminalAccess();
-      setNotice(nextRequire ? '已启用「严格联动游戏内实体终端」' : '管理员已覆盖：全局开放合成终端与样板终端');
+      setNotice(
+        nextRequire
+          ? tr(lang, '已启用「严格联动游戏内实体终端」', 'Enabled strict in-game physical terminal requirement')
+          : tr(lang, '管理员已覆盖：全局开放合成终端与样板终端', 'OP Override: Crafting & Pattern terminals unlocked globally')
+      );
     } catch (e) {
-      setNotice((e as Error).message);
+      setNotice(e instanceof Error ? e.message : String(e));
     }
   }
 
@@ -361,7 +431,7 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
               style={isNetOnline ? '' : 'background:var(--amber);box-shadow:0 0 6px var(--amber)'}
             />
             <Icon name="storage" size={18} />
-            <span>AE2 ME 存储与终端中枢</span>
+            <span>{tr(lang, 'AE2 ME 存储与终端中枢', 'AE2 ME Storage & Terminal Hub')}</span>
             {overview && (
               <span class={`badge ${isNetOnline ? 'b-ok' : 'b-warn'}`}>
                 {overview.active
@@ -397,20 +467,20 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
               onSelectNetwork?.(v);
             }}
           >
-            {networks.length === 0 && <option value="">未发现 AE 网络中枢</option>}
+            {networks.length === 0 && <option value="">{tr(lang, '未发现 AE 网络中枢', 'No AE Network Found')}</option>}
             {networks.map((n) => (
               <option key={n.bridgeId} value={n.bridgeId}>
-                {n.name} ({n.active ? '在线' : '离线'})
+                {n.name} ({n.active ? tr(lang, '在线', 'Online') : tr(lang, '离线', 'Offline')})
               </option>
             ))}
           </select>
-          <button class="btn btn-xs primary" onClick={loadNetworks}>
+          <button type="button" class="btn btn-xs primary" onClick={loadNetworks}>
             <Icon name="refresh" size={12} />
-            <span>刷新网络</span>
+            <span>{tr(lang, '刷新网络', 'Refresh')}</span>
           </button>
           {bridgeId && (
-            <button class="btn btn-xs" onClick={renameCurrent}>
-              重命名
+            <button type="button" class="btn btn-xs" onClick={renameCurrent}>
+              {tr(lang, '重命名', 'Rename')}
             </button>
           )}
         </div>
@@ -419,8 +489,8 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
       {/* Compact Industrial Casing: Terminal Bus + Power Sparkline + Sub-Tabs */}
       <div class="card" style="padding:10px 13px">
         <div class="row" style="justify-content:space-between;gap:10px;margin-bottom:9px">
-          <AeTerminalBar terminals={terminals} />
-          <AeMetricsMiniChart points={metrics} />
+          <AeTerminalBar terminals={terminals} lang={lang} />
+          <AeMetricsMiniChart points={metrics} lang={lang} />
         </div>
 
         <div
@@ -428,43 +498,50 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
           style="margin-bottom:0;border-bottom:none;padding-bottom:0;padding-top:9px;border-top:1px solid var(--border);justify-content:space-between"
         >
           <div class="row" style="gap:4px">
-            <button class={`gd-tab ${subTab === 'storage' ? 'active' : ''}`} onClick={() => setSubTab('storage')}>
-              存储终端
+            <button type="button" class={`gd-tab ${subTab === 'storage' ? 'active' : ''}`} onClick={() => setSubTab('storage')}>
+              {tr(lang, '存储终端', 'Storage')}
             </button>
             {canWorkbench && (
-              <button class={`gd-tab ${subTab === 'crafting' ? 'active' : ''}`} onClick={() => setSubTab('crafting')}>
-                {terminalAccess && !terminalAccess.craftingUnlocked ? '🔒 ' : ''}合成终端 (3×3)
+              <button type="button" class={`gd-tab ${subTab === 'crafting' ? 'active' : ''}`} onClick={() => setSubTab('crafting')}>
+                {terminalAccess && !terminalAccess.craftingUnlocked ? '🔒 ' : ''}{tr(lang, '合成终端 (3×3)', 'Crafting (3×3)')}
               </button>
             )}
             {canPattern && (
-              <button class={`gd-tab ${subTab === 'pattern' ? 'active' : ''}`} onClick={() => setSubTab('pattern')}>
-                {terminalAccess && !terminalAccess.patternUnlocked ? '🔒 ' : ''}样板终端
+              <button type="button" class={`gd-tab ${subTab === 'pattern' ? 'active' : ''}`} onClick={() => setSubTab('pattern')}>
+                {terminalAccess && !terminalAccess.patternUnlocked ? '🔒 ' : ''}{tr(lang, '样板终端', 'Patterns')}
               </button>
             )}
             {canInterfaces && (
-              <button class={`gd-tab ${subTab === 'interfaces' ? 'active' : ''}`} onClick={() => setSubTab('interfaces')}>
-                ME 接口与样板
+              <button type="button" class={`gd-tab ${subTab === 'interfaces' ? 'active' : ''}`} onClick={() => setSubTab('interfaces')}>
+                {tr(lang, 'ME 接口与样板', 'Interfaces')}
               </button>
             )}
             {canCpuRead && (
-              <button class={`gd-tab ${subTab === 'cpus' ? 'active' : ''}`} onClick={() => setSubTab('cpus')}>
-                合成 CPU
+              <button type="button" class={`gd-tab ${subTab === 'cpus' ? 'active' : ''}`} onClick={() => setSubTab('cpus')}>
+                {tr(lang, '合成 CPU', 'CPUs')}
               </button>
             )}
             {canHistory && (
-              <button class={`gd-tab ${subTab === 'history' ? 'active' : ''}`} onClick={() => setSubTab('history')}>
-                下单历史
+              <button type="button" class={`gd-tab ${subTab === 'history' ? 'active' : ''}`} onClick={() => setSubTab('history')}>
+                {tr(lang, '下单历史', 'History')}
               </button>
             )}
           </div>
 
           {isOp && terminalAccess && (
             <button
+              type="button"
               class={`btn btn-xs ${terminalAccess.requirePhysicalTerminal ? '' : 'accent'}`}
               onClick={() => togglePhysicalTerminalRequirement(!terminalAccess.requirePhysicalTerminal)}
-              title="切换是否必须游戏内接驳在线的 ME 合成/样板/接口终端才解锁对应网页功能"
+              title={tr(
+                lang,
+                '切换是否必须游戏内接驳在线的 ME 合成/样板/接口终端才解锁对应网页功能',
+                'Toggle whether in-game online ME terminals are required to unlock web terminals'
+              )}
             >
-              {terminalAccess.requirePhysicalTerminal ? '终端联动：严格' : '终端联动：管理员覆盖开放'}
+              {terminalAccess.requirePhysicalTerminal
+                ? tr(lang, '终端联动：严格', 'Terminal Lock: Strict')
+                : tr(lang, '终端联动：管理员覆盖开放', 'Terminal Lock: OP Override')}
             </button>
           )}
         </div>
@@ -476,7 +553,7 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
           style="border-color:var(--accent);border-left:3px solid var(--accent);padding:9px 13px;display:flex;justify-content:space-between;align-items:center;gap:10px"
         >
           <span>{notice}</span>
-          <button class="btn btn-xs" onClick={() => setNotice('')}>✕</button>
+          <button type="button" class="btn btn-xs" onClick={() => setNotice('')}>✕</button>
         </div>
       )}
 
@@ -485,9 +562,15 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
           <div
             style="background:var(--slot-bg);border-top:2px solid var(--slot-lo);border-left:2px solid var(--slot-lo);border-right:1px solid var(--slot-hi);border-bottom:1px solid var(--slot-hi);border-radius:3px;padding:18px 16px;text-align:center"
           >
-            <p style="margin:0 0 6px">当前未发现已加载的 <strong>AE2 网络</strong>。</p>
+            <p style="margin:0 0 6px">
+              {tr(lang, '当前未发现已加载的 AE2 网络。', 'No loaded AE2 networks discovered yet.')}
+            </p>
             <p class="muted" style="margin:0">
-              双端模式下请紧贴任意 ME 线缆/控制器放置 <code>griddeck:ae_bridge</code>；纯服务端模式（<code>serverOnlyMode=true</code>）会自动扫描已加载区块内的 ME 网络（请先确保基地区块已加载），然后点击上方「刷新网络」。
+              {isEn ? (
+                <>In dual-side mode, place <code>griddeck:ae_bridge</code> adjacent to any ME cable/controller; in <code>serverOnlyMode=true</code>, loaded chunks are scanned automatically — then click Refresh.</>
+              ) : (
+                <>双端模式下请紧贴任意 ME 线缆/控制器放置 <code>griddeck:ae_bridge</code>；纯服务端模式（<code>serverOnlyMode=true</code>）会自动扫描已加载区块内的 ME 网络（请先确保基地区块已加载），然后点击上方「刷新网络」。</>
+              )}
             </p>
           </div>
         </div>
@@ -504,7 +587,7 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
                     <input
                       type="text"
                       style="width:100%;padding-right:26px"
-                      placeholder="搜索中英文/拼音首字母 (如 fzzp / iron)…"
+                      placeholder={tr(lang, '搜索中英文/拼音首字母 (如 fzzp / iron)…', 'Search items / fluids / mod ID…')}
                       value={query}
                       onInput={(e) => { setQuery((e.target as HTMLInputElement).value); setPage(1); }}
                       onCompositionEnd={(e) => { setQuery((e.target as HTMLInputElement).value); setPage(1); }}
@@ -512,7 +595,7 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
                     {query && (
                       <button
                         type="button"
-                        title="清空搜索"
+                        title={tr(lang, '清空搜索', 'Clear search')}
                         onClick={() => { setQuery(''); setPage(1); }}
                         style="position:absolute;right:5px;top:50%;transform:translateY(-50%);border:none;background:transparent;color:var(--muted);cursor:pointer;font-size:0.88rem;padding:2px 4px"
                       >
@@ -527,18 +610,30 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
                       class={`gd-seg-btn ${stackFilter === 'all' ? 'active' : ''}`}
                       onClick={() => { setStackFilter('all'); setPage(1); }}
                     >
-                      全部
+                      {tr(lang, '全部', 'All')}
                     </button>
-                    {stackTypes.map((st) => (
-                      <button
-                        type="button"
-                        key={st.id}
-                        class={`gd-seg-btn ${stackFilter === st.id ? 'active' : ''}`}
-                        onClick={() => { setStackFilter(st.id); setPage(1); }}
-                      >
-                        {st.displayName}
-                      </button>
-                    ))}
+                    {stackTypes.map((st) => {
+                      const stLabel =
+                        lang === 'en'
+                          ? st.id === 'item'
+                            ? 'Items'
+                            : st.id === 'fluid'
+                              ? 'Fluids'
+                              : st.id === 'essentia'
+                                ? 'Essentia'
+                                : st.displayName
+                          : st.displayName;
+                      return (
+                        <button
+                          type="button"
+                          key={st.id}
+                          class={`gd-seg-btn ${stackFilter === st.id ? 'active' : ''}`}
+                          onClick={() => { setStackFilter(st.id); setPage(1); }}
+                        >
+                          {stLabel}
+                        </button>
+                      );
+                    })}
                   </div>
 
                   <button
@@ -546,7 +641,7 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
                     class={`btn btn-xs ${craftableOnly ? 'accent' : ''}`}
                     onClick={() => { setCraftableOnly(!craftableOnly); setPage(1); }}
                   >
-                    + 仅可合成
+                    {tr(lang, '+ 仅可合成', '+ Craftable')}
                   </button>
                 </div>
 
@@ -556,16 +651,16 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
                     value={sortBy}
                     onChange={(e) => setSortBy((e.target as HTMLSelectElement).value as 'count' | 'name' | 'flow')}
                   >
-                    <option value="count">按数量</option>
-                    <option value="name">按名称</option>
-                    <option value="flow">按速率</option>
+                    <option value="count">{tr(lang, '按数量', 'By Count')}</option>
+                    <option value="name">{tr(lang, '按名称', 'By Name')}</option>
+                    <option value="flow">{tr(lang, '按速率', 'By Flow')}</option>
                   </select>
                   <button
                     type="button"
                     class="btn btn-xs"
                     onClick={() => setSortDir(sortDir === 'desc' ? 'asc' : 'desc')}
                   >
-                    {sortDir === 'desc' ? '降序 ↓' : '升序 ↑'}
+                    {sortDir === 'desc' ? tr(lang, '降序 ↓', 'Desc ↓') : tr(lang, '升序 ↑', 'Asc ↑')}
                   </button>
                   <div class="gd-seg">
                     <button
@@ -573,14 +668,14 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
                       class={`gd-seg-btn ${viewMode === 'grid' ? 'active' : ''}`}
                       onClick={() => setViewMode('grid')}
                     >
-                      方格
+                      {tr(lang, '方格', 'Grid')}
                     </button>
                     <button
                       type="button"
                       class={`gd-seg-btn ${viewMode === 'list' ? 'active' : ''}`}
                       onClick={() => setViewMode('list')}
                     >
-                      列表
+                      {tr(lang, '列表', 'List')}
                     </button>
                   </div>
                 </div>
@@ -590,11 +685,15 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
               <div class="row" style="justify-content:space-between;margin-bottom:8px;font-size:0.85rem">
                 <span class="muted mono-sm">
                   {loading
-                    ? '同步 ME 存储中…'
-                    : `显示 ${displayedItems.length} / ${totalStoredCount} 项${pinnedKeys.size > 0 ? ` · 置顶 ${pinnedKeys.size}` : ''}`}
+                    ? tr(lang, '同步 ME 存储中…', 'Syncing ME storage…')
+                    : tr(
+                        lang,
+                        `显示 ${displayedItems.length} / ${totalStoredCount} 项${pinnedKeys.size > 0 ? ` · 置顶 ${pinnedKeys.size}` : ''}`,
+                        `Showing ${displayedItems.length} / ${totalStoredCount} entries${pinnedKeys.size > 0 ? ` · Pinned ${pinnedKeys.size}` : ''}`
+                      )}
                 </span>
                 <span class="muted" style="font-size:0.85rem">
-                  提示：中键快速下单 · 右键操作菜单
+                  {tr(lang, '提示：中键快速下单 · 右键操作菜单', 'Tip: Middle-click to craft · Right-click for menu')}
                 </span>
               </div>
 
@@ -605,6 +704,7 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
                 iconPreload={iconPreload}
                 canCraft={canCraft}
                 canTree={canTree}
+                lang={lang}
                 onTogglePin={togglePin}
                 onOpenCraft={(item) => setCraftTarget(entryToCraftTarget(item))}
                 onOpenTree={(item) => setTreeTarget(entryToCraftTarget(item))}
@@ -616,9 +716,19 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
                   class="row"
                   style="justify-content:center;margin-top:10px;padding-top:10px;border-top:1px solid var(--border)"
                 >
-                  <button class="btn btn-xs" disabled={page <= 1} onClick={() => setPage(page - 1)}>上一页</button>
-                  <span class="badge">第 {page} / {Math.ceil(pagedTotal / pageSize)} 页 · 共 {pagedTotal} 项</span>
-                  <button class="btn btn-xs" disabled={page * pageSize >= pagedTotal} onClick={() => setPage(page + 1)}>下一页</button>
+                  <button type="button" class="btn btn-xs" disabled={page <= 1} onClick={() => setPage(page - 1)}>
+                    {tr(lang, '上一页', 'Prev')}
+                  </button>
+                  <span class="badge">
+                    {tr(
+                      lang,
+                      `第 ${page} / ${Math.ceil(pagedTotal / pageSize)} 页 · 共 ${pagedTotal} 项`,
+                      `Page ${page} / ${Math.ceil(pagedTotal / pageSize)} · ${pagedTotal} items`
+                    )}
+                  </span>
+                  <button type="button" class="btn btn-xs" disabled={page * pageSize >= pagedTotal} onClick={() => setPage(page + 1)}>
+                    {tr(lang, '下一页', 'Next')}
+                  </button>
                 </div>
               )}
             </div>
@@ -630,6 +740,7 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
               items={allItemsList}
               access={terminalAccess}
               isOp={isOp}
+              lang={lang}
               onToggleOverride={togglePhysicalTerminalRequirement}
               onSendToPattern={handleSendWorkbenchToPattern}
               onNotify={(m) => setNotice(m)}
@@ -644,6 +755,7 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
               isOp={isOp}
               supportsUltimate={supportsUltimate}
               initialDraft={patternDraft}
+              lang={lang}
               onDraftConsumed={() => setPatternDraft(null)}
               onToggleOverride={togglePhysicalTerminalRequirement}
               onRefreshAccess={() => refreshTerminalAccess()}
@@ -657,6 +769,7 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
               canCraft={canCraft}
               canManage={Boolean(terminalAccess?.interfaceManageUnlocked)}
               canPatternEdit={canPattern && Boolean(terminalAccess?.patternUnlocked)}
+              lang={lang}
               onOpenCraft={(t) => setCraftTarget(t)}
               onOpenTree={(t) => setTreeTarget(t)}
               onLoadPatternToEditor={handleLoadPatternToEditor}
@@ -669,6 +782,7 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
             <AeCpuPanel
               bridgeId={bridgeId}
               canControl={canCpuControl}
+              lang={lang}
               onNotify={(m) => setNotice(m)}
             />
           )}
@@ -677,6 +791,7 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
             <AeOrderHistoryPanel
               bridgeId={bridgeId}
               canCraft={canCraft}
+              lang={lang}
               onReorder={(t) => setCraftTarget(t)}
               onNotify={(m) => setNotice(m)}
             />
@@ -689,6 +804,7 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
           bridgeId={bridgeId}
           target={craftTarget}
           supportsIgnoreMissing={supportsIgnoreMissing}
+          lang={lang}
           onClose={() => setCraftTarget(null)}
           onSubmitted={(m) => setNotice(m)}
         />
@@ -698,6 +814,7 @@ export default function AeTerminalPanel({ hello, lang, tierPreset, effectivePara
         <AeCraftTreeModal
           bridgeId={bridgeId}
           target={treeTarget}
+          lang={lang}
           onClose={() => setTreeTarget(null)}
           onOpenCraft={(t) => setCraftTarget(t)}
         />

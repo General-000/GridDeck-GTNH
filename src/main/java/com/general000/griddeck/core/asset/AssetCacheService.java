@@ -2,18 +2,20 @@ package com.general000.griddeck.core.asset;
 
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.network.NetworkManager;
@@ -21,17 +23,24 @@ import net.minecraft.network.NetworkManager;
 import org.apache.logging.log4j.Logger;
 
 import com.general000.griddeck.core.spi.AssetRegistry;
+import com.general000.griddeck.core.util.AtomicJsonStore;
+import com.general000.griddeck.core.util.CoreCryptoUtil;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.reflect.TypeToken;
 
 /**
- * Server-side 32x32 PNG icon cache persisted under {@code config/griddeck-icons/} with ETag support.
+ * Server-side bounded 32x32 PNG icon cache & localized display-name registry persisted under
+ * {@code config/griddeck-icons/} with O(1) stats, ETag support, and pending-request upload verification.
  */
 public final class AssetCacheService implements AssetRegistry {
 
     private static final int MAX_PNG_BYTES = 16384;
     private static final long RETRY_COOLDOWN_MS = 15_000L;
+    public static final int MAX_MEMORY_ICONS = 4096;
+    public static final int MAX_PENDING_REQUESTS = 4096;
+    public static final int MAX_DESCRIPTORS = 65536;
+    public static final int MAX_LOCALIZED_NAMES = 65536;
 
     public static final class IconDescriptor {
         public final String key;
@@ -60,16 +69,37 @@ public final class AssetCacheService implements AssetRegistry {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
     private final Logger log;
-    private final Map<String, CachedIcon> memoryCache = new ConcurrentHashMap<String, CachedIcon>();
+    /** True bounded LRU map (max 4,096 entries). */
+    private final Map<String, CachedIcon> memoryCache = Collections.synchronizedMap(
+        new LinkedHashMap<String, CachedIcon>(256, 0.75F, true) {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, CachedIcon> eldest) {
+                return size() > MAX_MEMORY_ICONS;
+            }
+        });
     private final Map<String, IconDescriptor> descriptors = new ConcurrentHashMap<String, IconDescriptor>();
     private final Map<String, Long> requestedAt = new ConcurrentHashMap<String, Long>();
+    private final Set<String> pendingIconKeys = ConcurrentHashMap.newKeySet();
     private final ConcurrentLinkedQueue<IconDescriptor> pendingQueue = new ConcurrentLinkedQueue<IconDescriptor>();
+    private final AtomicInteger pendingQueueSize = new AtomicInteger(0);
 
     private final Map<String, String> localizedNames = new ConcurrentHashMap<String, String>();
     private final Map<String, Long> nameRequestedAt = new ConcurrentHashMap<String, Long>();
+    private final Set<String> pendingNameKeys = ConcurrentHashMap.newKeySet();
     private final ConcurrentLinkedQueue<IconDescriptor> pendingNameQueue = new ConcurrentLinkedQueue<IconDescriptor>();
+    private final AtomicInteger pendingNameQueueSize = new AtomicInteger(0);
+
     private final ConcurrentLinkedQueue<String> newlyReadyIcons = new ConcurrentLinkedQueue<String>();
+    private final AtomicInteger newlyReadyIconsSize = new AtomicInteger(0);
     private final ConcurrentLinkedQueue<String> newlyReadyNames = new ConcurrentLinkedQueue<String>();
+    private final AtomicInteger newlyReadyNamesSize = new AtomicInteger(0);
+
+    private final AtomicInteger diskIconCount = new AtomicInteger(0);
+    private final AtomicLong diskIconBytes = new AtomicLong(0L);
+    private final Object diskCounterLock = new Object();
+
     private final LangTranslationService langService;
 
     private File cacheDir;
@@ -85,13 +115,57 @@ public final class AssetCacheService implements AssetRegistry {
     }
 
     public synchronized void init(File configDir) {
+        if (configDir == null) {
+            return;
+        }
         this.cacheDir = new File(configDir, "griddeck-icons");
         if (!this.cacheDir.exists()) {
             this.cacheDir.mkdirs();
         }
+        initializeDiskCounters();
         this.namesFile = new File(configDir, "griddeck-names.json");
         loadNames();
         this.langService.init(configDir);
+    }
+
+    private void initializeDiskCounters() {
+        int count = 0;
+        long bytes = 0L;
+        if (cacheDir != null && cacheDir.isDirectory()) {
+            File[] files = cacheDir.listFiles();
+            if (files != null) {
+                for (File f : files) {
+                    if (f.isFile() && f.getName().endsWith(".png")) {
+                        count++;
+                        bytes += f.length();
+                    }
+                }
+            }
+        }
+        diskIconCount.set(count);
+        diskIconBytes.set(bytes);
+    }
+
+    public int localizedNameCount() {
+        return localizedNames.size();
+    }
+
+    public int memoryIconCount() {
+        synchronized (memoryCache) {
+            return memoryCache.size();
+        }
+    }
+
+    public boolean isIconPending(String key) {
+        return key != null && pendingIconKeys.contains(key);
+    }
+
+    public boolean isNamePending(String key) {
+        return key != null && pendingNameKeys.contains(key);
+    }
+
+    public boolean isDescriptorRegistered(String key) {
+        return key != null && descriptors.containsKey(key);
     }
 
     @Override
@@ -119,6 +193,7 @@ public final class AssetCacheService implements AssetRegistry {
         while (out.size() < maxBatch) {
             String k = newlyReadyIcons.poll();
             if (k == null) break;
+            newlyReadyIconsSize.decrementAndGet();
             out.add(k);
         }
         return out;
@@ -129,6 +204,7 @@ public final class AssetCacheService implements AssetRegistry {
         while (out.size() < maxBatch) {
             String k = newlyReadyNames.poll();
             if (k == null) break;
+            newlyReadyNamesSize.decrementAndGet();
             out.add(k);
         }
         return out;
@@ -144,13 +220,21 @@ public final class AssetCacheService implements AssetRegistry {
         if (key == null || key.isEmpty() || regName == null || regName.isEmpty()) {
             return;
         }
-        if (localizedNames.containsKey(key)) {
+        if (localizedNames.containsKey(key) || localizedNames.size() >= MAX_LOCALIZED_NAMES) {
+            return;
+        }
+        if (pendingNameQueueSize.get() >= MAX_PENDING_REQUESTS) {
             return;
         }
         long now = System.currentTimeMillis();
+        pruneTimestampMapIfFull(nameRequestedAt, now);
         Long prev = nameRequestedAt.get(key);
         if (prev == null || (now - prev.longValue()) > RETRY_COOLDOWN_MS) {
             nameRequestedAt.put(key, Long.valueOf(now));
+            if (pendingNameKeys.size() < MAX_PENDING_REQUESTS) {
+                pendingNameKeys.add(key);
+            }
+            pendingNameQueueSize.incrementAndGet();
             pendingNameQueue.add(new IconDescriptor(key, kind, regName, meta));
         }
     }
@@ -160,11 +244,35 @@ public final class AssetCacheService implements AssetRegistry {
         while (out.size() < maxBatch) {
             IconDescriptor d = pendingNameQueue.poll();
             if (d == null) break;
+            pendingNameQueueSize.decrementAndGet();
             if (!localizedNames.containsKey(d.key)) {
                 out.add(d);
+            } else {
+                pendingNameKeys.remove(d.key);
             }
         }
         return out;
+    }
+
+    /**
+     * Accepts client-uploaded localized names ONLY for keys explicitly requested by the server.
+     */
+    public void storeLocalizedNamesFromClient(Map<String, String> incoming) {
+        if (incoming == null || incoming.isEmpty()) {
+            return;
+        }
+        Map<String, String> accepted = new LinkedHashMap<String, String>();
+        for (Map.Entry<String, String> e : incoming.entrySet()) {
+            String k = e.getKey();
+            String v = e.getValue();
+            if (k != null && isNamePending(k) && v != null && !v.trim().isEmpty()) {
+                pendingNameKeys.remove(k);
+                accepted.put(k, v);
+            }
+        }
+        if (!accepted.isEmpty()) {
+            storeLocalizedNames(accepted);
+        }
     }
 
     public synchronized void storeLocalizedNames(Map<String, String> incoming) {
@@ -176,11 +284,21 @@ public final class AssetCacheService implements AssetRegistry {
             String k = e.getKey();
             String v = e.getValue();
             if (k != null && !k.isEmpty() && v != null && !v.trim().isEmpty()) {
+                if (!localizedNames.containsKey(k) && localizedNames.size() >= MAX_LOCALIZED_NAMES) {
+                    continue;
+                }
                 String clean = v.trim();
+                if (clean.length() > 256) {
+                    clean = clean.substring(0, 256);
+                }
                 String prev = localizedNames.put(k, clean);
+                pendingNameKeys.remove(k);
                 if (!clean.equals(prev)) {
                     changed = true;
-                    newlyReadyNames.add(k);
+                    if (newlyReadyNamesSize.get() < MAX_PENDING_REQUESTS) {
+                        newlyReadyNamesSize.incrementAndGet();
+                        newlyReadyNames.add(k);
+                    }
                 }
             }
         }
@@ -191,29 +309,39 @@ public final class AssetCacheService implements AssetRegistry {
 
     private void loadNames() {
         localizedNames.clear();
-        if (namesFile == null || !namesFile.isFile()) {
+        if (namesFile == null) {
             return;
         }
-        try (InputStreamReader r = new InputStreamReader(new FileInputStream(namesFile), StandardCharsets.UTF_8)) {
-            Map<String, String> loaded = GSON.fromJson(r, new TypeToken<Map<String, String>>() {}.getType());
+        try {
+            Map<String, String> loaded = AtomicJsonStore.readJsonWithFallback(
+                namesFile,
+                new TypeToken<Map<String, String>>() {}.getType(),
+                GSON);
             if (loaded != null) {
-                localizedNames.putAll(loaded);
+                int count = 0;
+                for (Map.Entry<String, String> e : loaded.entrySet()) {
+                    if (count >= MAX_LOCALIZED_NAMES) break;
+                    if (e.getKey() != null && e.getValue() != null) {
+                        localizedNames.put(e.getKey(), e.getValue());
+                        count++;
+                    }
+                }
             }
         } catch (Exception e) {
-            log.debug("Failed to load griddeck-names.json", e);
+            if (log != null) {
+                log.debug("Failed to load griddeck-names.json", e);
+            }
         }
     }
 
     private synchronized void saveNames() {
         if (namesFile == null) return;
         try {
-            File parent = namesFile.getParentFile();
-            if (parent != null && !parent.exists()) parent.mkdirs();
-            try (OutputStreamWriter w = new OutputStreamWriter(new FileOutputStream(namesFile), StandardCharsets.UTF_8)) {
-                GSON.toJson(new HashMap<String, String>(localizedNames), w);
-            }
+            AtomicJsonStore.writeJsonAtomic(namesFile, new HashMap<String, String>(localizedNames), GSON, true);
         } catch (Exception e) {
-            log.debug("Failed to save griddeck-names.json", e);
+            if (log != null) {
+                log.debug("Failed to save griddeck-names.json", e);
+            }
         }
     }
 
@@ -222,7 +350,7 @@ public final class AssetCacheService implements AssetRegistry {
         if (key == null || key.isEmpty() || regName == null || regName.isEmpty()) {
             return;
         }
-        if (!descriptors.containsKey(key)) {
+        if (!descriptors.containsKey(key) && descriptors.size() < MAX_DESCRIPTORS) {
             descriptors.put(key, new IconDescriptor(key, kind, regName, meta));
         }
     }
@@ -232,13 +360,19 @@ public final class AssetCacheService implements AssetRegistry {
         if (key == null || key.isEmpty()) {
             return false;
         }
-        if (memoryCache.containsKey(key)) {
-            return true;
+        synchronized (memoryCache) {
+            if (memoryCache.containsKey(key)) {
+                return true;
+            }
         }
         File disk = fileForKey(key);
         return disk != null && disk.isFile() && disk.length() > 16;
     }
 
+    /**
+     * Returns cached PNG for {@code key}, or enqueues a client render request ONLY if {@code key}
+     * was previously registered in {@code descriptors} (never enqueues arbitrary forged keys).
+     */
     public CachedIcon getOrRequest(String key) {
         if (key == null || key.isEmpty()) {
             return null;
@@ -258,22 +392,25 @@ public final class AssetCacheService implements AssetRegistry {
                     off += n;
                 }
                 if (isValidPng(bytes)) {
-                    CachedIcon loaded = new CachedIcon(bytes, "\"" + sha256Short(bytes) + "\"");
+                    CachedIcon loaded = new CachedIcon(bytes, "\"" + CoreCryptoUtil.sha256Short(bytes) + "\"");
                     memoryCache.put(key, loaded);
                     return loaded;
                 }
             } catch (Exception ignored) {}
         }
 
+        // Strict descriptor-only enqueue: reject arbitrary client-forged keys
         IconDescriptor desc = descriptors.get(key);
-        if (desc == null) {
-            desc = parseFallbackDescriptor(key);
-        }
-        if (desc != null) {
+        if (desc != null && pendingQueueSize.get() < MAX_PENDING_REQUESTS) {
             long now = System.currentTimeMillis();
+            pruneTimestampMapIfFull(requestedAt, now);
             Long prev = requestedAt.get(key);
             if (prev == null || (now - prev.longValue()) > RETRY_COOLDOWN_MS) {
                 requestedAt.put(key, Long.valueOf(now));
+                if (pendingIconKeys.size() < MAX_PENDING_REQUESTS) {
+                    pendingIconKeys.add(key);
+                }
+                pendingQueueSize.incrementAndGet();
                 pendingQueue.add(desc);
             }
         }
@@ -287,121 +424,107 @@ public final class AssetCacheService implements AssetRegistry {
             if (d == null) {
                 break;
             }
-            if (!memoryCache.containsKey(d.key)) {
+            pendingQueueSize.decrementAndGet();
+            if (memoryCache.get(d.key) == null) {
                 out.add(d);
+            } else {
+                pendingIconKeys.remove(d.key);
             }
         }
         return out;
+    }
+
+    /**
+     * Accepts a client-uploaded PNG ONLY if the key was previously requested by the server.
+     */
+    public boolean storePngFromClient(String key, byte[] pngBytes) {
+        if (!isIconPending(key)) {
+            return false;
+        }
+        pendingIconKeys.remove(key);
+        return storePng(key, pngBytes);
     }
 
     public boolean storePng(String key, byte[] pngBytes) {
         if (key == null || key.isEmpty() || !isValidPng(pngBytes) || pngBytes.length > MAX_PNG_BYTES) {
             return false;
         }
-        CachedIcon icon = new CachedIcon(pngBytes, "\"" + sha256Short(pngBytes) + "\"");
+        CachedIcon icon = new CachedIcon(pngBytes, "\"" + CoreCryptoUtil.sha256Short(pngBytes) + "\"");
         memoryCache.put(key, icon);
-        newlyReadyIcons.add(key);
+        pendingIconKeys.remove(key);
+        if (newlyReadyIconsSize.get() < MAX_PENDING_REQUESTS) {
+            newlyReadyIconsSize.incrementAndGet();
+            newlyReadyIcons.add(key);
+        }
         File disk = fileForKey(key);
         if (disk != null) {
-            try {
-                if (cacheDir != null && !cacheDir.exists()) {
-                    cacheDir.mkdirs();
+            synchronized (diskCounterLock) {
+                try {
+                    boolean existed = disk.isFile();
+                    long prevLen = existed ? disk.length() : 0L;
+                    AtomicJsonStore.writeBytesAtomic(disk, pngBytes, false);
+                    if (!existed) {
+                        diskIconCount.incrementAndGet();
+                        diskIconBytes.addAndGet(pngBytes.length);
+                    } else {
+                        diskIconBytes.addAndGet(pngBytes.length - prevLen);
+                    }
+                } catch (Exception e) {
+                    if (log != null) {
+                        log.debug("Failed to persist icon " + key, e);
+                    }
                 }
-                try (FileOutputStream fos = new FileOutputStream(disk)) {
-                    fos.write(pngBytes);
-                }
-            } catch (Exception e) {
-                log.debug("Failed to persist icon " + key, e);
             }
         }
         return true;
-    }
-
-    private static IconDescriptor parseFallbackDescriptor(String key) {
-        String base = key;
-        int hash = base.indexOf('#');
-        if (hash >= 0) {
-            base = base.substring(0, hash);
-        }
-        if (base.startsWith("item:")) {
-            String rest = base.substring(5);
-            int at = rest.lastIndexOf('@');
-            if (at > 0) {
-                String reg = rest.substring(0, at);
-                try {
-                    int meta = Integer.parseInt(rest.substring(at + 1));
-                    return new IconDescriptor(key, "item", reg, meta);
-                } catch (NumberFormatException ignored) {}
-            }
-        } else if (base.startsWith("fluid:")) {
-            String reg = base.substring(6);
-            if (!reg.isEmpty()) {
-                return new IconDescriptor(key, "fluid", reg, 0);
-            }
-        } else if (base.startsWith("bface:")) {
-            String rest = base.substring(6);
-            int at = rest.lastIndexOf('@');
-            if (at > 0) {
-                String reg = rest.substring(0, at);
-                try {
-                    int meta = Integer.parseInt(rest.substring(at + 1));
-                    return new IconDescriptor(key, "block_face", reg, meta);
-                } catch (NumberFormatException ignored) {}
-            }
-        }
-        return null;
     }
 
     private File fileForKey(String key) {
         if (cacheDir == null) {
             return null;
         }
-        return new File(cacheDir, sha256Short(key.getBytes(StandardCharsets.UTF_8)) + ".png");
+        return new File(cacheDir, CoreCryptoUtil.sha256Short(key.getBytes(StandardCharsets.UTF_8)) + ".png");
     }
 
+    /**
+     * O(1) cache telemetry snapshot (zero filesystem directory scans).
+     */
     public Map<String, Object> getStats() {
-        int diskFiles = 0;
-        long diskBytes = 0L;
-        if (cacheDir != null && cacheDir.isDirectory()) {
-            File[] files = cacheDir.listFiles();
-            if (files != null) {
-                for (File f : files) {
-                    if (f.isFile() && f.getName().endsWith(".png")) {
-                        diskFiles++;
-                        diskBytes += f.length();
-                    }
-                }
-            }
-        }
-        Map<String, Object> m = new java.util.LinkedHashMap<String, Object>();
-        m.put("memoryIcons", Integer.valueOf(memoryCache.size()));
-        m.put("diskIcons", Integer.valueOf(diskFiles));
-        m.put("diskBytes", Long.valueOf(diskBytes));
+        Map<String, Object> m = new LinkedHashMap<String, Object>();
+        m.put("memoryIcons", Integer.valueOf(memoryIconCount()));
+        m.put("diskIcons", Integer.valueOf(Math.max(0, diskIconCount.get())));
+        m.put("diskBytes", Long.valueOf(Math.max(0L, diskIconBytes.get())));
         m.put("registeredDescriptors", Integer.valueOf(descriptors.size()));
-        m.put("localizedNames", Integer.valueOf(localizedNames.size()));
+        m.put("localizedNames", Integer.valueOf(localizedNameCount()));
         m.put("langTranslations", Integer.valueOf(langService.size()));
         m.put("langFingerprint", langService.getSyncedFingerprint());
-        m.put("pendingIconQueue", Integer.valueOf(pendingQueue.size()));
-        m.put("pendingNameQueue", Integer.valueOf(pendingNameQueue.size()));
+        m.put("pendingIconQueue", Integer.valueOf(Math.max(0, pendingQueueSize.get())));
+        m.put("pendingNameQueue", Integer.valueOf(Math.max(0, pendingNameQueueSize.get())));
         m.put("cacheDir", cacheDir != null ? cacheDir.getAbsolutePath() : "");
         return m;
     }
 
     public synchronized int clearIconCache() {
-        int removed = memoryCache.size();
+        int removed = memoryIconCount();
         memoryCache.clear();
         requestedAt.clear();
+        pendingIconKeys.clear();
         pendingQueue.clear();
+        pendingQueueSize.set(0);
         int diskRemoved = 0;
-        if (cacheDir != null && cacheDir.isDirectory()) {
-            File[] files = cacheDir.listFiles();
-            if (files != null) {
-                for (File f : files) {
-                    if (f.isFile() && f.getName().endsWith(".png") && f.delete()) {
-                        diskRemoved++;
+        synchronized (diskCounterLock) {
+            if (cacheDir != null && cacheDir.isDirectory()) {
+                File[] files = cacheDir.listFiles();
+                if (files != null) {
+                    for (File f : files) {
+                        if (f.isFile() && f.getName().endsWith(".png") && f.delete()) {
+                            diskRemoved++;
+                        }
                     }
                 }
             }
+            diskIconCount.set(0);
+            diskIconBytes.set(0L);
         }
         return Math.max(removed, diskRemoved);
     }
@@ -410,7 +533,9 @@ public final class AssetCacheService implements AssetRegistry {
         int removed = localizedNames.size();
         localizedNames.clear();
         nameRequestedAt.clear();
+        pendingNameKeys.clear();
         pendingNameQueue.clear();
+        pendingNameQueueSize.set(0);
         saveNames();
         return removed;
     }
@@ -441,27 +566,30 @@ public final class AssetCacheService implements AssetRegistry {
                 return ((Map<?, ?>) modListObj).containsKey("griddeck");
             }
             return false;
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return false;
+        }
+    }
+
+    private static void pruneTimestampMapIfFull(Map<String, Long> map, long now) {
+        if (map.size() < MAX_PENDING_REQUESTS) {
+            return;
+        }
+        Iterator<Map.Entry<String, Long>> it = map.entrySet().iterator();
+        while (it.hasNext()) {
+            Long ts = it.next().getValue();
+            if (ts == null || (now - ts.longValue()) > RETRY_COOLDOWN_MS) {
+                it.remove();
+            }
+        }
+        if (map.size() >= MAX_PENDING_REQUESTS) {
+            map.clear();
         }
     }
 
     private static boolean isValidPng(byte[] b) {
         return b != null && b.length > 16
             && (b[0] & 0xff) == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47;
-    }
-
-    private static String sha256Short(byte[] input) {
-        try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            byte[] d = md.digest(input);
-            StringBuilder sb = new StringBuilder(20);
-            for (int i = 0; i < 10; i++) {
-                sb.append(String.format("%02x", d[i] & 0xff));
-            }
-            return sb.toString();
-        } catch (Exception e) {
-            return Integer.toHexString(java.util.Arrays.hashCode(input));
-        }
     }
 }

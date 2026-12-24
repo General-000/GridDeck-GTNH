@@ -1,11 +1,7 @@
 package com.general000.griddeck.core.ops;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -13,27 +9,26 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
-import net.minecraft.command.ICommandSender;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.util.ChatComponentText;
-import net.minecraft.util.ChunkCoordinates;
-import net.minecraft.util.IChatComponent;
-import net.minecraft.world.World;
 
 import org.apache.logging.log4j.Logger;
 
 import com.general000.griddeck.core.audit.AuditLogger;
 import com.general000.griddeck.core.config.CoreConfig;
 import com.general000.griddeck.core.scheduler.CoreScheduler;
+import com.general000.griddeck.core.util.AtomicJsonStore;
+import com.general000.griddeck.core.util.ExtCommandUtil;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.reflect.TypeToken;
@@ -41,20 +36,23 @@ import com.mojang.authlib.GameProfile;
 
 /**
  * OP-only Server Console execution service with:
- * - Main-thread command dispatch & captured chat output
- * - Secondary confirmation gate for destructive commands (stop/op/deop/ban/kill/...)
- * - Persisted shared command presets
+ * - Main-thread command dispatch & captured chat output via {@link ExtCommandUtil}
+ * - Namespace-stripped dangerous command detection + 60s single-use server {@code confirmToken} bound to actor & exact command
+ * - Persisted shared command presets via {@link AtomicJsonStore}
  * - Online / Offline / All player lookup with Name & UUID quick insertion
  * - Bounded 200-entry audit log
  */
 public final class ServerConsoleService {
 
     private static final int MAX_AUDIT_ENTRIES = 200;
-    private static final int MAX_OUTPUT_LINES = 60;
+    private static final long CONFIRM_TOKEN_TTL_MS = 60_000L;
+    private static final int MAX_PENDING_CONFIRMATIONS = 128;
+    private static final SecureRandom RNG = new SecureRandom();
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final Set<String> DANGEROUS_ROOTS = new HashSet<String>(Arrays.asList(
         "stop", "restart", "op", "deop", "ban", "ban-ip", "pardon", "pardon-ip",
-        "kill", "whitelist", "save-off", "gamerule", "difficulty", "clear", "kick", "setworldspawn"
+        "kill", "whitelist", "save-off", "gamerule", "difficulty", "clear", "kick",
+        "setworldspawn", "give", "setblock", "fill"
     ));
 
     public static final class CommandPreset {
@@ -74,11 +72,25 @@ public final class ServerConsoleService {
         public String outputPreview;
     }
 
+    private static final class PendingConfirmation {
+        final String operator;
+        final String command;
+        final long expiresAt;
+
+        PendingConfirmation(String operator, String command, long expiresAt) {
+            this.operator = operator;
+            this.command = command;
+            this.expiresAt = expiresAt;
+        }
+    }
+
     private final Logger log;
     private final CoreConfig config;
     private final CoreScheduler scheduler;
     private final List<CommandPreset> presets = new ArrayList<CommandPreset>();
     private final Deque<AuditEntry> auditLog = new ArrayDeque<AuditEntry>();
+    private final Map<String, PendingConfirmation> pendingConfirmations =
+        new ConcurrentHashMap<String, PendingConfirmation>();
     private volatile AuditLogger auditLogger;
     private File presetsFile;
 
@@ -93,6 +105,9 @@ public final class ServerConsoleService {
     }
 
     public synchronized void init(File configDir) {
+        if (configDir == null) {
+            return;
+        }
         File gdDir = new File(configDir, "griddeck");
         if (!gdDir.exists()) {
             gdDir.mkdirs();
@@ -108,17 +123,36 @@ public final class ServerConsoleService {
         }
     }
 
+    /**
+     * Checks whether {@code rawCommand} is dangerous, stripping leading slashes and namespace prefixes
+     * (e.g. {@code /minecraft:op}, {@code /griddeck:gd passwd}).
+     */
     public boolean isDangerousCommand(String rawCommand) {
         String clean = stripSlash(rawCommand);
         if (clean.isEmpty()) {
             return false;
         }
-        String root = clean.split("\\s+")[0].toLowerCase(Locale.ROOT);
-        return DANGEROUS_ROOTS.contains(root);
+        String[] tokens = clean.split("\\s+");
+        String root = stripNamespace(tokens[0]).toLowerCase(Locale.ROOT);
+        if (DANGEROUS_ROOTS.contains(root)) {
+            return true;
+        }
+        if (("gd".equals(root) || "griddeck".equals(root)) && tokens.length >= 2) {
+            String sub = tokens[1].toLowerCase(Locale.ROOT);
+            if ("passwd".equals(sub) || "code".equals(sub) || "token".equals(sub)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public Map<String, Object> executeCommand(final String operator, final String rawCommand, boolean confirmed)
         throws Exception {
+        return executeCommand(operator, rawCommand, confirmed, null);
+    }
+
+    public Map<String, Object> executeCommand(final String operator, final String rawCommand, boolean confirmed,
+        String confirmToken) throws Exception {
         if (!config.serverConsoleEnabled) {
             throw new SecurityException("服务端后台命令已在配置中关闭 (core.ops.serverConsoleEnabled=false)");
         }
@@ -129,14 +163,23 @@ public final class ServerConsoleService {
         if (clean.length() > 512) {
             throw new IllegalArgumentException("命令长度不能超过 512 字符");
         }
+        final String actor = (operator == null || operator.trim().isEmpty()) ? "OP" : operator.trim();
         boolean dangerous = isDangerousCommand(clean);
-        if (dangerous && !confirmed) {
-            Map<String, Object> gate = new LinkedHashMap<String, Object>();
-            gate.put("requiresConfirmation", Boolean.TRUE);
-            gate.put("dangerous", Boolean.TRUE);
-            gate.put("command", clean);
-            gate.put("message", "检测到高危命令 '" + clean.split("\\s+")[0] + "'，请二次确认后再执行。");
-            return gate;
+        if (dangerous) {
+            if (!confirmed) {
+                String token = issueConfirmToken(actor, clean);
+                Map<String, Object> gate = new LinkedHashMap<String, Object>();
+                gate.put("requiresConfirmation", Boolean.TRUE);
+                gate.put("dangerous", Boolean.TRUE);
+                gate.put("command", clean);
+                gate.put("confirmToken", token);
+                gate.put("expiresInSec", Integer.valueOf((int) (CONFIRM_TOKEN_TTL_MS / 1000L)));
+                gate.put("message", "检测到高危命令 '" + clean.split("\\s+")[0] + "'，请在 60 秒内二次确认后再执行。");
+                return gate;
+            }
+            if (!consumeConfirmToken(confirmToken, actor, clean)) {
+                throw new SecurityException("高危命令二次确认令牌无效、已过期或与操作人/命令不匹配，请重新发起确认。");
+            }
         }
 
         final long startMs = System.currentTimeMillis();
@@ -145,63 +188,73 @@ public final class ServerConsoleService {
             if (server == null || server.getCommandManager() == null) {
                 throw new IllegalStateException("MinecraftServer 当前未运行");
             }
-            final List<String> lines = new ArrayList<String>();
-            final World fallbackWorld = server.worldServers != null && server.worldServers.length > 0
-                ? server.worldServers[0] : null;
-            ICommandSender virtualSender = new ICommandSender() {
-                @Override
-                public String getCommandSenderName() {
-                    return "GridDeck:" + (operator != null ? operator : "OP");
-                }
-
-                @Override
-                public IChatComponent func_145748_c_() {
-                    return new ChatComponentText(getCommandSenderName());
-                }
-
-                @Override
-                public void addChatMessage(IChatComponent component) {
-                    if (component != null && lines.size() < MAX_OUTPUT_LINES) {
-                        lines.add(component.getUnformattedText());
-                    }
-                }
-
-                @Override
-                public boolean canCommandSenderUseCommand(int permLevel, String commandName) {
-                    return true;
-                }
-
-                @Override
-                public ChunkCoordinates getPlayerCoordinates() {
-                    return new ChunkCoordinates(0, 64, 0);
-                }
-
-                @Override
-                public World getEntityWorld() {
-                    return fallbackWorld;
-                }
-            };
-
-            int resultCount = server.getCommandManager().executeCommand(virtualSender, clean);
+            ExtCommandUtil.CommandExecResult cmdRes = ExtCommandUtil.execute(server, "GridDeck:" + actor, clean);
             Map<String, Object> r = new LinkedHashMap<String, Object>();
-            r.put("ok", Boolean.TRUE);
+            r.put("ok", Boolean.valueOf(cmdRes.ok));
             r.put("command", clean);
-            r.put("resultCount", Integer.valueOf(resultCount));
-            r.put("lines", lines);
+            r.put("resultCount", Integer.valueOf(cmdRes.resultCount));
+            r.put("lines", new ArrayList<String>(cmdRes.lines));
+            if (!cmdRes.ok && !cmdRes.errorReason.isEmpty()) {
+                r.put("error", cmdRes.errorReason);
+            }
             return r;
         }).get(5, TimeUnit.SECONDS);
 
         long durationMs = Math.max(0L, System.currentTimeMillis() - startMs);
+        boolean ok = Boolean.TRUE.equals(execRes.get("ok"));
         @SuppressWarnings("unchecked")
         List<String> lines = (List<String>) execRes.get("lines");
         String preview = (lines == null || lines.isEmpty()) ? "(无输出)" : lines.get(0);
         if (preview.length() > 140) {
             preview = preview.substring(0, 140) + "…";
         }
-        recordAudit(operator, clean, dangerous, true, durationMs, preview);
+        recordAudit(actor, clean, dangerous, ok, durationMs, preview);
         execRes.put("durationMs", Long.valueOf(durationMs));
         execRes.put("dangerous", Boolean.valueOf(dangerous));
         return execRes;
+    }
+
+    private String issueConfirmToken(String operator, String cleanCommand) {
+        long now = System.currentTimeMillis();
+        pruneExpiredConfirmations(now);
+        byte[] raw = new byte[16];
+        RNG.nextBytes(raw);
+        StringBuilder sb = new StringBuilder(36);
+        sb.append("cfm_");
+        for (byte b : raw) {
+            sb.append(String.format("%02x", Integer.valueOf(b & 0xff)));
+        }
+        String token = sb.toString();
+        pendingConfirmations.put(token, new PendingConfirmation(operator, cleanCommand, now + CONFIRM_TOKEN_TTL_MS));
+        return token;
+    }
+
+    private boolean consumeConfirmToken(String rawToken, String operator, String cleanCommand) {
+        if (rawToken == null || rawToken.trim().isEmpty()) {
+            return false;
+        }
+        PendingConfirmation pending = pendingConfirmations.remove(rawToken.trim());
+        if (pending == null) {
+            return false;
+        }
+        long now = System.currentTimeMillis();
+        if (now > pending.expiresAt) {
+            return false;
+        }
+        return pending.operator.equalsIgnoreCase(operator) && pending.command.equals(cleanCommand);
+    }
+
+    private void pruneExpiredConfirmations(long now) {
+        Iterator<Map.Entry<String, PendingConfirmation>> it = pendingConfirmations.entrySet().iterator();
+        while (it.hasNext()) {
+            PendingConfirmation pc = it.next().getValue();
+            if (pc == null || now > pc.expiresAt) {
+                it.remove();
+            }
+        }
+        if (pendingConfirmations.size() >= MAX_PENDING_CONFIRMATIONS) {
+            pendingConfirmations.clear();
+        }
     }
 
     @SuppressWarnings("unchecked")
@@ -247,7 +300,8 @@ public final class ServerConsoleService {
                             byName.put(key, row);
                         }
                     }
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
                     // PlayerProfileCache lookup optional in unit-test or custom server setups
                 }
             }
@@ -377,11 +431,14 @@ public final class ServerConsoleService {
 
     private void loadPresets() {
         presets.clear();
-        if (presetsFile == null || !presetsFile.isFile()) {
+        if (presetsFile == null) {
             return;
         }
-        try (InputStreamReader r = new InputStreamReader(new FileInputStream(presetsFile), StandardCharsets.UTF_8)) {
-            List<CommandPreset> loaded = GSON.fromJson(r, new TypeToken<List<CommandPreset>>() {}.getType());
+        try {
+            List<CommandPreset> loaded = AtomicJsonStore.readJsonWithFallback(
+                presetsFile,
+                new TypeToken<List<CommandPreset>>() {}.getType(),
+                GSON);
             if (loaded != null) {
                 presets.addAll(loaded);
             }
@@ -397,19 +454,17 @@ public final class ServerConsoleService {
             return;
         }
         try {
-            File parent = presetsFile.getParentFile();
-            if (parent != null && !parent.exists()) {
-                parent.mkdirs();
-            }
-            try (OutputStreamWriter w = new OutputStreamWriter(
-                new FileOutputStream(presetsFile), StandardCharsets.UTF_8)) {
-                GSON.toJson(presets, w);
-            }
+            AtomicJsonStore.writeJsonAtomic(presetsFile, new ArrayList<CommandPreset>(presets), GSON, true);
         } catch (Exception e) {
             if (log != null) {
                 log.warn("[GridDeck] Failed to save console-presets.json", e);
             }
         }
+    }
+
+    private static String stripNamespace(String token) {
+        int colon = token.indexOf(':');
+        return colon >= 0 ? token.substring(colon + 1) : token;
     }
 
     private static String stripSlash(String cmd) {

@@ -7,25 +7,26 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
+import com.general000.griddeck.core.spi.AccessMode;
 import com.general000.griddeck.core.spi.ContractResult;
 import com.general000.griddeck.core.spi.ExecutionMode;
 import com.general000.griddeck.core.spi.GridDeckContext;
 import com.general000.griddeck.core.spi.GridDeckExtension;
+import com.general000.griddeck.core.util.JsonParams;
 import com.general000.griddeck.ext.dh.bridge.DhBridge;
 import com.general000.griddeck.ext.dh.bridge.DhReflectBridge;
 import com.general000.griddeck.ext.dh.service.DhOpsService;
-import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
 /**
  * {@code ext.dh} — Distant Horizons Server Ops &amp; 59-Dim SQLite Diagnostics Extension.
  * <p>
  * Auto-activates only when Forge mod {@code distanthorizons} is present (otherwise sleeps in
- * {@code WAITING_DEP} with zero tick cost). All RPCs are strictly OP-only and non-guest.
+ * {@code WAITING_DEP} with zero tick cost). All RPCs are strictly {@link AccessMode#ADMIN_OP}.
  */
 public final class DhExtension implements GridDeckExtension {
 
-    private static final String SQLITE_REFRESH_TASK_ID = "dh_sqlite_refresh";
+    public static final String SQLITE_REFRESH_TASK_ID = "dh_sqlite_refresh";
 
     private final DhBridge injectedBridge;
     private GridDeckContext ctx;
@@ -54,7 +55,7 @@ public final class DhExtension implements GridDeckExtension {
 
     @Override
     public String version() {
-        return "1.0.0";
+        return "2.6.0";
     }
 
     @Override
@@ -92,13 +93,14 @@ public final class DhExtension implements GridDeckExtension {
             this.bridge.getHealthDetail());
 
         final DhOpsService svc = new DhOpsService(ctx, this.bridge);
+        // Enable Core async worker synchronously in onEnable() so requests never leak onto ForkJoinPool.commonPool()
+        svc.setAsyncWorkerEnabled(true);
         this.opsService = svc;
 
         // Cooperative async worker on Core's shared daemon pool (zero raw threads, zero tick cost)
         ctx.scheduleAsync(SQLITE_REFRESH_TASK_ID, new Runnable() {
             @Override
             public void run() {
-                svc.setAsyncWorkerEnabled(true);
                 svc.runScheduledSqliteRefreshIfNeeded();
             }
         }, 500L);
@@ -120,29 +122,29 @@ public final class DhExtension implements GridDeckExtension {
 
         // ---- OP-Only WS RPC Handlers ----
 
-        ctx.registerHandler("overview", (sid, user, op, payload) ->
+        ctx.registerHandler("overview", AccessMode.ADMIN_OP, (sid, user, op, payload) ->
             svc.getOverview(sid, user, op));
 
-        ctx.registerHandler("sqlite", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            boolean force = boolVal(obj, "force", false);
+        ctx.registerHandler("sqlite", AccessMode.ADMIN_OP, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            boolean force = JsonParams.boolVal(obj, "force", false);
             return svc.getSqliteSummary(sid, user, op, force);
         });
 
-        ctx.registerHandler("pregen.start", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String dimension = str(obj, "dimension");
+        ctx.registerHandler("pregen.start", AccessMode.ADMIN_OP, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            String dimension = JsonParams.str(obj, "dimension");
             if (dimension == null) {
-                dimension = str(obj, "dim");
+                dimension = JsonParams.str(obj, "dim");
             }
             if (dimension == null) {
                 throw new IllegalArgumentException("pregen.start requires dimension, x, z, and chunkRadius");
             }
-            Integer x = optInt(obj, "x");
-            Integer z = optInt(obj, "z");
-            Integer chunkRadius = optInt(obj, "chunkRadius");
+            Integer x = JsonParams.optInt(obj, "x");
+            Integer z = JsonParams.optInt(obj, "z");
+            Integer chunkRadius = JsonParams.optInt(obj, "chunkRadius");
             if (chunkRadius == null) {
-                chunkRadius = optInt(obj, "radius");
+                chunkRadius = JsonParams.optInt(obj, "radius");
             }
             if (x == null || z == null || chunkRadius == null) {
                 throw new IllegalArgumentException("pregen.start requires integer x, z, and chunkRadius");
@@ -150,13 +152,13 @@ public final class DhExtension implements GridDeckExtension {
             return svc.startPregen(sid, user, op, dimension, x.intValue(), z.intValue(), chunkRadius.intValue());
         });
 
-        ctx.registerHandler("pregen.stop", (sid, user, op, payload) ->
+        ctx.registerHandler("pregen.stop", AccessMode.ADMIN_OP, (sid, user, op, payload) ->
             svc.stopPregen(sid, user, op));
 
-        ctx.registerHandler("config.set", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String key = str(obj, "key");
-            String value = str(obj, "value");
+        ctx.registerHandler("config.set", AccessMode.ADMIN_OP, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            String key = JsonParams.str(obj, "key");
+            String value = JsonParams.str(obj, "value");
             if (key == null || value == null) {
                 throw new IllegalArgumentException("config.set requires key and value");
             }
@@ -176,44 +178,5 @@ public final class DhExtension implements GridDeckExtension {
             this.opsService = null;
         }
         this.bridge = null;
-    }
-
-    // ---- JSON payload helpers ----
-
-    private static JsonObject asObj(JsonElement el) {
-        return (el != null && el.isJsonObject()) ? el.getAsJsonObject() : new JsonObject();
-    }
-
-    private static String str(JsonObject obj, String key) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) {
-            return null;
-        }
-        try {
-            return obj.get(key).getAsString();
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
-    private static boolean boolVal(JsonObject obj, String key, boolean def) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) {
-            return def;
-        }
-        try {
-            return obj.get(key).getAsBoolean();
-        } catch (Exception e) {
-            return def;
-        }
-    }
-
-    private static Integer optInt(JsonObject obj, String key) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) {
-            return null;
-        }
-        try {
-            return Integer.valueOf(obj.get(key).getAsInt());
-        } catch (Exception e) {
-            return null;
-        }
     }
 }

@@ -103,7 +103,8 @@ public final class FallbackGtWorldBridge implements GtWorldBridge {
             File saveRoot = DimensionManager.getCurrentSaveRootDirectory();
             if (saveRoot == null) return null;
             return new File(saveRoot, "data");
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return null;
         }
     }
@@ -113,7 +114,8 @@ public final class FallbackGtWorldBridge implements GtWorldBridge {
         WorldServer ws;
         try {
             ws = DimensionManager.getWorld(dim);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             ws = null;
         }
         if (ws == null || !ws.blockExists(x, y, z)) {
@@ -136,7 +138,9 @@ public final class FallbackGtWorldBridge implements GtWorldBridge {
             try {
                 String rn = GameData.getBlockRegistry().getNameForObject(block);
                 if (rn != null) regName = rn;
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
         }
         res.blockId = regName;
 
@@ -150,19 +154,23 @@ public final class FallbackGtWorldBridge implements GtWorldBridge {
                         displayName = stripColor(dn);
                     }
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
             if (displayName == null || displayName.trim().isEmpty()) {
                 try {
                     String ln = block.getLocalizedName();
                     if (ln != null && !ln.trim().isEmpty()) {
                         displayName = stripColor(ln);
                     }
-                } catch (Throwable ignored) {}
+                } catch (Throwable t) {
+                    if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+                }
             }
         }
 
         if (regName != null && !regName.isEmpty()) {
-            String iconKey = "item:" + regName + ":" + meta;
+            String iconKey = "item:" + regName + "@" + meta;
             res.iconKey = iconKey;
             if (assets != null) {
                 assets.registerIconDescriptor(iconKey, "item", regName, meta);
@@ -201,6 +209,7 @@ public final class FallbackGtWorldBridge implements GtWorldBridge {
         try {
             server = MinecraftServer.getServer();
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return GtActionResult.error("server_unavailable", "服务端当前未运行");
         }
         if (server == null || server.getConfigurationManager() == null) {
@@ -244,6 +253,7 @@ public final class FallbackGtWorldBridge implements GtWorldBridge {
             }
             return GtActionResult.ok("已传送至 D" + dim + " (" + x + ", " + y + ", " + z + ")");
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return GtActionResult.error("teleport_failed", "传送失败: " + t.getMessage());
         }
     }
@@ -253,11 +263,15 @@ public final class FallbackGtWorldBridge implements GtWorldBridge {
         try {
             Object v = te.getClass().getMethod("isActive").invoke(te);
             if (v instanceof Boolean) return ((Boolean) v).booleanValue();
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
         try {
             Object v = te.getClass().getMethod("isPowered").invoke(te);
             if (v instanceof Boolean) return ((Boolean) v).booleanValue();
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
         return true;
     }
 

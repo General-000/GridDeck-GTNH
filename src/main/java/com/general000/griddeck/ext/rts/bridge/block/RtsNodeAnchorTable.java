@@ -1,13 +1,6 @@
 package com.general000.griddeck.ext.rts.bridge.block;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.io.Reader;
-import java.io.Writer;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -23,6 +16,8 @@ import net.minecraftforge.common.DimensionManager;
 
 import org.apache.logging.log4j.Logger;
 
+import com.general000.griddeck.core.util.AtomicJsonStore;
+import com.general000.griddeck.ext.rts.service.RtsGeometry;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 
@@ -283,9 +278,31 @@ public final class RtsNodeAnchorTable {
 
     /**
      * Creates and persists a virtual coordinate RTS anchor (no physical BlockRtsNode required).
+     * Defaults to non-OP privileges (read-only / AE link only, no destructive mallet/tool modules).
      */
     public static PersistedNodeRecord createVirtualAnchor(
         String customName, int dim, int x, int y, int z, int tier, String ownerPlayer) {
+        return createVirtualAnchor(customName, dim, x, y, z, tier, ownerPlayer, false);
+    }
+
+    /**
+     * Creates and persists a virtual coordinate RTS anchor (no physical BlockRtsNode required).
+     * Validates Minecraft world coordinate bounds (±29,999,984) and restricts destructive control
+     * modules ({@code mallet}/{@code tool}) to OP-created virtual anchors.
+     */
+    public static PersistedNodeRecord createVirtualAnchor(
+        String customName, int dim, int x, int y, int z, int tier, String ownerPlayer, boolean isOp) {
+        if (!RtsGeometry.isValidWorldCoord(x, z)) {
+            throw new IllegalArgumentException(
+                "虚拟节点坐标超出 Minecraft 世界边界 (±" + RtsGeometry.MAX_WORLD_COORD + ")");
+        }
+        if (y < RtsGeometry.MIN_Y || y > RtsGeometry.MAX_Y) {
+            throw new IllegalArgumentException("虚拟节点 Y 坐标必须在 0..255 范围内");
+        }
+        String cleanOwner = ownerPlayer != null ? ownerPlayer.trim() : "";
+        if (!isOp && cleanOwner.isEmpty()) {
+            throw new SecurityException("非 OP 创建虚拟节点必须绑定有效的所有者身份");
+        }
         synchronized (SAVE_LOCK) {
             int virtCount = 0;
             for (PersistedNodeRecord existing : INDEX.values()) {
@@ -301,16 +318,19 @@ public final class RtsNodeAnchorTable {
             rec.anchorId = id;
             rec.dim = dim;
             rec.x = x;
-            rec.y = Math.max(0, Math.min(255, y));
+            rec.y = y;
             rec.z = z;
             rec.customName = (customName != null && !customName.trim().isEmpty())
                 ? (customName.trim().length() > 48 ? customName.trim().substring(0, 48) : customName.trim())
                 : "";
-            rec.ownerPlayer = ownerPlayer != null ? ownerPlayer.trim() : "";
+            rec.ownerPlayer = cleanOwner;
             rec.tier = Math.max(1, Math.min(3, tier > 0 ? tier : 2));
             rec.hasChunkLoader = false;
             rec.virtual = true;
-            rec.modules = new ArrayList<String>(Arrays.asList("mallet", "tool", "aelink"));
+            // Non-OP virtual anchors NEVER auto-receive destructive mallet/tool control modules
+            rec.modules = isOp
+                ? new ArrayList<String>(Arrays.asList("mallet", "tool", "aelink"))
+                : new ArrayList<String>(Collections.singletonList("aelink"));
             rec.updatedAt = System.currentTimeMillis();
             INDEX.put(id, rec);
             if (sessionActive) {
@@ -331,9 +351,12 @@ public final class RtsNodeAnchorTable {
         synchronized (SAVE_LOCK) {
             rec = INDEX.get(anchorId);
             if (rec == null || !rec.virtual) return false;
-            if (!isOp && rec.ownerPlayer != null && !rec.ownerPlayer.isEmpty()
-                && !rec.ownerPlayer.equalsIgnoreCase(callerUser)) {
-                throw new SecurityException("仅节点所有者 (" + rec.ownerPlayer + ") 或 OP 可重命名该虚拟节点");
+            boolean unownedOrDefault = DEFAULT_VIRTUAL_SPAWN_ID.equals(anchorId)
+                || rec.ownerPlayer == null || rec.ownerPlayer.trim().isEmpty();
+            boolean ownerMatches = !unownedOrDefault && callerUser != null
+                && rec.ownerPlayer.trim().equalsIgnoreCase(callerUser.trim());
+            if (!isOp && !ownerMatches) {
+                throw new SecurityException("仅节点所有者或 OP 可重命名该虚拟节点");
             }
             rec.customName = newName != null ? newName.trim() : "";
             rec.updatedAt = System.currentTimeMillis();
@@ -355,9 +378,12 @@ public final class RtsNodeAnchorTable {
         synchronized (SAVE_LOCK) {
             PersistedNodeRecord rec = INDEX.get(anchorId);
             if (rec == null || !rec.virtual) return false;
-            if (!isOp && rec.ownerPlayer != null && !rec.ownerPlayer.isEmpty()
-                && !rec.ownerPlayer.equalsIgnoreCase(callerUser)) {
-                throw new SecurityException("仅节点所有者 (" + rec.ownerPlayer + ") 或 OP 可删除该虚拟节点");
+            boolean unownedOrDefault = DEFAULT_VIRTUAL_SPAWN_ID.equals(anchorId)
+                || rec.ownerPlayer == null || rec.ownerPlayer.trim().isEmpty();
+            boolean ownerMatches = !unownedOrDefault && callerUser != null
+                && rec.ownerPlayer.trim().equalsIgnoreCase(callerUser.trim());
+            if (!isOp && !ownerMatches) {
+                throw new SecurityException("仅节点所有者或 OP 可删除该虚拟节点");
             }
             removed = INDEX.remove(anchorId);
             if (removed != null && sessionActive) {
@@ -445,6 +471,7 @@ public final class RtsNodeAnchorTable {
                 return new File(dataDir, "griddeck_rts_nodes.json");
             }
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (logger != null) {
                 logger.warn("[ext.rts] Failed to resolve world save directory for node index: {}", t.getMessage());
             }
@@ -454,9 +481,9 @@ public final class RtsNodeAnchorTable {
 
     private static void loadFromDisk() {
         File f = indexFile;
-        if (f == null || !f.isFile()) return;
-        try (Reader r = new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8)) {
-            IndexFilePayload payload = GSON.fromJson(r, IndexFilePayload.class);
+        if (f == null) return;
+        try {
+            IndexFilePayload payload = AtomicJsonStore.readJsonWithFallback(f, IndexFilePayload.class, GSON);
             if (payload != null && payload.nodes != null) {
                 for (PersistedNodeRecord rec : payload.nodes) {
                     if (rec == null || rec.anchorId == null || !rec.anchorId.startsWith(TileRtsNode.FIXED_PREFIX)) {
@@ -484,32 +511,11 @@ public final class RtsNodeAnchorTable {
         synchronized (SAVE_LOCK) {
             IndexFilePayload payload = new IndexFilePayload();
             payload.nodes = new ArrayList<PersistedNodeRecord>(INDEX.values());
-            File parent = f.getParentFile();
-            if (parent != null && !parent.exists()) parent.mkdirs();
-            File tmp = new File(parent, f.getName() + ".tmp");
-            try (Writer w = new OutputStreamWriter(new FileOutputStream(tmp), StandardCharsets.UTF_8)) {
-                GSON.toJson(payload, w);
+            try {
+                AtomicJsonStore.writeJsonAtomic(f, payload, GSON);
             } catch (Exception e) {
-                if (logger != null) logger.warn("[ext.rts] Failed to write node index tmp: {}", e.getMessage());
-                return;
+                if (logger != null) logger.warn("[ext.rts] Failed to write node index {}: {}", f.getPath(), e.getMessage());
             }
-            if (f.exists() && !f.delete()) {
-                writeDirect(f, payload);
-                tmp.delete();
-                return;
-            }
-            if (!tmp.renameTo(f)) {
-                writeDirect(f, payload);
-                tmp.delete();
-            }
-        }
-    }
-
-    private static void writeDirect(File f, IndexFilePayload payload) {
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(f), StandardCharsets.UTF_8)) {
-            GSON.toJson(payload, w);
-        } catch (Exception e) {
-            if (logger != null) logger.warn("[ext.rts] Failed to write node index {}: {}", f.getPath(), e.getMessage());
         }
     }
 }

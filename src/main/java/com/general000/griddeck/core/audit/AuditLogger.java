@@ -13,6 +13,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.apache.logging.log4j.Logger;
 
@@ -20,15 +24,17 @@ import com.google.gson.Gson;
 
 /**
  * Unified persistent append-only JSONL audit logger for GridDeck Core and extensions.
- * Persists events to {@code <configDir>/griddeck/audit/audit.jsonl} with automatic size rotation
- * (default 5 MiB per file, up to 3 rotated backups {@code .1}, {@code .2}, {@code .3}) and retains
- * a bounded 250-entry in-memory ring buffer for instant OP inspection.
+ *
+ * <p>Uses a bounded asynchronous single-thread daemon writer ({@code LinkedBlockingQueue(2048)}) so
+ * {@link #record} never blocks Netty EventLoop or Minecraft main-thread ticks on disk I/O, while
+ * preserving an instant-access 250-entry in-memory ring buffer and rotating at 5 MiB (up to 3 backups).
  */
 public final class AuditLogger {
 
     public static final long DEFAULT_MAX_FILE_BYTES = 5L * 1024L * 1024L;
     public static final int DEFAULT_MAX_BACKUPS = 3;
     public static final int RING_CAPACITY = 250;
+    public static final int ASYNC_QUEUE_CAPACITY = 2048;
 
     private static final Gson GSON = new Gson();
 
@@ -56,13 +62,30 @@ public final class AuditLogger {
         }
     }
 
+    private static final class WriteJob {
+        final AuditEntry entry;
+        final CountDownLatch flushLatch;
+        final boolean poison;
+
+        WriteJob(AuditEntry entry, CountDownLatch flushLatch, boolean poison) {
+            this.entry = entry;
+            this.flushLatch = flushLatch;
+            this.poison = poison;
+        }
+    }
+
     private final Logger log;
     private final long maxFileBytes;
     private final int maxBackups;
     private final Deque<AuditEntry> ring = new ArrayDeque<AuditEntry>(RING_CAPACITY);
+    private final LinkedBlockingQueue<WriteJob> writeQueue = new LinkedBlockingQueue<WriteJob>(ASYNC_QUEUE_CAPACITY);
+    private final AtomicLong droppedCount = new AtomicLong(0L);
+    private final Object fileLock = new Object();
 
-    private File auditDir;
-    private File auditFile;
+    private volatile File auditDir;
+    private volatile File auditFile;
+    private volatile boolean writerRunning = false;
+    private Thread writerThread;
 
     public AuditLogger(Logger log) {
         this(log, DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_BACKUPS);
@@ -78,15 +101,17 @@ public final class AuditLogger {
         if (configDir == null) {
             return;
         }
+        flush();
         this.auditDir = new File(new File(configDir, "griddeck"), "audit");
         if (!this.auditDir.exists()) {
             this.auditDir.mkdirs();
         }
         this.auditFile = new File(this.auditDir, "audit.jsonl");
         loadRecentTail();
+        ensureWriterStarted();
     }
 
-    public synchronized void record(String category, String actor, String ip, String action,
+    public void record(String category, String actor, String ip, String action,
         String target, String details, boolean ok) {
         AuditEntry entry = new AuditEntry();
         entry.ts = System.currentTimeMillis();
@@ -98,15 +123,27 @@ public final class AuditLogger {
         entry.details = sanitizeField(details, "", 512);
         entry.ok = ok;
 
-        ring.addFirst(entry);
-        while (ring.size() > RING_CAPACITY) {
-            ring.removeLast();
+        synchronized (ring) {
+            ring.addFirst(entry);
+            while (ring.size() > RING_CAPACITY) {
+                ring.removeLast();
+            }
         }
 
-        appendToFile(entry);
+        if (auditFile == null) {
+            return;
+        }
+        ensureWriterStarted();
+        if (!writeQueue.offer(new WriteJob(entry, null, false))) {
+            long dropped = droppedCount.incrementAndGet();
+            if (log != null && (dropped == 1L || (dropped % 100L) == 0L)) {
+                log.warn("[GridDeck] Audit log async queue full ({}); dropped {} entries",
+                    Integer.valueOf(ASYNC_QUEUE_CAPACITY), Long.valueOf(dropped));
+            }
+        }
     }
 
-    public synchronized List<Map<String, Object>> recent(int limit, String categoryFilter) {
+    public List<Map<String, Object>> recent(int limit, String categoryFilter) {
         int max = limit <= 0 ? 50 : Math.min(limit, RING_CAPACITY);
         String filter = null;
         if (categoryFilter != null) {
@@ -115,57 +152,192 @@ public final class AuditLogger {
                 filter = trimmed;
             }
         }
-        List<Map<String, Object>> out = new ArrayList<Map<String, Object>>(Math.min(max, ring.size()));
-        for (AuditEntry e : ring) {
-            if (filter != null && !filter.equals(e.category)) {
-                continue;
+        synchronized (ring) {
+            List<Map<String, Object>> out = new ArrayList<Map<String, Object>>(Math.min(max, ring.size()));
+            for (AuditEntry e : ring) {
+                if (filter != null && !filter.equals(e.category)) {
+                    continue;
+                }
+                out.add(e.toMap());
+                if (out.size() >= max) {
+                    break;
+                }
             }
-            out.add(e.toMap());
-            if (out.size() >= max) {
-                break;
-            }
+            return out;
         }
-        return out;
     }
 
-    public synchronized String getFilePath() {
-        return auditFile != null ? auditFile.getAbsolutePath() : "";
+    public String getFilePath() {
+        File f = auditFile;
+        return f != null ? f.getAbsolutePath() : "";
     }
 
-    public synchronized long getTotalBytes() {
-        if (auditFile == null) {
+    public long getTotalBytes() {
+        flush();
+        File main = auditFile;
+        if (main == null) {
             return 0L;
         }
-        long total = auditFile.isFile() ? auditFile.length() : 0L;
-        for (int i = 1; i <= maxBackups; i++) {
-            File backup = backupFile(i);
-            if (backup != null && backup.isFile()) {
-                total += backup.length();
+        synchronized (fileLock) {
+            long total = main.isFile() ? main.length() : 0L;
+            for (int i = 1; i <= maxBackups; i++) {
+                File backup = backupFile(i);
+                if (backup != null && backup.isFile()) {
+                    total += backup.length();
+                }
+            }
+            return total;
+        }
+    }
+
+    public long getDroppedCount() {
+        return droppedCount.get();
+    }
+
+    /**
+     * Waits until all currently queued audit entries have been written to disk (bounded 3s wait).
+     */
+    public void flush() {
+        if (!writerRunning) {
+            drainSyncFallback();
+            return;
+        }
+        CountDownLatch latch = new CountDownLatch(1);
+        WriteJob barrier = new WriteJob(null, latch, false);
+        try {
+            if (writeQueue.offer(barrier, 2, TimeUnit.SECONDS)) {
+                latch.await(3, TimeUnit.SECONDS);
+            } else {
+                drainSyncFallback();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Flushes pending audit entries and stops the background writer thread cleanly.
+     */
+    public synchronized void shutdown() {
+        if (!writerRunning) {
+            drainSyncFallback();
+            return;
+        }
+        CountDownLatch latch = new CountDownLatch(1);
+        WriteJob stop = new WriteJob(null, latch, true);
+        try {
+            writeQueue.put(stop);
+            latch.await(3, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        writerRunning = false;
+        if (writerThread != null) {
+            writerThread.interrupt();
+            try {
+                writerThread.join(1000L);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            writerThread = null;
+        }
+        drainSyncFallback();
+    }
+
+    private synchronized void ensureWriterStarted() {
+        if (writerRunning && writerThread != null && writerThread.isAlive()) {
+            return;
+        }
+        writerRunning = true;
+        writerThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                runWriterLoop();
+            }
+        }, "GridDeck-AuditWriter");
+        writerThread.setDaemon(true);
+        writerThread.start();
+    }
+
+    private void runWriterLoop() {
+        List<WriteJob> batch = new ArrayList<WriteJob>(64);
+        while (writerRunning || !writeQueue.isEmpty()) {
+            try {
+                WriteJob first = writeQueue.poll(500L, TimeUnit.MILLISECONDS);
+                if (first == null) {
+                    continue;
+                }
+                batch.clear();
+                batch.add(first);
+                writeQueue.drainTo(batch, 63);
+
+                boolean stopRequested = false;
+                for (int i = 0; i < batch.size(); i++) {
+                    WriteJob job = batch.get(i);
+                    if (job.entry != null) {
+                        appendToFile(job.entry);
+                    }
+                    if (job.flushLatch != null) {
+                        job.flushLatch.countDown();
+                    }
+                    if (job.poison) {
+                        stopRequested = true;
+                    }
+                }
+                if (stopRequested) {
+                    writerRunning = false;
+                    break;
+                }
+            } catch (InterruptedException e) {
+                if (!writerRunning) {
+                    break;
+                }
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+                if (log != null) {
+                    log.warn("[GridDeck] Audit writer loop error", t);
+                }
             }
         }
-        return total;
+        drainSyncFallback();
+    }
+
+    private void drainSyncFallback() {
+        WriteJob job;
+        while ((job = writeQueue.poll()) != null) {
+            if (job.entry != null) {
+                appendToFile(job.entry);
+            }
+            if (job.flushLatch != null) {
+                job.flushLatch.countDown();
+            }
+        }
     }
 
     private void appendToFile(AuditEntry entry) {
-        if (auditFile == null) {
+        File target = auditFile;
+        File dir = auditDir;
+        if (target == null) {
             return;
         }
-        try {
-            if (auditDir != null && !auditDir.exists()) {
-                auditDir.mkdirs();
-            }
-            byte[] lineBytes = (GSON.toJson(entry) + "\n").getBytes(StandardCharsets.UTF_8);
-            if (auditFile.isFile() && auditFile.length() > 0L
-                && auditFile.length() + lineBytes.length > maxFileBytes) {
-                rotateFiles();
-            }
-            try (FileOutputStream fos = new FileOutputStream(auditFile, true)) {
-                fos.write(lineBytes);
-                fos.flush();
-            }
-        } catch (Exception e) {
-            if (log != null) {
-                log.warn("[GridDeck] Failed to write audit log entry", e);
+        synchronized (fileLock) {
+            try {
+                if (dir != null && !dir.exists()) {
+                    dir.mkdirs();
+                }
+                byte[] lineBytes = (GSON.toJson(entry) + "\n").getBytes(StandardCharsets.UTF_8);
+                if (target.isFile() && target.length() > 0L
+                    && target.length() + lineBytes.length > maxFileBytes) {
+                    rotateFiles();
+                }
+                try (FileOutputStream fos = new FileOutputStream(target, true)) {
+                    fos.write(lineBytes);
+                    fos.flush();
+                }
+            } catch (Exception e) {
+                if (log != null) {
+                    log.warn("[GridDeck] Failed to write audit log entry", e);
+                }
             }
         }
     }
@@ -185,32 +357,37 @@ public final class AuditLogger {
                 src.renameTo(dst);
             }
         }
-        if (auditFile != null && auditFile.exists()) {
+        File target = auditFile;
+        if (target != null && target.exists()) {
             File first = backupFile(1);
             if (first != null) {
                 if (first.exists()) {
                     first.delete();
                 }
-                auditFile.renameTo(first);
+                target.renameTo(first);
             }
         }
     }
 
     private File backupFile(int index) {
-        if (auditDir == null) {
+        File dir = auditDir;
+        if (dir == null) {
             return null;
         }
-        return new File(auditDir, "audit.jsonl." + index);
+        return new File(dir, "audit.jsonl." + index);
     }
 
     private void loadRecentTail() {
-        ring.clear();
-        if (auditFile == null || !auditFile.isFile()) {
+        synchronized (ring) {
+            ring.clear();
+        }
+        File target = auditFile;
+        if (target == null || !target.isFile()) {
             return;
         }
         Deque<AuditEntry> tail = new ArrayDeque<AuditEntry>(RING_CAPACITY);
         try (BufferedReader br = new BufferedReader(
-            new InputStreamReader(new FileInputStream(auditFile), StandardCharsets.UTF_8))) {
+            new InputStreamReader(new FileInputStream(target), StandardCharsets.UTF_8))) {
             String line;
             while ((line = br.readLine()) != null) {
                 String trimmed = line.trim();
@@ -234,8 +411,10 @@ public final class AuditLogger {
                 log.debug("[GridDeck] Failed to load existing audit.jsonl tail", e);
             }
         }
-        for (AuditEntry e : tail) {
-            ring.addFirst(e);
+        synchronized (ring) {
+            for (AuditEntry e : tail) {
+                ring.addFirst(e);
+            }
         }
     }
 

@@ -6,17 +6,20 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 
 import com.general000.griddeck.core.spi.ContractRegistry;
 import com.general000.griddeck.core.spi.GridDeckContext;
+import com.general000.griddeck.core.spi.SessionQuery;
 import com.general000.griddeck.ext.gtsr.bridge.GtsrWorldBridge;
 import com.general000.griddeck.ext.gtsr.model.GtsrModels;
 
 /**
  * Pure-Java service layer for {@code ext.gtsr}: orchestrates main-thread world scans,
- * safe non-destructive mutations, audit recording, and debounced cluster alert emission.
+ * strict multiplayer read/write ownership isolation, safe non-destructive mutations,
+ * audit recording, and debounced cluster alert emission.
  */
 public final class GtsrTerminalService {
 
@@ -54,23 +57,65 @@ public final class GtsrTerminalService {
         };
     }
 
-    public Map<String, Object> getOverview() throws Exception {
+    public Map<String, Object> getOverview(String sessionId, String callerUser, boolean op) throws Exception {
         long t0 = System.nanoTime();
-        GtsrModels.GtsrOverviewSnapshot snap = ctx.runOnMainThread(() -> bridge.scanAll())
+        GtsrModels.GtsrOverviewSnapshot rawSnap = ctx.runOnMainThread(() -> bridge.scanAll())
             .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
-        if (snap == null) {
-            snap = new GtsrModels.GtsrOverviewSnapshot();
+        if (rawSnap == null) {
+            rawSnap = new GtsrModels.GtsrOverviewSnapshot();
         }
         long elapsedNs = System.nanoTime() - t0;
         ctx.recordStageTiming("snapshot", "gtsr.overview", elapsedNs);
+
+        // Emit cluster alerts on live scan (server-level monitoring)
+        for (int i = 0; i < rawSnap.clusters.size(); i++) {
+            GtsrModels.LogisticsClusterEntry c = rawSnap.clusters.get(i);
+            if (c != null && (c.steamShortage || c.lubeShortage || c.boostersFailed > 0)) {
+                maybeEmitClusterAlert(c);
+            }
+        }
+
+        List<GtsrModels.HubArrayEntry> hubs;
+        List<GtsrModels.DrillingHubEntry> drills;
+        List<GtsrModels.LogisticsClusterEntry> clusters;
+        List<GtsrModels.TcdsEntry> tcds;
+
+        if (op) {
+            hubs = rawSnap.hubs;
+            drills = rawSnap.drills;
+            clusters = rawSnap.clusters;
+            tcds = rawSnap.tcds;
+        } else {
+            String effectiveOwner = resolveEffectiveOwner(sessionId, callerUser);
+            hubs = new ArrayList<GtsrModels.HubArrayEntry>();
+            for (int i = 0; i < rawSnap.hubs.size(); i++) {
+                GtsrModels.HubArrayEntry h = rawSnap.hubs.get(i);
+                if (h != null && ownerMatches(effectiveOwner, h.owner)) hubs.add(h);
+            }
+            drills = new ArrayList<GtsrModels.DrillingHubEntry>();
+            for (int i = 0; i < rawSnap.drills.size(); i++) {
+                GtsrModels.DrillingHubEntry d = rawSnap.drills.get(i);
+                if (d != null && ownerMatches(effectiveOwner, d.owner)) drills.add(d);
+            }
+            clusters = new ArrayList<GtsrModels.LogisticsClusterEntry>();
+            for (int i = 0; i < rawSnap.clusters.size(); i++) {
+                GtsrModels.LogisticsClusterEntry c = rawSnap.clusters.get(i);
+                if (c != null && ownerMatches(effectiveOwner, c.owner)) clusters.add(c);
+            }
+            tcds = new ArrayList<GtsrModels.TcdsEntry>();
+            for (int i = 0; i < rawSnap.tcds.size(); i++) {
+                GtsrModels.TcdsEntry t = rawSnap.tcds.get(i);
+                if (t != null && ownerMatches(effectiveOwner, t.owner)) tcds.add(t);
+            }
+        }
 
         int steamHubs = 0;
         int waterHubs = 0;
         int boundNodes = 0;
         int warnings = 0;
 
-        for (int i = 0; i < snap.hubs.size(); i++) {
-            GtsrModels.HubArrayEntry h = snap.hubs.get(i);
+        for (int i = 0; i < hubs.size(); i++) {
+            GtsrModels.HubArrayEntry h = hubs.get(i);
             if (h == null) continue;
             if ("water".equalsIgnoreCase(h.kind)) {
                 waterHubs++;
@@ -81,8 +126,8 @@ public final class GtsrTerminalService {
                 boundNodes += h.boundNodes.size();
             }
         }
-        for (int i = 0; i < snap.drills.size(); i++) {
-            GtsrModels.DrillingHubEntry d = snap.drills.get(i);
+        for (int i = 0; i < drills.size(); i++) {
+            GtsrModels.DrillingHubEntry d = drills.get(i);
             if (d == null) continue;
             if (d.boundNodes != null) {
                 boundNodes += d.boundNodes.size();
@@ -91,48 +136,47 @@ public final class GtsrTerminalService {
                 warnings++;
             }
         }
-        for (int i = 0; i < snap.clusters.size(); i++) {
-            GtsrModels.LogisticsClusterEntry c = snap.clusters.get(i);
+        for (int i = 0; i < clusters.size(); i++) {
+            GtsrModels.LogisticsClusterEntry c = clusters.get(i);
             if (c == null) continue;
             if (c.steamShortage || c.lubeShortage || c.boostersFailed > 0) {
                 warnings++;
-                maybeEmitClusterAlert(c);
             }
         }
 
-        int totalControllers = snap.hubs.size() + snap.drills.size() + snap.clusters.size() + snap.tcds.size();
+        int totalControllers = hubs.size() + drills.size() + clusters.size() + tcds.size();
         ctx.recordCacheCount("gtsr_controllers", totalControllers);
 
         Map<String, Object> summary = new LinkedHashMap<String, Object>();
         summary.put("total", Integer.valueOf(totalControllers));
-        summary.put("hubs", Integer.valueOf(snap.hubs.size()));
+        summary.put("hubs", Integer.valueOf(hubs.size()));
         summary.put("steamHubs", Integer.valueOf(steamHubs));
         summary.put("waterHubs", Integer.valueOf(waterHubs));
-        summary.put("drills", Integer.valueOf(snap.drills.size()));
-        summary.put("clusters", Integer.valueOf(snap.clusters.size()));
-        summary.put("tcds", Integer.valueOf(snap.tcds.size()));
+        summary.put("drills", Integer.valueOf(drills.size()));
+        summary.put("clusters", Integer.valueOf(clusters.size()));
+        summary.put("tcds", Integer.valueOf(tcds.size()));
         summary.put("totalBoundNodes", Integer.valueOf(boundNodes));
         summary.put("warnings", Integer.valueOf(warnings));
 
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("ok", Boolean.TRUE);
-        out.put("gtsrAvailable", Boolean.valueOf(snap.gtsrAvailable));
-        out.put("version", snap.detectedVersion != null ? snap.detectedVersion : "not_loaded");
+        out.put("gtsrAvailable", Boolean.valueOf(rawSnap.gtsrAvailable));
+        out.put("version", rawSnap.detectedVersion != null ? rawSnap.detectedVersion : "not_loaded");
         out.put("timestamp", Long.valueOf(clockMs.getAsLong()));
-        out.put("scannedTileEntities", Integer.valueOf(snap.scannedTileEntities));
-        out.put("truncated", Boolean.valueOf(snap.truncated));
+        out.put("scannedTileEntities", Integer.valueOf(rawSnap.scannedTileEntities));
+        out.put("truncated", Boolean.valueOf(rawSnap.truncated));
         out.put("summary", summary);
-        out.put("hubs", snap.hubs);
-        out.put("drills", snap.drills);
-        out.put("clusters", snap.clusters);
-        out.put("tcds", snap.tcds);
+        out.put("hubs", hubs);
+        out.put("drills", drills);
+        out.put("clusters", clusters);
+        out.put("tcds", tcds);
         return out;
     }
 
     public Map<String, Object> performHubAction(int hubDim, int hubX, int hubY, int hubZ,
         int nodeDim, int nodeX, int nodeY, int nodeZ,
         String op, String name, Boolean outputMode, Long rate, Long capacity, Boolean auto,
-        String user) throws Exception {
+        String user, boolean isOp) throws Exception {
         validateY(hubY, "枢纽控制器");
         validateY(nodeY, "绑定节点");
         String normOp = normalizeOp(op);
@@ -176,15 +220,21 @@ public final class GtsrTerminalService {
         final String finalName = cleanName;
         final Long finalRate = cleanRate;
         final Long finalCap = cleanCap;
-        GtsrModels.GtsrActionResult res = ctx.runOnMainThread(
-            () -> bridge.performHubAction(hubDim, hubX, hubY, hubZ, nodeDim, nodeX, nodeY, nodeZ,
-                finalOp, finalName, outputMode, finalRate, finalCap, auto))
-            .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+        String coord = coordKey(hubDim, hubX, hubY, hubZ);
+
+        GtsrModels.GtsrActionResult res;
+        try {
+            res = unwrapMain(() -> bridge.performHubAction(
+                hubDim, hubX, hubY, hubZ, nodeDim, nodeX, nodeY, nodeZ,
+                finalOp, finalName, outputMode, finalRate, finalCap, auto, user, isOp));
+        } catch (SecurityException se) {
+            ctx.recordAudit("ext", safeActor(user), "gtsr.hub." + finalOp + ".denied", coord, detail + " [denied]");
+            throw se;
+        }
         if (res == null) {
             res = GtsrModels.GtsrActionResult.error("internal_error", "枢纽操作无返回结果");
         }
 
-        String coord = coordKey(hubDim, hubX, hubY, hubZ);
         String auditDetail = res.ok ? detail : (detail + " [failed:" + res.code + "]");
         ctx.recordAudit("ext", safeActor(user), "gtsr.hub." + finalOp, coord, auditDetail);
 
@@ -201,7 +251,7 @@ public final class GtsrTerminalService {
 
     public Map<String, Object> performDrillAction(int hubDim, int hubX, int hubY, int hubZ,
         int nodeDim, int nodeX, int nodeY, int nodeZ,
-        String op, Boolean active, String name, String user) throws Exception {
+        String op, Boolean active, String name, String user, boolean isOp) throws Exception {
         validateY(hubY, "钻井枢纽控制器");
         validateY(nodeY, "钻井节点");
         String normOp = normalizeOp(op);
@@ -225,15 +275,21 @@ public final class GtsrTerminalService {
 
         final String finalOp = normOp;
         final String finalName = cleanName;
-        GtsrModels.GtsrActionResult res = ctx.runOnMainThread(
-            () -> bridge.performDrillAction(hubDim, hubX, hubY, hubZ, nodeDim, nodeX, nodeY, nodeZ,
-                finalOp, active, finalName))
-            .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+        String coord = coordKey(hubDim, hubX, hubY, hubZ);
+
+        GtsrModels.GtsrActionResult res;
+        try {
+            res = unwrapMain(() -> bridge.performDrillAction(
+                hubDim, hubX, hubY, hubZ, nodeDim, nodeX, nodeY, nodeZ,
+                finalOp, active, finalName, user, isOp));
+        } catch (SecurityException se) {
+            ctx.recordAudit("ext", safeActor(user), "gtsr.drill." + finalOp + ".denied", coord, detail + " [denied]");
+            throw se;
+        }
         if (res == null) {
             res = GtsrModels.GtsrActionResult.error("internal_error", "钻井枢纽操作无返回结果");
         }
 
-        String coord = coordKey(hubDim, hubX, hubY, hubZ);
         String auditDetail = res.ok ? detail : (detail + " [failed:" + res.code + "]");
         ctx.recordAudit("ext", safeActor(user), "gtsr.drill." + finalOp, coord, auditDetail);
 
@@ -248,18 +304,24 @@ public final class GtsrTerminalService {
         return out;
     }
 
-    public Map<String, Object> setTcdsFlow(int dim, int x, int y, int z, int rawFlow, String user) throws Exception {
+    public Map<String, Object> setTcdsFlow(int dim, int x, int y, int z, int rawFlow, String user, boolean isOp)
+        throws Exception {
         validateY(y, "TCDS 控制器");
         final int clampedFlow = clampFlow(rawFlow);
-        GtsrModels.GtsrActionResult res = ctx.runOnMainThread(
-            () -> bridge.setTcdsFlow(dim, x, y, z, clampedFlow))
-            .get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+        String coord = coordKey(dim, x, y, z);
+        String detail = "flow=" + clampedFlow;
+
+        GtsrModels.GtsrActionResult res;
+        try {
+            res = unwrapMain(() -> bridge.setTcdsFlow(dim, x, y, z, clampedFlow, user, isOp));
+        } catch (SecurityException se) {
+            ctx.recordAudit("ext", safeActor(user), "gtsr.tcds.flow.denied", coord, detail + " [denied]");
+            throw se;
+        }
         if (res == null) {
             res = GtsrModels.GtsrActionResult.error("internal_error", "TCDS 流量设置无返回结果");
         }
 
-        String coord = coordKey(dim, x, y, z);
-        String detail = "flow=" + clampedFlow;
         ctx.recordAudit("ext", safeActor(user), "gtsr.tcds.flow", coord,
             res.ok ? detail : (detail + " [failed:" + res.code + "]"));
 
@@ -288,6 +350,36 @@ public final class GtsrTerminalService {
             return MAX_TCDS_FLOW;
         }
         return rawFlow;
+    }
+
+    private <T> T unwrapMain(java.util.concurrent.Callable<T> task) throws Exception {
+        try {
+            return ctx.runOnMainThread(task).get(MAIN_THREAD_TIMEOUT_SEC, TimeUnit.SECONDS);
+        } catch (ExecutionException ee) {
+            Throwable cause = ee.getCause();
+            if (cause instanceof SecurityException) {
+                throw (SecurityException) cause;
+            }
+            if (cause instanceof Exception) {
+                throw (Exception) cause;
+            }
+            throw new RuntimeException(cause != null ? cause.getMessage() : ee.getMessage(), cause);
+        }
+    }
+
+    private String resolveEffectiveOwner(String sessionId, String callerUser) {
+        SessionQuery sq = ctx != null ? ctx.sessions() : null;
+        if (sq != null && sessionId != null && sq.isGuest(sessionId)) {
+            String guestOwner = sq.getGuestOwner(sessionId);
+            return guestOwner != null ? guestOwner.trim() : "";
+        }
+        return callerUser != null ? callerUser.trim() : "";
+    }
+
+    private static boolean ownerMatches(String effectiveOwner, String resourceOwner) {
+        return effectiveOwner != null && !effectiveOwner.isEmpty()
+            && resourceOwner != null && !resourceOwner.trim().isEmpty()
+            && effectiveOwner.equalsIgnoreCase(resourceOwner.trim());
     }
 
     private void maybeEmitClusterAlert(GtsrModels.LogisticsClusterEntry c) {
@@ -339,9 +431,7 @@ public final class GtsrTerminalService {
 
         try {
             contracts.call(CONTRACT_ALERTS_EMIT, alertPayload, CONTRACT_TIMEOUT_MS);
-        } catch (Throwable ignored) {
-            // Best-effort alert emission must never break overview polling
-        }
+        } catch (Throwable ignored) {}
     }
 
     private static void validateY(int y, String label) {

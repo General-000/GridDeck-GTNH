@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -24,12 +25,15 @@ import com.general000.griddeck.core.host.ExtensionHost;
 /**
  * Zero-dependency real-time performance & tick phase probe for GridDeck Core.
  * Tracks real server TPS/MSPT, per-phase tick timings, snapshot collector durations,
- * and bounded snapshot cache entry counts without touching gameplay/mod classes.
+ * per-extension MSPT billing, and bounded snapshot cache entry counts without touching
+ * gameplay/mod classes. Periodic perf log writes are offloaded asynchronously with 5 MiB rotation.
  */
 public final class PerfDiagnosticsProbe {
 
     private static final int TICK_WINDOW = 100; // 5 seconds at 20 TPS
     private static final int STAGE_WINDOW = 120;
+    private static final long MAX_PERF_LOG_BYTES = 5L * 1024L * 1024L;
+    private static final int MAX_PERF_LOG_BACKUPS = 2;
 
     private static final class StageStats {
         final String name;
@@ -46,7 +50,7 @@ public final class PerfDiagnosticsProbe {
         }
 
         synchronized void record(double ms, long nowMs) {
-            if (ms < 0.0D) {
+            if (ms < 0.0D || !Double.isFinite(ms)) {
                 ms = 0.0D;
             }
             lastMs = ms;
@@ -91,7 +95,7 @@ public final class PerfDiagnosticsProbe {
         long overBudgetCount = 0L;
 
         synchronized void record(double ms, boolean overBudget) {
-            if (ms < 0.0D) {
+            if (ms < 0.0D || !Double.isFinite(ms)) {
                 ms = 0.0D;
             }
             lastMs = ms;
@@ -129,7 +133,7 @@ public final class PerfDiagnosticsProbe {
         }
     }
 
-    private final long startedAtMs = System.currentTimeMillis();
+    private volatile long startedAtMs = System.currentTimeMillis();
     private final double[] tickDurationRing = new double[TICK_WINDOW];
     private final long[] tickIntervalRing = new long[TICK_WINDOW];
     private int tickCursor = 0;
@@ -144,11 +148,15 @@ public final class PerfDiagnosticsProbe {
     private final Map<String, ExtTickStats> extTickStats = new ConcurrentHashMap<String, ExtTickStats>();
     private final Map<String, Integer> cacheCounts = new ConcurrentHashMap<String, Integer>();
 
+    private final Object perfLogLock = new Object();
     private volatile File perfLogFile;
-    private volatile long lastPerfLogWriteMs = 0L;
+    private final AtomicLong lastPerfLogWriteMs = new AtomicLong(0L);
 
     public PerfDiagnosticsProbe() {
-        // Pre-seed core tick stage rows so diagnostics table is immediately structured
+        seedCoreTickStages();
+    }
+
+    private void seedCoreTickStages() {
         tickStages.put("serverTasks", new StageStats("serverTasks"));
         tickStages.put("snapshotScheduler", new StageStats("snapshotScheduler"));
         tickStages.put("metrics", new StageStats("metrics"));
@@ -162,6 +170,21 @@ public final class PerfDiagnosticsProbe {
         File root = configDir.getParentFile() != null ? configDir.getParentFile() : configDir;
         File logDir = new File(new File(root, "logs"), "griddeck");
         this.perfLogFile = new File(logDir, "perf-diagnostics.log");
+    }
+
+    public synchronized void resetForServerStop() {
+        startedAtMs = System.currentTimeMillis();
+        tickCursor = 0;
+        tickFilled = 0;
+        lastTickStartNs = 0L;
+        prevTickEndNs = 0L;
+        totalTicks.set(0L);
+        lastTickTasks.set(0);
+        tickStages.clear();
+        snapshotStages.clear();
+        extTickStats.clear();
+        cacheCounts.clear();
+        seedCoreTickStages();
     }
 
     public void onServerTickStart() {
@@ -358,39 +381,98 @@ public final class PerfDiagnosticsProbe {
     }
 
     /**
-     * Periodically appends a compact one-line summary to logs/griddeck/perf-diagnostics.log when enabled.
+     * Periodically appends a compact one-line summary to {@code logs/griddeck/perf-diagnostics.log}
+     * with automatic 5 MiB size rotation, offloading disk I/O to {@code asyncExecutor} when supplied.
      */
     public void maybeWritePerfLog(boolean enabled, int queueDepth, int activeNetworks) {
-        if (!enabled || perfLogFile == null) {
+        maybeWritePerfLog(enabled, queueDepth, activeNetworks, null);
+    }
+
+    public void maybeWritePerfLog(boolean enabled, int queueDepth, int activeNetworks, Executor asyncExecutor) {
+        final File target = perfLogFile;
+        if (!enabled || target == null) {
             return;
         }
-        long now = System.currentTimeMillis();
-        if (now - lastPerfLogWriteMs < 60_000L) {
+        final long now = System.currentTimeMillis();
+        long prev = lastPerfLogWriteMs.get();
+        if (now - prev < 60_000L) {
             return;
         }
-        lastPerfLogWriteMs = now;
-        try {
-            File parent = perfLogFile.getParentFile();
-            if (parent != null && !parent.exists()) {
-                parent.mkdirs();
-            }
-            String ts = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(new Date(now));
-            String line = String.format(Locale.ROOT,
-                "[%s] TPS=%.1f MSPT=%.2fms queue=%d tasks=%d nets=%d cache=%d%n",
-                ts,
-                Double.valueOf(getCurrentTps()),
-                Double.valueOf(getCurrentMspt()),
-                Integer.valueOf(queueDepth),
-                Integer.valueOf(lastTickTasks.get()),
-                Integer.valueOf(activeNetworks),
-                Integer.valueOf(getTotalSnapshotCacheEntries()));
-            try (OutputStreamWriter w = new OutputStreamWriter(
-                new FileOutputStream(perfLogFile, true), StandardCharsets.UTF_8)) {
-                w.write(line);
-            }
-        } catch (Exception ignored) {
-            // Never fail server tick because of optional perf logging
+        if (!lastPerfLogWriteMs.compareAndSet(prev, now)) {
+            return;
         }
+
+        final String ts = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(new Date(now));
+        final String line = String.format(Locale.ROOT,
+            "[%s] TPS=%.1f MSPT=%.2fms queue=%d tasks=%d nets=%d cache=%d%n",
+            ts,
+            Double.valueOf(getCurrentTps()),
+            Double.valueOf(getCurrentMspt()),
+            Integer.valueOf(queueDepth),
+            Integer.valueOf(lastTickTasks.get()),
+            Integer.valueOf(activeNetworks),
+            Integer.valueOf(getTotalSnapshotCacheEntries()));
+
+        Runnable writerTask = new Runnable() {
+            @Override
+            public void run() {
+                writePerfLogLine(target, line);
+            }
+        };
+
+        if (asyncExecutor != null) {
+            try {
+                asyncExecutor.execute(writerTask);
+                return;
+            } catch (Throwable ignoredRejected) {
+                // Scheduler shutting down — skip optional log line rather than blocking main thread
+                return;
+            }
+        }
+        writerTask.run();
+    }
+
+    private void writePerfLogLine(File target, String line) {
+        synchronized (perfLogLock) {
+            try {
+                File parent = target.getParentFile();
+                if (parent != null && !parent.exists()) {
+                    parent.mkdirs();
+                }
+                byte[] bytes = line.getBytes(StandardCharsets.UTF_8);
+                if (target.isFile() && target.length() + bytes.length > MAX_PERF_LOG_BYTES) {
+                    rotatePerfLog(target);
+                }
+                try (OutputStreamWriter w = new OutputStreamWriter(
+                    new FileOutputStream(target, true), StandardCharsets.UTF_8)) {
+                    w.write(line);
+                }
+            } catch (Exception ignored) {
+                // Never fail server tick because of optional perf logging
+            }
+        }
+    }
+
+    private static void rotatePerfLog(File target) {
+        File parent = target.getParentFile();
+        String name = target.getName();
+        File oldest = new File(parent, name + "." + MAX_PERF_LOG_BACKUPS);
+        if (oldest.exists()) {
+            oldest.delete();
+        }
+        for (int i = MAX_PERF_LOG_BACKUPS - 1; i >= 1; i--) {
+            File src = new File(parent, name + "." + i);
+            File dst = new File(parent, name + "." + (i + 1));
+            if (src.exists()) {
+                if (dst.exists()) dst.delete();
+                src.renameTo(dst);
+            }
+        }
+        File first = new File(parent, name + ".1");
+        if (first.exists()) {
+            first.delete();
+        }
+        target.renameTo(first);
     }
 
     private static List<StageStats> sortedStages(Map<String, StageStats> map) {

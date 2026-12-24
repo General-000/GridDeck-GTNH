@@ -5,6 +5,8 @@ import java.lang.reflect.Method;
 
 import org.apache.logging.log4j.Logger;
 
+import com.general000.griddeck.core.util.ExtReflectUtil;
+
 /**
  * Startup-cached reflection probe for GregTech 5 Unofficial (GTNH 2.9.0+).
  * Caches every class, method, and field handle once during {@code onEnable()} so runtime inspection incurs
@@ -227,44 +229,18 @@ public final class GtApiProbe {
     }
 
     private static Class<?> loadClass(String name) {
-        try {
-            return Class.forName(name);
-        } catch (Throwable ignored) {
-            return null;
-        }
+        return ExtReflectUtil.loadClass(name);
     }
 
     private static Method findMethod(Class<?> primary, Class<?> fallback, String name, Class<?>... params) {
-        if (primary != null) {
-            try {
-                Method m = primary.getMethod(name, params);
-                m.setAccessible(true);
-                return m;
-            } catch (Throwable ignored) {}
+        Method m = primary != null ? ExtReflectUtil.findMethod(primary, name, params) : null;
+        if (m != null) {
+            return m;
         }
-        if (fallback != null) {
-            try {
-                Method m = fallback.getMethod(name, params);
-                m.setAccessible(true);
-                return m;
-            } catch (Throwable ignored) {}
-        }
-        return null;
+        return fallback != null ? ExtReflectUtil.findMethod(fallback, name, params) : null;
     }
 
     private static Field findField(Class<?> cls, String name) {
-        if (cls == null) return null;
-        try {
-            Field f = cls.getField(name);
-            f.setAccessible(true);
-            return f;
-        } catch (Throwable ignored) {}
-        try {
-            Field f = cls.getDeclaredField(name);
-            f.setAccessible(true);
-            return f;
-        } catch (Throwable ignored) {
-            return null;
-        }
+        return ExtReflectUtil.findField(cls, name);
     }
 }

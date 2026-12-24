@@ -176,10 +176,11 @@ public final class PlannerServicesUnitTest {
 
         PlannerExtension ext = new PlannerExtension();
         Assert.assertEquals("planner", ext.id());
-        Assert.assertEquals("2.0.0-alpha.3", ext.version());
+        Assert.assertEquals("2.6.0", ext.version());
         Assert.assertEquals(3, ext.minCoreApi());
         Assert.assertEquals(Collections.singleton("planner.board"), ext.providedPanels());
         Assert.assertTrue(ext.optional().contains("ae.storage.query.v1"));
+        Assert.assertTrue(ext.optional().contains("ae.storage.query_batch.v1"));
 
         ext.onEnable(ctx);
 
@@ -220,16 +221,35 @@ public final class PlannerServicesUnitTest {
         Map<String, Object> listReq = new LinkedHashMap<String, Object>();
         listReq.put("action", "list");
         listReq.put("group", "任务目标");
+        listReq.put("actor", "AI_Assistant");
         ContractResult rList = manageHandler.handle(listReq).get();
         Assert.assertTrue(rList.isOk());
         List<Map<String, Object>> listedPlans = (List<Map<String, Object>>) ((Map<String, Object>) rList.getData()).get("plans");
         Assert.assertEquals(1, listedPlans.size());
         Assert.assertEquals(50.0D, ((Number) listedPlans.get(0).get("progressPct")).doubleValue(), 0.01D);
 
-        // 3. Contract action: complete
+        // 2b. Default isOp=false must DENY another actor deleting or completing AI_Assistant's plan
+        Map<String, Object> evilComplete = new LinkedHashMap<String, Object>();
+        evilComplete.put("action", "complete");
+        evilComplete.put("id", planId);
+        evilComplete.put("actor", "Mallory");
+        ContractResult rEvilComplete = manageHandler.handle(evilComplete).get();
+        Assert.assertFalse(rEvilComplete.isOk());
+        Assert.assertEquals("forbidden", rEvilComplete.getErrorCode());
+
+        Map<String, Object> evilDelete = new LinkedHashMap<String, Object>();
+        evilDelete.put("action", "delete");
+        evilDelete.put("id", planId);
+        evilDelete.put("actor", "Mallory");
+        ContractResult rEvilDelete = manageHandler.handle(evilDelete).get();
+        Assert.assertFalse(rEvilDelete.isOk());
+        Assert.assertEquals("forbidden", rEvilDelete.getErrorCode());
+
+        // 3. Contract action: complete (by owner)
         Map<String, Object> completeReq = new LinkedHashMap<String, Object>();
         completeReq.put("action", "complete");
         completeReq.put("id", planId);
+        completeReq.put("actor", "AI_Assistant");
         ContractResult rComplete = manageHandler.handle(completeReq).get();
         Assert.assertTrue(rComplete.isOk());
         Assert.assertEquals(Boolean.TRUE, ((Map<String, Object>) rComplete.getData()).get("done"));
@@ -240,10 +260,11 @@ public final class PlannerServicesUnitTest {
         Assert.assertEquals(Integer.valueOf(1), ((Map<String, Object>) rRefresh.getData()).get("plans"));
         Assert.assertEquals(Integer.valueOf(1), ((Map<String, Object>) rRefresh.getData()).get("done"));
 
-        // 5. Contract action: delete
+        // 5. Contract action: delete (by owner)
         Map<String, Object> deleteReq = new LinkedHashMap<String, Object>();
         deleteReq.put("action", "delete");
         deleteReq.put("id", planId);
+        deleteReq.put("actor", "AI_Assistant");
         ContractResult rDelete = manageHandler.handle(deleteReq).get();
         Assert.assertTrue(rDelete.isOk());
         Assert.assertEquals(Boolean.TRUE, ((Map<String, Object>) rDelete.getData()).get("deleted"));
@@ -277,6 +298,68 @@ public final class PlannerServicesUnitTest {
         Assert.assertTrue("Creating more than MAX_PLANS must fail", threw);
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testStrictOwnershipIsolationAndBatchAeQuery() throws Exception {
+        File dir = tmp.newFolder("planner-isolation");
+        MockContext ctx = new MockContext(dir);
+        ctx.aeAvailable = true;
+        ctx.aeBatchAvailable = true;
+        ctx.aeStock.put("item:minecraft:iron_ingot@0", Long.valueOf(500L));
+        ctx.aeStock.put("item:minecraft:gold_ingot@0", Long.valueOf(100L));
+
+        PlannerService svc = new PlannerService(ctx);
+        List<PlanTarget> aliceTargets = new ArrayList<PlanTarget>();
+        aliceTargets.add(new PlanTarget("", "item:minecraft:iron_ingot@0", "Iron", 1000L, false));
+        aliceTargets.add(new PlanTarget("", "item:minecraft:gold_ingot@0", "Gold", 200L, false));
+        Map<String, Object> pAlice = (Map<String, Object>) svc.createPlan("Alice Plan", "G1", "", "high", aliceTargets, "Alice").get("plan");
+        String aliceId = String.valueOf(pAlice.get("id"));
+        String aliceTgtId = String.valueOf(((List<Map<String, Object>>) pAlice.get("targets")).get(0).get("id"));
+
+        Map<String, Object> pBob = (Map<String, Object>) svc.createPlan("Bob Plan", "G2", "", "normal", null, "Bob").get("plan");
+        String bobId = String.valueOf(pBob.get("id"));
+        Map<String, Object> pUnowned = (Map<String, Object>) svc.createPlan("Server Unowned", "G3", "", "low", null, "").get("plan");
+        String unownedId = String.valueOf(pUnowned.get("id"));
+
+        // Alice sees ONLY her own plan and uses batch AE query (1 batch call, 0 single calls)
+        Map<String, Object> aliceList = svc.listPlans("b1", null, null, "Alice", false, "OWNER", "");
+        Assert.assertEquals(Integer.valueOf(1), aliceList.get("total"));
+        Assert.assertEquals(1, ((List<?>) aliceList.get("plans")).size());
+        Assert.assertEquals(1, ctx.aeBatchCalls.get());
+        Assert.assertEquals(0, ctx.aeQueryCalls.get());
+
+        // GUEST scoped to Alice sees Alice's plan only
+        Map<String, Object> guestList = svc.listPlans("b1", null, null, "guest@Alice", false, "GUEST", "Alice");
+        Assert.assertEquals(Integer.valueOf(1), guestList.get("total"));
+
+        // OP sees all 3 plans (including unowned)
+        Map<String, Object> opList = svc.listPlans("b1", null, null, "Admin", true, "OP", "");
+        Assert.assertEquals(Integer.valueOf(3), opList.get("total"));
+
+        // Bob CANNOT update, toggle, addTarget, removeTarget, or delete Alice's plan OR unowned plan
+        assertForbidden(() -> svc.updatePlan(aliceId, "Hacked", null, null, null, null, null, "Bob", false));
+        assertForbidden(() -> svc.togglePlan(aliceId, Boolean.TRUE, "Bob", false));
+        assertForbidden(() -> svc.addTarget(aliceId, "item:minecraft:dirt@0", "Dirt", "", 10L, false, "Bob", false));
+        assertForbidden(() -> svc.removeTarget(aliceId, aliceTgtId, "Bob", false));
+        assertForbidden(() -> svc.deletePlan(aliceId, "Bob", false));
+        assertForbidden(() -> svc.updatePlan(unownedId, "Hacked", null, null, null, null, null, "Bob", false));
+        assertForbidden(() -> svc.deletePlan(unownedId, "Bob", false));
+
+        // Bob CAN update his own plan
+        Map<String, Object> bobUpdated = svc.updatePlan(bobId, "Bob Plan v2", null, null, null, null, null, "Bob", false);
+        Assert.assertEquals(Boolean.TRUE, bobUpdated.get("ok"));
+    }
+
+    private static void assertForbidden(Runnable r) {
+        boolean denied = false;
+        try {
+            r.run();
+        } catch (SecurityException se) {
+            denied = true;
+        }
+        Assert.assertTrue("Cross-player / unowned mutation must throw SecurityException", denied);
+    }
+
     private static final class MockContext implements GridDeckContext {
 
         final File dir;
@@ -286,7 +369,9 @@ public final class PlannerServicesUnitTest {
         final Map<String, Integer> cacheCounts = new LinkedHashMap<String, Integer>();
         final Map<String, Long> aeStock = new LinkedHashMap<String, Long>();
         final AtomicInteger aeQueryCalls = new AtomicInteger(0);
+        final AtomicInteger aeBatchCalls = new AtomicInteger(0);
         boolean aeAvailable = false;
+        boolean aeBatchAvailable = false;
 
         MockContext(File dir) {
             this.dir = dir;
@@ -317,11 +402,31 @@ public final class PlannerServicesUnitTest {
 
                 @Override
                 public boolean isAvailable(String contractKey) {
+                    if (aeBatchAvailable && PlannerService.CONTRACT_AE_STORAGE_BATCH.equals(contractKey)) return true;
                     return aeAvailable && PlannerService.CONTRACT_AE_STORAGE.equals(contractKey);
                 }
 
                 @Override
                 public CompletableFuture<ContractResult> call(String contractKey, Object payload, long timeoutMs) {
+                    if (aeBatchAvailable && PlannerService.CONTRACT_AE_STORAGE_BATCH.equals(contractKey)) {
+                        aeBatchCalls.incrementAndGet();
+                        Map<String, Object> results = new LinkedHashMap<String, Object>();
+                        if (payload instanceof Map && ((Map<?, ?>) payload).get("keys") instanceof List) {
+                            List<?> keys = (List<?>) ((Map<?, ?>) payload).get("keys");
+                            for (Object ko : keys) {
+                                String key = String.valueOf(ko);
+                                Long cnt = aeStock.get(key);
+                                Map<String, Object> entry = new LinkedHashMap<String, Object>();
+                                entry.put("found", Boolean.valueOf(cnt != null));
+                                entry.put("count", Long.valueOf(cnt != null ? cnt.longValue() : 0L));
+                                entry.put("craftable", Boolean.valueOf(cnt != null));
+                                entry.put("displayName", key);
+                                results.put(key, entry);
+                            }
+                        }
+                        return CompletableFuture.completedFuture(
+                            ContractResult.ok(Collections.singletonMap("results", results)));
+                    }
                     if (aeAvailable && PlannerService.CONTRACT_AE_STORAGE.equals(contractKey)) {
                         aeQueryCalls.incrementAndGet();
                         String key = null;

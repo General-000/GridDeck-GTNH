@@ -29,6 +29,7 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import com.general000.griddeck.core.spi.AccessMode;
 import com.general000.griddeck.core.spi.AssetRegistry;
 import com.general000.griddeck.core.spi.BinaryMessageHandler;
 import com.general000.griddeck.core.spi.ContractHandler;
@@ -44,6 +45,7 @@ import com.general000.griddeck.core.spi.TickSliceJob;
 import com.general000.griddeck.core.spi.TierLevel;
 import com.general000.griddeck.core.spi.TierRegistry;
 import com.general000.griddeck.core.spi.TopicActivityListener;
+import com.general000.griddeck.core.util.OutboundUrlGuard;
 import com.general000.griddeck.ext.alerts.model.AlertRecord;
 import com.general000.griddeck.ext.alerts.service.AlertEngineService;
 import com.general000.griddeck.ext.alerts.service.WebhookDispatcher;
@@ -204,12 +206,13 @@ public final class AlertsServicesUnitTest {
         svc.saveRule("rule_gt_issue", "GT 机器维护告警", "gt_machine_issues", "eq",
             Double.valueOf(2.0D), "error", Integer.valueOf(100), Boolean.TRUE);
 
-        // Now trigger ALL 6 metrics simultaneously!
+        // Now trigger ALL 6 metrics simultaneously (including gt.machines.summary.v1)!
         ctx.tps = 13.5D; // < 16.0 (lt)
         ctx.mspt = 52.0D; // > 45.0 (gt)
         ctx.lscCount = 1;
         ctx.lscFillPct = 12.0D; // < 20.0 (lt)
-        ctx.gtMachineIssues = Integer.valueOf(2); // == 2.0 (eq)
+        ctx.gtMachinesSummaryAvailable = true;
+        ctx.gtMachineIssues = Integer.valueOf(2); // == 2.0 (eq) via gt.machines.summary.v1
         ctx.aeAvailable = true;
         ctx.aePowerUsage = 1000.0D; // >= 1000.0 (gte)
         Map<String, Object> onlineDrone1 = new LinkedHashMap<String, Object>();
@@ -326,27 +329,39 @@ public final class AlertsServicesUnitTest {
 
     @Test
     public void testWebhookUrlValidationSecretMaskingAndOpPermissions() throws Exception {
-        // URL validation allowlist / denylist
-        Assert.assertTrue(WebhookDispatcher.isValidWebhookUrl("https://discord.com/api/webhooks/123/secretToken"));
-        Assert.assertTrue(WebhookDispatcher.isValidWebhookUrl("https://open.feishu.cn/open-apis/bot/v2/hook/abc"));
-        Assert.assertTrue(WebhookDispatcher.isValidWebhookUrl("http://127.0.0.1:8080/webhook"));
-        Assert.assertTrue(WebhookDispatcher.isValidWebhookUrl("http://localhost:3000/hook"));
-        Assert.assertTrue(WebhookDispatcher.isValidWebhookUrl("http://[::1]:9000/hook"));
+        OutboundUrlGuard.DnsResolver dns = deterministicDns();
 
-        Assert.assertFalse(WebhookDispatcher.isValidWebhookUrl("http://example.com/webhook"));
-        Assert.assertFalse(WebhookDispatcher.isValidWebhookUrl("http://192.168.1.50:8080/hook"));
-        Assert.assertFalse(WebhookDispatcher.isValidWebhookUrl("http://localhost.evil.com/hook"));
-        Assert.assertFalse(WebhookDispatcher.isValidWebhookUrl("http://127.0.0.1@evil.com/hook"));
-        Assert.assertFalse(WebhookDispatcher.isValidWebhookUrl("ftp://127.0.0.1/hook"));
-        Assert.assertFalse(WebhookDispatcher.isValidWebhookUrl("file:///etc/passwd"));
-        Assert.assertFalse(WebhookDispatcher.isValidWebhookUrl("https://"));
-        Assert.assertFalse(WebhookDispatcher.isValidWebhookUrl(""));
-        Assert.assertFalse(WebhookDispatcher.isValidWebhookUrl(null));
+        // Public HTTPS URLs pass
+        Assert.assertNotNull(WebhookDispatcher.validateWebhookUrl(
+            "https://discord.com/api/webhooks/123/secretToken", Collections.<String>emptyList(), 8090, dns));
+        Assert.assertNotNull(WebhookDispatcher.validateWebhookUrl(
+            "https://open.feishu.cn/open-apis/bot/v2/hook/abc", Collections.<String>emptyList(), 8090, dns));
+
+        // SSRF Guard MUST block loopback, private RFC1918, cloud metadata, DNS rebinding, plaintext HTTP by default
+        assertUrlBlocked("http://127.0.0.1:8080/webhook", Collections.<String>emptyList(), 8090, dns);
+        assertUrlBlocked("http://localhost:3000/hook", Collections.<String>emptyList(), 8090, dns);
+        assertUrlBlocked("http://[::1]:9000/hook", Collections.<String>emptyList(), 8090, dns);
+        assertUrlBlocked("https://169.254.169.254/latest/meta-data/", Collections.<String>emptyList(), 8090, dns);
+        assertUrlBlocked("https://10.0.0.5/hook", Collections.<String>emptyList(), 8090, dns);
+        assertUrlBlocked("https://rebind.evil.test/hook", Collections.<String>emptyList(), 8090, dns);
+        assertUrlBlocked("http://example.com/webhook", Collections.<String>emptyList(), 8090, dns);
+        assertUrlBlocked("http://192.168.1.50:8080/hook", Collections.<String>emptyList(), 8090, dns);
+        assertUrlBlocked("http://127.0.0.1@evil.com/hook", Collections.<String>emptyList(), 8090, dns);
+        assertUrlBlocked("ftp://127.0.0.1/hook", Collections.<String>emptyList(), 8090, dns);
+        assertUrlBlocked("file:///etc/passwd", Collections.<String>emptyList(), 8090, dns);
+        assertUrlBlocked("https://", Collections.<String>emptyList(), 8090, dns);
+        assertUrlBlocked("", Collections.<String>emptyList(), 8090, dns);
+        assertUrlBlocked(null, Collections.<String>emptyList(), 8090, dns);
+
+        // Allowlisted loopback port passes, while GridDeck's own self-port remains blocked unless exact-port allowlisted
+        Assert.assertNotNull(WebhookDispatcher.validateWebhookUrl(
+            "http://127.0.0.1:8080/webhook", Collections.singletonList("127.0.0.1:8080"), 8090, dns));
+        assertUrlBlocked("http://127.0.0.1:8090/webhook", Collections.singletonList("127.0.0.1"), 8090, dns);
 
         File dir = tmp.newFolder("alerts-channels");
         MockContext ctx = new MockContext(dir);
         MockWebhookDispatcher wh = new MockWebhookDispatcher();
-        AlertEngineService svc = new AlertEngineService(ctx, wh, System::currentTimeMillis);
+        AlertEngineService svc = new AlertEngineService(ctx, wh, System::currentTimeMillis, dns);
 
         String rawUrl = "https://discord.com/api/webhooks/999/SuperSecret9876";
 
@@ -370,12 +385,21 @@ public final class AlertsServicesUnitTest {
         }
         Assert.assertTrue("Non-OP clearing webhookUrl must throw SecurityException", nonOpClearDenied);
 
-        // OP attempting insecure plaintext external URL -> IllegalArgumentException
+        // Non-OP trying to toggle even non-URL channel fields MUST ALSO be denied!
+        boolean nonOpToggleDenied = false;
+        try {
+            svc.saveChannelConfig(Boolean.FALSE, null, null, null, null, null, "", Boolean.FALSE, false);
+        } catch (SecurityException se) {
+            nonOpToggleDenied = true;
+        }
+        Assert.assertTrue("Non-OP toggling any channel config field must throw SecurityException", nonOpToggleDenied);
+
+        // OP attempting insecure plaintext external URL -> blocked
         boolean badUrlRejected = false;
         try {
             svc.saveChannelConfig(Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, Boolean.TRUE,
                 "generic", "warn", "http://evil.example.com/hook", Boolean.FALSE, true);
-        } catch (IllegalArgumentException iae) {
+        } catch (RuntimeException re) {
             badUrlRejected = true;
         }
         Assert.assertTrue("External plaintext http:// must be rejected", badUrlRejected);
@@ -397,9 +421,9 @@ public final class AlertsServicesUnitTest {
         Assert.assertFalse("channels.json must never contain webhook URL", channelsJson.contains("SuperSecret"));
         Assert.assertFalse("channels.json must never contain https://", channelsJson.contains("https://"));
 
-        // Non-OP can still update non-sensitive toggles without affecting stored secret
+        // OP can toggle non-sensitive fields without affecting stored secret
         Map<String, Object> toggled = svc.saveChannelConfig(
-            Boolean.FALSE, null, null, null, null, null, "", Boolean.FALSE, false);
+            Boolean.FALSE, null, null, null, null, null, "", Boolean.FALSE, true);
         Assert.assertEquals(Boolean.FALSE, toggled.get("webPushEnabled"));
         Assert.assertEquals(Boolean.TRUE, toggled.get("webhookConfigured"));
         Assert.assertEquals("••••9876", toggled.get("webhookMasked"));
@@ -449,12 +473,13 @@ public final class AlertsServicesUnitTest {
         Map<String, Object> dingText = (Map<String, Object>) dingtalk.get("text");
         Assert.assertTrue(String.valueOf(dingText.get("content")).contains("TPS 过低"));
 
-        // 2. Verify multi-channel delivery (Web push + social.broadcast.v1 + minWebhookSeverity gating)
+        // 2. Verify multi-channel delivery (Web push + social.broadcast.v1 + minWebhookSeverity gating + 5s test rate limit)
         File dir = tmp.newFolder("alerts-delivery");
+        AtomicLong clock = new AtomicLong(1_700_000_000_000L);
         MockContext ctx = new MockContext(dir);
         ctx.socialAvailable = true;
         MockWebhookDispatcher wh = new MockWebhookDispatcher();
-        AlertEngineService svc = new AlertEngineService(ctx, wh, System::currentTimeMillis);
+        AlertEngineService svc = new AlertEngineService(ctx, wh, clock::get, deterministicDns());
 
         svc.saveChannelConfig(Boolean.TRUE, Boolean.TRUE, Boolean.TRUE, Boolean.TRUE,
             "feishu", "warn", "https://open.feishu.cn/open-apis/bot/v2/hook/test1234", Boolean.FALSE, true);
@@ -467,6 +492,15 @@ public final class AlertsServicesUnitTest {
         Map<String, Object> infoWhRes = (Map<String, Object>) infoTest.get("webhookResult");
         Assert.assertEquals(Boolean.FALSE, infoWhRes.get("ok"));
 
+        // Immediate second test within 5s cooldown must be rejected
+        boolean rateLimited = false;
+        try {
+            svc.testRule(null, "error", "过于频繁", "应被限流", "Alice");
+        } catch (IllegalArgumentException e) {
+            rateLimited = true;
+        }
+        Assert.assertTrue("Second rules.test within 5s must be rate-limited", rateLimited);
+
         // Verify social.broadcast.v1 payload fields
         Map<?, ?> bc = ctx.socialBroadcasts.get(0);
         Assert.assertEquals("[告警/info] 信息通知 - 低级别消息", bc.get("text"));
@@ -475,7 +509,8 @@ public final class AlertsServicesUnitTest {
         Assert.assertEquals(Boolean.TRUE, bc.get("toGame"));
         Assert.assertEquals(Boolean.TRUE, bc.get("toWeb"));
 
-        // Error alert -> web + social + webhook ALL fire!
+        // Advance past 5s test cooldown -> Error alert fires web + social + webhook!
+        clock.addAndGet(AlertEngineService.TEST_COOLDOWN_MS + 100L);
         Map<String, Object> errTest = svc.testRule(null, "error", "严重故障", "LSC 电量归零", "Alice");
         Assert.assertEquals(2, ctx.publishedEvents.size());
         Assert.assertEquals(2, ctx.socialBroadcasts.size());
@@ -539,11 +574,19 @@ public final class AlertsServicesUnitTest {
 
         WebhookDispatcher realHttp = WebhookDispatcher.defaultHttp();
         Map<String, Object> httpRes = realHttp.dispatch(
-            "http://127.0.0.1:" + port + "/hook", "generic", sample);
+            "http://127.0.0.1:" + port + "/hook", "generic", sample,
+            Collections.singletonList("127.0.0.1:" + port), 8090);
         acceptThread.join(3000L);
         Assert.assertEquals(Boolean.TRUE, httpRes.get("ok"));
         Assert.assertEquals(Integer.valueOf(200), httpRes.get("statusCode"));
         Assert.assertTrue(receivedBody.get().contains("\"source\":\"griddeck\""));
+
+        // Loopback without allowlist MUST be rejected by SSRF guard without throwing
+        Map<String, Object> ssrfBlocked = realHttp.dispatch(
+            "http://127.0.0.1:" + port + "/hook", "generic", sample,
+            Collections.<String>emptyList(), 8090);
+        Assert.assertEquals(Boolean.FALSE, ssrfBlocked.get("ok"));
+        Assert.assertEquals(Integer.valueOf(0), ssrfBlocked.get("statusCode"));
 
         // Reject invalid URL without throwing uncaught exceptions
         Map<String, Object> badRes = realHttp.dispatch("http://example.com/hook", "generic", sample);
@@ -558,9 +601,9 @@ public final class AlertsServicesUnitTest {
         MockContext ctx = new MockContext(dir);
         ctx.tps = 12.0D;
 
-        AlertsExtension ext = new AlertsExtension();
+        AlertsExtension ext = new AlertsExtension(deterministicDns());
         Assert.assertEquals("alerts", ext.id());
-        Assert.assertEquals("2.0.0-alpha.4", ext.version());
+        Assert.assertEquals("2.6.0", ext.version());
         Assert.assertEquals(3, ext.minCoreApi());
         Assert.assertEquals(
             Arrays.asList("alerts.rules", "alerts.history", "alerts.channels"),
@@ -568,7 +611,7 @@ public final class AlertsServicesUnitTest {
 
         ext.onEnable(ctx);
 
-        // Verify all 9 RPC handlers registered
+        // Verify all 9 RPC handlers registered with explicit AccessMode
         Set<String> rpcs = ctx.handlers.keySet();
         Assert.assertTrue(rpcs.contains("rules.list"));
         Assert.assertTrue(rpcs.contains("rules.save"));
@@ -579,6 +622,27 @@ public final class AlertsServicesUnitTest {
         Assert.assertTrue(rpcs.contains("history.clear"));
         Assert.assertTrue(rpcs.contains("channels.get"));
         Assert.assertTrue(rpcs.contains("channels.save"));
+
+        Assert.assertEquals(AccessMode.READ_ONLY, ctx.handlerModes.get("rules.list"));
+        Assert.assertEquals(AccessMode.ADMIN_OP, ctx.handlerModes.get("rules.save"));
+        Assert.assertEquals(AccessMode.ADMIN_OP, ctx.handlerModes.get("rules.delete"));
+        Assert.assertEquals(AccessMode.ADMIN_OP, ctx.handlerModes.get("rules.test"));
+        Assert.assertEquals(AccessMode.READ_ONLY, ctx.handlerModes.get("history.list"));
+        Assert.assertEquals(AccessMode.ADMIN_OP, ctx.handlerModes.get("history.ack"));
+        Assert.assertEquals(AccessMode.ADMIN_OP, ctx.handlerModes.get("history.clear"));
+        Assert.assertEquals(AccessMode.READ_ONLY, ctx.handlerModes.get("channels.get"));
+        Assert.assertEquals(AccessMode.ADMIN_OP, ctx.handlerModes.get("channels.save"));
+
+        // Verify non-OP is denied on ALL admin RPC handlers
+        for (String opAction : Arrays.asList("rules.save", "rules.delete", "rules.test", "history.ack", "history.clear", "channels.save")) {
+            boolean denied = false;
+            try {
+                ctx.handlers.get(opAction).handle("s1", "Player1", false, new JsonObject());
+            } catch (SecurityException se) {
+                denied = true;
+            }
+            Assert.assertTrue("Non-OP must be denied on " + opAction, denied);
+        }
 
         // Verify periodic async task (15000ms)
         Assert.assertEquals(Long.valueOf(15_000L), ctx.scheduledPeriods.get(AlertsExtension.EVAL_TASK_ID));
@@ -634,6 +698,44 @@ public final class AlertsServicesUnitTest {
         Assert.assertTrue(ctx.cancelledTasks.contains(AlertsExtension.EVAL_TASK_ID));
     }
 
+    private static void assertUrlBlocked(String url, List<String> allow, int port,
+        OutboundUrlGuard.DnsResolver dns) {
+        boolean blocked = false;
+        try {
+            WebhookDispatcher.validateWebhookUrl(url, allow, port, dns);
+        } catch (RuntimeException expected) {
+            blocked = true;
+        }
+        Assert.assertTrue("URL must be blocked: " + url, blocked);
+    }
+
+    private static OutboundUrlGuard.DnsResolver deterministicDns() {
+        return new OutboundUrlGuard.DnsResolver() {
+            @Override
+            public InetAddress[] resolveAll(String host) throws java.net.UnknownHostException {
+                String h = host == null ? "" : host.trim().toLowerCase(java.util.Locale.ROOT);
+                if ("127.0.0.1".equals(h) || "localhost".equals(h)) {
+                    return new InetAddress[] { InetAddress.getByAddress(h, new byte[] { 127, 0, 0, 1 }) };
+                }
+                if ("::1".equals(h)) {
+                    byte[] ipv6 = new byte[16];
+                    ipv6[15] = 1;
+                    return new InetAddress[] { InetAddress.getByAddress(h, ipv6) };
+                }
+                if ("169.254.169.254".equals(h) || "rebind.evil.test".equals(h)) {
+                    return new InetAddress[] { InetAddress.getByAddress(h, new byte[] { (byte) 169, (byte) 254, (byte) 169, (byte) 254 }) };
+                }
+                if ("10.0.0.5".equals(h)) {
+                    return new InetAddress[] { InetAddress.getByAddress(h, new byte[] { 10, 0, 0, 5 }) };
+                }
+                if ("192.168.1.50".equals(h)) {
+                    return new InetAddress[] { InetAddress.getByAddress(h, new byte[] { (byte) 192, (byte) 168, 1, 50 }) };
+                }
+                return new InetAddress[] { InetAddress.getByAddress(h, new byte[] { 93, (byte) 184, (byte) 216, 34 }) };
+            }
+        };
+    }
+
     private static Map<String, Object> findRule(List<Map<String, Object>> rules, String id) {
         for (int i = 0; i < rules.size(); i++) {
             if (id.equals(rules.get(i).get("id"))) {
@@ -679,6 +781,7 @@ public final class AlertsServicesUnitTest {
         final File dir;
         final Logger log = LogManager.getLogger("AlertsTest");
         final Map<String, ExtensionMessageHandler> handlers = new LinkedHashMap<String, ExtensionMessageHandler>();
+        final Map<String, AccessMode> handlerModes = new LinkedHashMap<String, AccessMode>();
         final Map<String, ContractHandler> providedContracts = new LinkedHashMap<String, ContractHandler>();
         final Map<String, Long> scheduledPeriods = new LinkedHashMap<String, Long>();
         final List<String> cancelledTasks = new ArrayList<String>();
@@ -690,6 +793,7 @@ public final class AlertsServicesUnitTest {
         double tps = 20.0D;
         double mspt = 10.0D;
         boolean gtAvailable = false;
+        boolean gtMachinesSummaryAvailable = false;
         int lscCount = 1;
         double lscFillPct = 80.0D;
         Integer gtMachineIssues = null;
@@ -751,6 +855,12 @@ public final class AlertsServicesUnitTest {
             handlers.put(action, handler);
         }
 
+        @Override
+        public void registerHandler(String action, AccessMode mode, ExtensionMessageHandler handler) {
+            handlers.put(action, handler);
+            handlerModes.put(action, mode);
+        }
+
         @Override public void registerBinaryHandler(BinaryMessageHandler handler) {}
 
         @Override
@@ -776,6 +886,7 @@ public final class AlertsServicesUnitTest {
                 @Override
                 public boolean isAvailable(String contractKey) {
                     if (AlertEngineService.CONTRACT_GT_POWER.equals(contractKey)) return gtAvailable;
+                    if (AlertEngineService.CONTRACT_GT_MACHINES_V1.equals(contractKey)) return gtMachinesSummaryAvailable;
                     if (AlertEngineService.CONTRACT_AE_POWER.equals(contractKey)) return aeAvailable;
                     if (AlertEngineService.CONTRACT_VEHICLE_FLEET.equals(contractKey)) return vehicleAvailable;
                     if (AlertEngineService.CONTRACT_SOCIAL_BROADCAST.equals(contractKey)) return socialAvailable;
@@ -785,6 +896,17 @@ public final class AlertsServicesUnitTest {
                 @Override
                 public CompletableFuture<ContractResult> call(String contractKey, Object payload, long timeoutMs) {
                     contractCalls.incrementAndGet();
+                    if (gtMachinesSummaryAvailable && AlertEngineService.CONTRACT_GT_MACHINES_V1.equals(contractKey)) {
+                        Map<String, Object> m = new LinkedHashMap<String, Object>();
+                        m.put("ok", Boolean.TRUE);
+                        m.put("gtAvailable", Boolean.TRUE);
+                        m.put("total", Integer.valueOf(10));
+                        m.put("running", Integer.valueOf(8));
+                        m.put("idle", Integer.valueOf(0));
+                        m.put("abnormalMachines", gtMachineIssues != null ? gtMachineIssues : Integer.valueOf(0));
+                        m.put("machineIssues", gtMachineIssues != null ? gtMachineIssues : Integer.valueOf(0));
+                        return CompletableFuture.completedFuture(ContractResult.ok(m));
+                    }
                     if (gtAvailable && AlertEngineService.CONTRACT_GT_POWER.equals(contractKey)) {
                         Map<String, Object> lsc = new LinkedHashMap<String, Object>();
                         lsc.put("count", Integer.valueOf(lscCount));

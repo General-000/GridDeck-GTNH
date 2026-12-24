@@ -4,6 +4,7 @@ import net.minecraft.block.BlockContainer;
 import net.minecraft.block.material.Material;
 import net.minecraft.client.renderer.texture.IIconRegister;
 import net.minecraft.creativetab.CreativeTabs;
+import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.item.ItemNameTag;
 import net.minecraft.item.ItemStack;
@@ -72,6 +73,24 @@ public final class BlockAeBridge extends BlockContainer {
     }
 
     @Override
+    public void onBlockPlacedBy(World world, int x, int y, int z, EntityLivingBase placer, ItemStack stack) {
+        super.onBlockPlacedBy(world, x, y, z, placer, stack);
+        if (world == null || world.isRemote || !(placer instanceof EntityPlayer)) {
+            return;
+        }
+        if (!Loader.isModLoaded("appliedenergistics2")) {
+            return;
+        }
+        TileEntity te = world.getTileEntity(x, y, z);
+        if (te instanceof TileAeBridge) {
+            String placerName = ((EntityPlayer) placer).getCommandSenderName();
+            if (placerName != null && !placerName.trim().isEmpty()) {
+                ((TileAeBridge) te).setOwnerPlayer(placerName.trim());
+            }
+        }
+    }
+
+    @Override
     public boolean onBlockActivated(World world, int x, int y, int z, EntityPlayer player, int side, float hitX,
         float hitY, float hitZ) {
         if (world.isRemote || player == null) {
@@ -95,6 +114,15 @@ public final class BlockAeBridge extends BlockContainer {
 
         ItemStack held = player.getCurrentEquippedItem();
         if (player.isSneaking() && held != null && held.getItem() instanceof ItemNameTag && held.hasDisplayName()) {
+            String owner = bridge.getOwnerPlayer();
+            String actor = player.getCommandSenderName();
+            boolean isOp = player.canCommandSenderUseCommand(2, "");
+            boolean isOwner = !owner.isEmpty() && owner.equalsIgnoreCase(actor);
+            if (!isOp && !isOwner) {
+                player.addChatMessage(new ChatComponentText(
+                    EnumChatFormatting.RED + "[GridDeck] 仅网络归属者或 OP 可重命名该 AE 网络中枢。"));
+                return true;
+            }
             bridge.setCustomName(held.getDisplayName());
             player.addChatMessage(new ChatComponentText(
                 EnumChatFormatting.AQUA + "[GridDeck] " + EnumChatFormatting.WHITE + "已重命名 AE 网络中枢: "
@@ -105,9 +133,11 @@ public final class BlockAeBridge extends BlockContainer {
         String status = bridge.isBridgeActive()
             ? (EnumChatFormatting.GREEN + "在线")
             : (EnumChatFormatting.RED + "未连接/缺频道");
+        String ownerLabel = bridge.getOwnerPlayer().isEmpty() ? "未分配(仅OP)" : bridge.getOwnerPlayer();
         player.addChatMessage(new ChatComponentText(
             EnumChatFormatting.AQUA + "[GridDeck] " + EnumChatFormatting.WHITE + bridge.getDisplayName()
                 + " | ID: " + bridge.getBridgeId()
+                + " | 归属: " + ownerLabel
                 + " | 状态: " + status));
         player.addChatMessage(new ChatComponentText(
             EnumChatFormatting.GRAY + "提示：潜行+命名牌右键可重命名；输入 /gd code 获取网页登录码。"));

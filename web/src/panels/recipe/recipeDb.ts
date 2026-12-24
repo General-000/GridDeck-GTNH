@@ -1,3 +1,4 @@
+import { asArr, asBool, asNum, asRec, asStr } from '../../core/parse';
 import { matchesSearch } from '../ae/pinyin';
 
 export const RECIPE_DB_NAME = 'griddeck_recipes_v1';
@@ -83,31 +84,6 @@ export interface RecipeSearchResult {
   items: RecipeItem[];
   categoryCounts: Record<string, number>;
   elapsedMs: number;
-}
-
-function asRec(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
-}
-
-function asArr(v: unknown): unknown[] {
-  return Array.isArray(v) ? v : [];
-}
-
-function asStr(v: unknown, def = ''): string {
-  return v === null || v === undefined ? def : String(v);
-}
-
-function asNum(v: unknown, def = 0): number {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (typeof v === 'string' && v.trim() !== '') {
-    const n = Number(v);
-    if (Number.isFinite(n)) return n;
-  }
-  return def;
-}
-
-function asBool(v: unknown, def = false): boolean {
-  return typeof v === 'boolean' ? v : def;
 }
 
 function normalizeChanceBasisPoints(raw: unknown): number | undefined {

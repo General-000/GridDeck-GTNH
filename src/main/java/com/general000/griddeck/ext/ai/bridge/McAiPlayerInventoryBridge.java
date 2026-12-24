@@ -84,6 +84,7 @@ public final class McAiPlayerInventoryBridge implements AiPlayerInventoryBridge 
             }
             return inserted;
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (log != null) {
                 log.warn("[ext.ai] Failed inserting withdrawn item '{}' for player '{}': {}",
                     itemKey, username, t.getMessage());
@@ -96,7 +97,8 @@ public final class McAiPlayerInventoryBridge implements AiPlayerInventoryBridge 
     public boolean isLiveMinecraft() {
         try {
             return MinecraftServer.getServer() != null;
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return false;
         }
     }
@@ -131,6 +133,7 @@ public final class McAiPlayerInventoryBridge implements AiPlayerInventoryBridge 
                 }
             }
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (log != null) {
                 log.debug("[ext.ai] Error locating online player '{}': {}", wanted, t.getMessage());
             }
@@ -152,6 +155,7 @@ public final class McAiPlayerInventoryBridge implements AiPlayerInventoryBridge 
                     }
                 }
             } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
                 if (log != null) {
                     log.debug("[ext.ai] Failed to deserialize nbtBase64 for '{}', falling back to itemKey: {}",
                         itemKey, t.getMessage());

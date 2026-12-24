@@ -1,18 +1,18 @@
 package com.general000.griddeck.ext.gtsr;
 
-import java.lang.reflect.Method;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Set;
 
+import com.general000.griddeck.core.spi.AccessMode;
 import com.general000.griddeck.core.spi.GridDeckContext;
 import com.general000.griddeck.core.spi.GridDeckExtension;
 import com.general000.griddeck.core.spi.SessionQuery;
+import com.general000.griddeck.core.util.JsonParams;
 import com.general000.griddeck.ext.gtsr.bridge.GtsrReflectBridge;
 import com.general000.griddeck.ext.gtsr.bridge.GtsrWorldBridge;
 import com.general000.griddeck.ext.gtsr.service.GtsrTerminalService;
-import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
 /**
@@ -51,7 +51,7 @@ public final class GtsrExtension implements GridDeckExtension {
 
     @Override
     public String version() {
-        return "1.0.0";
+        return "2.6.0";
     }
 
     @Override
@@ -98,12 +98,13 @@ public final class GtsrExtension implements GridDeckExtension {
         this.service = new GtsrTerminalService(ctx, bridge);
 
         // ---- Read-only Overview RPC (ext.gtsr.overview) ----
-        ctx.registerHandler("overview", (sid, user, op, payload) -> service.getOverview());
+        ctx.registerHandler("overview", AccessMode.READ_ONLY,
+            (sid, user, op, payload) -> service.getOverview(sid, user, op));
 
-        // ---- Hub Array Safe Write RPC (ext.gtsr.hub.action, non-guest) ----
-        ctx.registerHandler("hub.action", (sid, user, op, payload) -> {
-            requireNonGuest(ctx, sid, user, op, "ext.gtsr.hub.action");
-            JsonObject obj = asObj(payload);
+        // ---- Hub Array Safe Write RPC (ext.gtsr.hub.action, owner or OP) ----
+        ctx.registerHandler("hub.action", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> {
+            requireNonGuest(ctx, sid, user, "ext.gtsr.hub.action");
+            JsonObject obj = JsonParams.asObj(payload);
             int hubDim = reqInt(obj, "hubDim", "dim");
             int hubX = reqInt(obj, "hubX", "x");
             int hubY = reqInt(obj, "hubY", "y");
@@ -112,25 +113,25 @@ public final class GtsrExtension implements GridDeckExtension {
             int nodeX = reqInt(obj, "nodeX", null);
             int nodeY = reqInt(obj, "nodeY", null);
             int nodeZ = reqInt(obj, "nodeZ", null);
-            String actionOp = str(obj, "op");
-            String name = str(obj, "name");
+            String actionOp = JsonParams.str(obj, "op");
+            String name = JsonParams.str(obj, "name");
             Boolean outputMode = resolveOutputMode(obj);
-            Long rate = optLong(obj, "rate");
-            Long capacity = optLong(obj, "capacity");
+            Long rate = JsonParams.optLong(obj, "rate");
+            Long capacity = JsonParams.optLong(obj, "capacity");
             if (capacity == null) {
-                capacity = optLong(obj, "cap");
+                capacity = JsonParams.optLong(obj, "cap");
             }
-            Boolean auto = optBool(obj, "auto");
+            Boolean auto = JsonParams.optBool(obj, "auto");
             return service.performHubAction(
                 hubDim, hubX, hubY, hubZ,
                 nodeDim, nodeX, nodeY, nodeZ,
-                actionOp, name, outputMode, rate, capacity, auto, user);
+                actionOp, name, outputMode, rate, capacity, auto, user, op);
         });
 
-        // ---- Drilling Hub Safe Write RPC (ext.gtsr.drill.action, non-guest) ----
-        ctx.registerHandler("drill.action", (sid, user, op, payload) -> {
-            requireNonGuest(ctx, sid, user, op, "ext.gtsr.drill.action");
-            JsonObject obj = asObj(payload);
+        // ---- Drilling Hub Safe Write RPC (ext.gtsr.drill.action, owner or OP) ----
+        ctx.registerHandler("drill.action", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> {
+            requireNonGuest(ctx, sid, user, "ext.gtsr.drill.action");
+            JsonObject obj = JsonParams.asObj(payload);
             int hubDim = reqInt(obj, "hubDim", "dim");
             int hubX = reqInt(obj, "hubX", "x");
             int hubY = reqInt(obj, "hubY", "y");
@@ -139,28 +140,28 @@ public final class GtsrExtension implements GridDeckExtension {
             int nodeX = reqInt(obj, "nodeX", null);
             int nodeY = reqInt(obj, "nodeY", null);
             int nodeZ = reqInt(obj, "nodeZ", null);
-            String actionOp = str(obj, "op");
-            Boolean active = optBool(obj, "active");
+            String actionOp = JsonParams.str(obj, "op");
+            Boolean active = JsonParams.optBool(obj, "active");
             if (active == null) {
-                active = optBool(obj, "enabled");
+                active = JsonParams.optBool(obj, "enabled");
             }
-            String name = str(obj, "name");
+            String name = JsonParams.str(obj, "name");
             return service.performDrillAction(
                 hubDim, hubX, hubY, hubZ,
                 nodeDim, nodeX, nodeY, nodeZ,
-                actionOp, active, name, user);
+                actionOp, active, name, user, op);
         });
 
-        // ---- TCDS Flow Setpoint RPC (ext.gtsr.tcds.flow, non-guest) ----
-        ctx.registerHandler("tcds.flow", (sid, user, op, payload) -> {
-            requireNonGuest(ctx, sid, user, op, "ext.gtsr.tcds.flow");
-            JsonObject obj = asObj(payload);
+        // ---- TCDS Flow Setpoint RPC (ext.gtsr.tcds.flow, owner or OP) ----
+        ctx.registerHandler("tcds.flow", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> {
+            requireNonGuest(ctx, sid, user, "ext.gtsr.tcds.flow");
+            JsonObject obj = JsonParams.asObj(payload);
             int dim = reqInt(obj, "dim", null);
             int x = reqInt(obj, "x", null);
             int y = reqInt(obj, "y", null);
             int z = reqInt(obj, "z", null);
             int flow = reqInt(obj, "flow", null);
-            return service.setTcdsFlow(dim, x, y, z, flow, user);
+            return service.setTcdsFlow(dim, x, y, z, flow, user, op);
         });
     }
 
@@ -176,43 +177,28 @@ public final class GtsrExtension implements GridDeckExtension {
 
     // ---- Security & JSON Helpers ----
 
-    private static void requireNonGuest(GridDeckContext ctx, String sid, String user, boolean op, String rpc) {
-        if (isGuestSession(ctx, sid, user, op)) {
+    private static void requireNonGuest(GridDeckContext ctx, String sid, String user, String rpc) {
+        SessionQuery sq = ctx != null ? ctx.sessions() : null;
+        boolean guest = sq != null && sid != null && sq.isGuest(sid);
+        if (guest || user == null || user.trim().isEmpty()) {
+            if (ctx != null) {
+                ctx.recordAudit("ext", (user == null || user.trim().isEmpty()) ? "unknown" : user.trim(),
+                    rpc + ".denied", "gtsr", guest ? "guest_session" : "unauthenticated");
+            }
             throw new SecurityException("访客只读会话不允许执行写操作: " + rpc);
         }
     }
 
-    static boolean isGuestSession(GridDeckContext ctx, String sid, String user, boolean op) {
-        if (op) {
-            return false;
-        }
-        if (ctx != null && ctx.sessions() != null && sid != null) {
-            SessionQuery sq = ctx.sessions();
-            try {
-                Method m = sq.getClass().getMethod("isGuest", String.class);
-                Object r = m.invoke(sq, sid);
-                if (r instanceof Boolean && ((Boolean) r).booleanValue()) {
-                    return true;
-                }
-            } catch (Throwable ignored) {}
-        }
-        if (user == null || user.trim().isEmpty()) {
-            return true;
-        }
-        String lower = user.trim().toLowerCase(Locale.ROOT);
-        return lower.startsWith("guest@") || "guest".equals(lower);
-    }
-
     private static Boolean resolveOutputMode(JsonObject obj) {
-        Boolean out = optBool(obj, "out");
+        Boolean out = JsonParams.optBool(obj, "out");
         if (out != null) {
             return out;
         }
-        Boolean outputMode = optBool(obj, "outputMode");
+        Boolean outputMode = JsonParams.optBool(obj, "outputMode");
         if (outputMode != null) {
             return outputMode;
         }
-        String mode = str(obj, "mode");
+        String mode = JsonParams.str(obj, "mode");
         if (mode != null) {
             String m = mode.trim().toLowerCase(Locale.ROOT);
             if ("output".equals(m) || "out".equals(m) || "true".equals(m)) {
@@ -225,58 +211,14 @@ public final class GtsrExtension implements GridDeckExtension {
         return null;
     }
 
-    private static JsonObject asObj(JsonElement el) {
-        return (el != null && el.isJsonObject()) ? el.getAsJsonObject() : new JsonObject();
-    }
-
-    private static String str(JsonObject obj, String key) {
-        if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) {
-            return null;
-        }
-        return obj.get(key).getAsString();
-    }
-
     private static int reqInt(JsonObject obj, String key, String alias) {
-        Integer v = optInt(obj, key);
+        Integer v = JsonParams.optInt(obj, key);
         if (v == null && alias != null) {
-            v = optInt(obj, alias);
+            v = JsonParams.optInt(obj, alias);
         }
         if (v == null) {
             throw new IllegalArgumentException("缺少必需整数参数: " + key);
         }
         return v.intValue();
-    }
-
-    private static Integer optInt(JsonObject obj, String key) {
-        if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) {
-            return null;
-        }
-        try {
-            return Integer.valueOf(obj.get(key).getAsInt());
-        } catch (Exception e) {
-            throw new IllegalArgumentException("参数 " + key + " 必须为合法整数");
-        }
-    }
-
-    private static Long optLong(JsonObject obj, String key) {
-        if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) {
-            return null;
-        }
-        try {
-            return Long.valueOf(obj.get(key).getAsLong());
-        } catch (Exception e) {
-            throw new IllegalArgumentException("参数 " + key + " 必须为合法长整数");
-        }
-    }
-
-    private static Boolean optBool(JsonObject obj, String key) {
-        if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) {
-            return null;
-        }
-        try {
-            return Boolean.valueOf(obj.get(key).getAsBoolean());
-        } catch (Exception e) {
-            return null;
-        }
     }
 }

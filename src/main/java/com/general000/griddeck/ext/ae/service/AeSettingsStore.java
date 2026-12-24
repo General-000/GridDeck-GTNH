@@ -1,16 +1,10 @@
 package com.general000.griddeck.ext.ae.service;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.io.Reader;
-import java.io.Writer;
-import java.nio.charset.StandardCharsets;
 
 import org.apache.logging.log4j.Logger;
 
+import com.general000.griddeck.core.util.AtomicJsonStore;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 
@@ -48,11 +42,11 @@ public final class AeSettingsStore {
     }
 
     private void load() {
-        if (!file.isFile()) {
+        if (file == null) {
             return;
         }
-        try (Reader r = new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8)) {
-            SettingsData loaded = GSON.fromJson(r, SettingsData.class);
+        try {
+            SettingsData loaded = AtomicJsonStore.readJsonWithFallback(file, SettingsData.class, GSON);
             if (loaded != null) {
                 this.data = loaded;
             }
@@ -64,33 +58,11 @@ public final class AeSettingsStore {
     }
 
     private void save() {
-        File parent = file.getParentFile();
-        if (parent != null && !parent.exists()) {
-            parent.mkdirs();
-        }
-        File tmp = new File(parent, file.getName() + ".tmp");
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(tmp), StandardCharsets.UTF_8)) {
-            GSON.toJson(data, w);
-        } catch (Exception e) {
-            if (log != null) {
-                log.warn("[ext.ae] Failed to write settings.json.tmp: {}", e.getMessage());
-            }
+        if (file == null) {
             return;
         }
-        if (file.exists() && !file.delete()) {
-            writeDirect();
-            tmp.delete();
-            return;
-        }
-        if (!tmp.renameTo(file)) {
-            writeDirect();
-            tmp.delete();
-        }
-    }
-
-    private void writeDirect() {
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(file), StandardCharsets.UTF_8)) {
-            GSON.toJson(data, w);
+        try {
+            AtomicJsonStore.writeJsonAtomic(file, data, GSON, true);
         } catch (Exception e) {
             if (log != null) {
                 log.warn("[ext.ae] Failed to save settings.json: {}", e.getMessage());

@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { GameIcon } from '../../components/GameIcon';
 import { socket } from '../../core/GridDeckSocket';
 import { PanelProps } from '../../core/panelRegistry';
+import { asArr, asBool, asNum, asRec, asStr } from '../../core/parse';
 import { Icon } from '../../shell/icons';
 import { formatCompactCount, formatExactCount } from '../ae/format';
 import { matchesSearch } from '../ae/pinyin';
@@ -51,31 +52,6 @@ interface PlanItem {
 }
 
 const PRESET_GROUPS = ['默认', 'LV/MV', 'HV/EV', 'IV/LuV', 'ZPM/UV', '能源与基础设施', '产线扩建'];
-
-function asRec(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
-}
-
-function asArr(v: unknown): unknown[] {
-  return Array.isArray(v) ? v : [];
-}
-
-function asStr(v: unknown, def = ''): string {
-  return v === null || v === undefined ? def : String(v);
-}
-
-function asNum(v: unknown, def = 0): number {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (typeof v === 'string' && v.trim() !== '') {
-    const n = Number(v);
-    if (Number.isFinite(n)) return n;
-  }
-  return def;
-}
-
-function asBool(v: unknown, def = false): boolean {
-  return typeof v === 'boolean' ? v : def;
-}
 
 function normalizePriority(raw: unknown): PlanPriority {
   const s = asStr(raw, 'normal').toLowerCase().trim();
@@ -198,6 +174,7 @@ export default function PlannerPanel({
 
   const [notice, setNotice] = useState('');
   const [err, setErr] = useState('');
+  const catReqSeqRef = useRef(0);
 
   async function loadNetworks() {
     try {
@@ -275,13 +252,15 @@ export default function PlannerPanel({
     if (bridgeId) loadPlans(bridgeId);
   }, [bridgeId]);
 
-  // Inline AE catalog search when adding target material
+  // Inline AE catalog search when adding target material (with sequence guard)
   useEffect(() => {
     if (!addTargetPlanId || !bridgeId || !catQuery.trim()) {
+      catReqSeqRef.current++;
       setCatResults([]);
       return;
     }
     const timer = window.setTimeout(async () => {
+      const seq = ++catReqSeqRef.current;
       setSearchingCat(true);
       try {
         const res = await socket.request(
@@ -289,6 +268,7 @@ export default function PlannerPanel({
           { payload: { bridgeId, query: catQuery.trim(), stackType: targetType, limit: 18 } },
           6000
         );
+        if (seq !== catReqSeqRef.current) return;
         const p = asRec(res.payload);
         const list: CatalogPickItem[] = asArr(p.entries).map((it) => {
           const r = asRec(it);
@@ -304,9 +284,13 @@ export default function PlannerPanel({
         });
         setCatResults(list);
       } catch {
-        setCatResults([]);
+        if (seq === catReqSeqRef.current) {
+          setCatResults([]);
+        }
       } finally {
-        setSearchingCat(false);
+        if (seq === catReqSeqRef.current) {
+          setSearchingCat(false);
+        }
       }
     }, 220);
     return () => window.clearTimeout(timer);
@@ -858,7 +842,7 @@ export default function PlannerPanel({
                 {/* Inline Add Target Material Form */}
                 {isAddingTarget && canEdit && (
                   <div
-                    style="background:#09111d;border:1px solid rgba(24,224,232,0.45);border-radius:9px;padding:10px 12px;margin:8px 0 10px"
+                    style="background:var(--slot-bg);border:1px solid rgba(24,224,232,0.45);border-radius:9px;padding:10px 12px;margin:8px 0 10px"
                   >
                     <div class="row" style="justify-content:space-between;margin-bottom:8px">
                       <strong style="font-size:0.92rem;color:var(--cyan)">
@@ -973,7 +957,7 @@ export default function PlannerPanel({
                       return (
                         <div
                           key={target.targetId}
-                          style="background:#0a1220;border:1px solid var(--border);border-radius:8px;padding:8px 10px"
+                          style="background:var(--panel-alt);border:1px solid var(--border);border-radius:8px;padding:8px 10px"
                         >
                           <div class="row" style="justify-content:space-between;gap:8px;margin-bottom:6px">
                             <div class="row" style="gap:8px;min-width:0;flex:1;flex-wrap:nowrap">

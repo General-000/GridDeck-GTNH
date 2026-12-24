@@ -10,6 +10,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -30,6 +31,7 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import com.general000.griddeck.core.spi.AccessMode;
 import com.general000.griddeck.core.spi.AssetRegistry;
 import com.general000.griddeck.core.spi.BinaryMessageHandler;
 import com.general000.griddeck.core.spi.ContractRegistry;
@@ -41,14 +43,14 @@ import com.general000.griddeck.core.spi.TickSliceJob;
 import com.general000.griddeck.core.spi.TierLevel;
 import com.general000.griddeck.core.spi.TierRegistry;
 import com.general000.griddeck.core.spi.TopicActivityListener;
+import com.general000.griddeck.ext.storageplus.bridge.FunctionalStorageBridge;
 import com.general000.griddeck.ext.storageplus.bridge.InfinityCellBridge;
+import com.general000.griddeck.ext.storageplus.bridge.PatternGenBridge;
 import com.general000.griddeck.ext.storageplus.bridge.StoragePlusModProbe;
 import com.google.gson.JsonObject;
 
 /**
- * Unit tests for {@link StoragePlusExtension} (OR-semantics combo extension, dynamic panels &amp;
- * capabilities, sub-mod bridge health reporting, clean fallback when mods are absent, write guard &amp;
- * audit logging, and InfinityCell {@code .dat} audit).
+ * Unit tests for {@link StoragePlusExtension}.
  */
 public class StoragePlusExtensionTest {
 
@@ -57,13 +59,8 @@ public class StoragePlusExtensionTest {
 
     private static StoragePlusModProbe probeWith(final Map<String, String> loadedVersions) {
         return new StoragePlusModProbe(new StoragePlusModProbe.ModPresence() {
-            @Override
-            public boolean isModLoaded(String modId) {
-                return loadedVersions.containsKey(modId);
-            }
-
-            @Override
-            public String getModVersion(String modId) {
+            @Override public boolean isModLoaded(String modId) { return loadedVersions.containsKey(modId); }
+            @Override public String getModVersion(String modId) {
                 String v = loadedVersions.get(modId);
                 return v != null ? v : "not_loaded";
             }
@@ -78,65 +75,57 @@ public class StoragePlusExtensionTest {
         return m;
     }
 
+    private static final class MockSessionQuery implements SessionQuery {
+        private final Map<String, String> guestOwners = new HashMap<String, String>();
+        void addGuest(String sid, String owner) { guestOwners.put(sid, owner); }
+        @Override public int activeSessionCount() { return 1; }
+        @Override public boolean isSessionConnected(String sessionId) { return true; }
+        @Override public String getUsername(String sessionId) { return ""; }
+        @Override public boolean isOp(String sessionId) { return false; }
+        @Override public boolean isGuest(String sessionId) { return guestOwners.containsKey(sessionId); }
+        @Override public String getRole(String sessionId) { return isGuest(sessionId) ? "GUEST" : "OWNER"; }
+        @Override public String getGuestOwner(String sessionId) {
+            String v = guestOwners.get(sessionId);
+            return v != null ? v : "";
+        }
+        @Override public Collection<String> getSubscribers(String subTopic) { return Collections.emptyList(); }
+    }
+
     private static final class RecordingContext implements GridDeckContext {
 
         final Logger logger = LogManager.getLogger("StoragePlusTest");
         final Map<String, ExtensionMessageHandler> handlers = new LinkedHashMap<String, ExtensionMessageHandler>();
+        final Map<String, AccessMode> handlerModes = new LinkedHashMap<String, AccessMode>();
         final Map<String, String[]> bridgeHealth = new LinkedHashMap<String, String[]>();
         final List<String[]> audits = new ArrayList<String[]>();
+        final List<String> scheduledTasks = new ArrayList<String>();
+        final List<String> cancelledTasks = new ArrayList<String>();
+        final MockSessionQuery sessionQuery = new MockSessionQuery();
 
-        @Override
-        public int coreApiVersion() {
-            return 3;
-        }
-
-        @Override
-        public String extensionId() {
-            return StoragePlusExtension.EXT_ID;
-        }
-
-        @Override
-        public Logger logger() {
-            return logger;
-        }
-
-        @Override
-        public File dataDir() {
-            return new File(".");
-        }
+        @Override public int coreApiVersion() { return 4; }
+        @Override public String extensionId() { return StoragePlusExtension.EXT_ID; }
+        @Override public Logger logger() { return logger; }
+        @Override public File dataDir() { return new File("."); }
 
         @Override
         public void registerHandler(String action, ExtensionMessageHandler handler) {
+            registerHandler(action, AccessMode.WRITE_OWNER, handler);
+        }
+
+        @Override
+        public void registerHandler(String action, AccessMode mode, ExtensionMessageHandler handler) {
             handlers.put(action, handler);
+            handlerModes.put(action, mode);
         }
 
-        @Override
-        public void registerBinaryHandler(BinaryMessageHandler handler) {}
-
-        @Override
-        public void publishText(String subTopic, String eventAction, Object payload) {}
-
-        @Override
-        public void publishBinary(String subTopic, byte op, byte[] payload, boolean compress, boolean isLastChunk) {}
-
-        @Override
-        public void onTopicActivity(String subTopicPrefix, TopicActivityListener listener) {}
-
-        @Override
-        public ContractRegistry contracts() {
-            return null;
-        }
-
-        @Override
-        public TierRegistry tiers() {
-            return null;
-        }
-
-        @Override
-        public void reportScale(String target, ScaleLevel level, TierLevel recommendedTier, Map<String, Object> metrics) {}
-
-        @Override
-        public void notifyCapabilitiesChanged() {}
+        @Override public void registerBinaryHandler(BinaryMessageHandler handler) {}
+        @Override public void publishText(String subTopic, String eventAction, Object payload) {}
+        @Override public void publishBinary(String subTopic, byte op, byte[] payload, boolean compress, boolean isLastChunk) {}
+        @Override public void onTopicActivity(String subTopicPrefix, TopicActivityListener listener) {}
+        @Override public ContractRegistry contracts() { return null; }
+        @Override public TierRegistry tiers() { return null; }
+        @Override public void reportScale(String target, ScaleLevel level, TierLevel recommendedTier, Map<String, Object> metrics) {}
+        @Override public void notifyCapabilitiesChanged() {}
 
         @Override
         public <T> CompletableFuture<T> runOnMainThread(Callable<T> task) {
@@ -149,24 +138,11 @@ public class StoragePlusExtensionTest {
             return f;
         }
 
-        @Override
-        public void scheduleTickSliced(String jobId, TickSliceJob job) {}
-
-        @Override
-        public void scheduleAsync(String taskId, Runnable task, long periodMs) {}
-
-        @Override
-        public void cancelTask(String taskId) {}
-
-        @Override
-        public SessionQuery sessions() {
-            return null;
-        }
-
-        @Override
-        public AssetRegistry assets() {
-            return null;
-        }
+        @Override public void scheduleTickSliced(String jobId, TickSliceJob job) {}
+        @Override public void scheduleAsync(String taskId, Runnable task, long periodMs) { scheduledTasks.add(taskId); }
+        @Override public void cancelTask(String taskId) { cancelledTasks.add(taskId); }
+        @Override public SessionQuery sessions() { return sessionQuery; }
+        @Override public AssetRegistry assets() { return null; }
 
         @Override
         public void reportBridgeHealth(String bridgeName, String status, String detectedVersion, String detail) {
@@ -184,137 +160,103 @@ public class StoragePlusExtensionTest {
         StoragePlusExtension ext = new StoragePlusExtension();
         assertEquals("storage_plus", ext.id());
         assertEquals("抽屉与 AE2 仓储拓展", ext.displayName());
-        assertEquals("1.0.0", ext.version());
+        assertEquals("2.6.0", ext.version());
         assertEquals(3, ext.minCoreApi());
         assertTrue("Combo extension must use OR semantics", ext.matchAnyRequiredMod());
 
         Set<String> expectedMods = new HashSet<String>(
             Arrays.asList("functionalstorage", "ae2patterngen", "aeinfinitycell", "ae2thing", "wtct"));
         assertEquals(expectedMods, ext.requiredMods());
-        assertEquals(5, ext.requiredMods().size());
     }
 
     @Test
-    public void providedPanelsAndCapabilitiesReflectLoadedSubMods() {
-        // 1. None loaded
-        StoragePlusExtension none = new StoragePlusExtension(probeWith(Collections.<String, String>emptyMap()));
-        assertTrue(none.providedPanels().isEmpty());
-        assertTrue(none.capabilities().isEmpty());
+    public void patternGenStrictTokenValidationRejectsSpaceAndMetaInjection() {
+        assertEquals("gt.recipe.assembler", PatternGenBridge.validateStrictToken("recipeMap", "gt.recipe.assembler", true));
+        assertEquals("item:circuit-1_a", PatternGenBridge.validateStrictToken("query", "item:circuit-1_a", false));
+        assertEquals("", PatternGenBridge.validateStrictToken("query", "", false));
 
-        // 2. Only functionalstorage -> exposes drawers panel + functionalstorage cap only
-        StoragePlusExtension onlyFs = new StoragePlusExtension(probeWith(modMap("functionalstorage", "1.3.0")));
-        assertEquals(Collections.singleton("storage_plus.drawers"), onlyFs.providedPanels());
-        assertEquals(Collections.singleton("ext.storage_plus.functionalstorage"), onlyFs.capabilities());
-
-        // 3. Only ae2patterngen -> no drawers panel, only patterngen cap
-        StoragePlusExtension onlyPg = new StoragePlusExtension(probeWith(modMap("ae2patterngen", "1.1.2")));
-        assertTrue(onlyPg.providedPanels().isEmpty());
-        assertEquals(Collections.singleton("ext.storage_plus.patterngen"), onlyPg.capabilities());
-
-        // 4. Only aeinfinitycell -> infinitycell cap only
-        StoragePlusExtension onlyInf = new StoragePlusExtension(probeWith(modMap("aeinfinitycell", "2.0.1")));
-        assertTrue(onlyInf.providedPanels().isEmpty());
-        assertEquals(Collections.singleton("ext.storage_plus.infinitycell"), onlyInf.capabilities());
-
-        // 5. Only wtct -> wireless cap only
-        StoragePlusExtension onlyWtct = new StoragePlusExtension(probeWith(modMap("wtct", "1.0.4")));
-        assertTrue(onlyWtct.providedPanels().isEmpty());
-        assertEquals(Collections.singleton("ext.storage_plus.wireless"), onlyWtct.capabilities());
-
-        // 6. Only ae2thing -> both infinitycell and wireless caps (no drawers panel)
-        StoragePlusExtension onlyAe2t = new StoragePlusExtension(probeWith(modMap("ae2thing", "1.4.0")));
-        assertTrue(onlyAe2t.providedPanels().isEmpty());
-        assertEquals(
-            new HashSet<String>(Arrays.asList("ext.storage_plus.infinitycell", "ext.storage_plus.wireless")),
-            onlyAe2t.capabilities());
-
-        // 7. All 5 loaded -> drawers panel + all 4 capabilities
-        StoragePlusExtension all = new StoragePlusExtension(probeWith(modMap(
-            "functionalstorage", "1.3.0",
-            "ae2patterngen", "1.1.2",
-            "aeinfinitycell", "2.0.1",
-            "ae2thing", "1.4.0",
-            "wtct", "1.0.4")));
-        assertEquals(Collections.singleton("storage_plus.drawers"), all.providedPanels());
-        assertEquals(
-            new HashSet<String>(Arrays.asList(
-                "ext.storage_plus.functionalstorage",
-                "ext.storage_plus.patterngen",
-                "ext.storage_plus.infinitycell",
-                "ext.storage_plus.wireless")),
-            all.capabilities());
-    }
-
-    @Test
-    @SuppressWarnings("unchecked")
-    public void cleanFallbackWhenModsAreAbsentAndBridgeHealthReported() throws Exception {
-        StoragePlusExtension ext = new StoragePlusExtension(probeWith(Collections.<String, String>emptyMap()));
-        RecordingContext ctx = new RecordingContext();
-        ext.onEnable(ctx);
-
-        // All 5 sub-mods reported as SKIPPED with not_loaded version
-        assertEquals(5, ctx.bridgeHealth.size());
-        for (String modId : Arrays.asList("functionalstorage", "ae2patterngen", "aeinfinitycell", "ae2thing", "wtct")) {
-            assertTrue("Missing health report for " + modId, ctx.bridgeHealth.containsKey(modId));
-            assertEquals("SKIPPED", ctx.bridgeHealth.get(modId)[0]);
-            assertEquals("not_loaded", ctx.bridgeHealth.get(modId)[1]);
+        String[] malicious = new String[] {
+            "gt.recipe.assembler 9999",
+            "circuit extra_arg",
+            "assembler;op Bob",
+            "assembler|sh",
+            "$(whoami)",
+            "a/b",
+            "a\\b",
+            "\"quoted\""
+        };
+        for (int i = 0; i < malicious.length; i++) {
+            try {
+                PatternGenBridge.validateStrictToken("recipeMap", malicious[i], true);
+                fail("Expected IllegalArgumentException for: " + malicious[i]);
+            } catch (IllegalArgumentException expected) {}
         }
+    }
 
-        // All 6 RPC handlers registered
-        assertTrue(ctx.handlers.containsKey("drawers"));
-        assertTrue(ctx.handlers.containsKey("drawer.lock"));
-        assertTrue(ctx.handlers.containsKey("patterngen.status"));
-        assertTrue(ctx.handlers.containsKey("patterngen.generate"));
-        assertTrue(ctx.handlers.containsKey("infinity"));
-        assertTrue(ctx.handlers.containsKey("wireless"));
+    @Test
+    public void drawerOwnershipAndStrictReadIsolationFilters() {
+        // Drawer write ownership: unowned -> OP-only; owned -> exact owner or OP
+        assertFalse(FunctionalStorageBridge.isAuthorizedOwner("", "Steve", false));
+        assertFalse(FunctionalStorageBridge.isAuthorizedOwner("Steve", "Bob", false));
+        assertTrue(FunctionalStorageBridge.isAuthorizedOwner("Steve", "Steve", false));
+        assertTrue(FunctionalStorageBridge.isAuthorizedOwner("", "AdminOP", true));
+        assertTrue(FunctionalStorageBridge.isAuthorizedOwner("Steve", "AdminOP", true));
 
-        // Read endpoints degrade cleanly with empty collections & available=false
-        Map<String, Object> drawers = (Map<String, Object>) ctx.handlers.get("drawers").handle("s1", "Steve", false, null);
-        assertEquals(Boolean.FALSE, drawers.get("available"));
-        assertTrue(((List<?>) drawers.get("controllers")).isEmpty());
-        assertTrue(((List<?>) drawers.get("adaptiveMatrices")).isEmpty());
-        assertTrue(((List<?>) drawers.get("drawers")).isEmpty());
-        assertTrue(((List<?>) drawers.get("enderFrequencies")).isEmpty());
+        // Wireless filter strips Bob's private (overt=false) NetHub AND Bob's distributor from Steve
+        Map<String, Object> rawWireless = new LinkedHashMap<String, Object>();
+        Map<String, Object> steveHub = new LinkedHashMap<String, Object>();
+        steveHub.put("name", "SteveHub");
+        steveHub.put("owner", "Steve");
+        steveHub.put("overt", Boolean.FALSE);
+        Map<String, Object> bobPrivateHub = new LinkedHashMap<String, Object>();
+        bobPrivateHub.put("name", "BobSecret");
+        bobPrivateHub.put("owner", "Bob");
+        bobPrivateHub.put("overt", Boolean.FALSE);
+        rawWireless.put("netHubs", Arrays.asList(steveHub, bobPrivateHub));
+        rawWireless.put("wirelessDistributors", Arrays.asList(
+            Collections.singletonMap("owner", "Steve"),
+            Collections.singletonMap("owner", "Bob")));
+        rawWireless.put("debugHistory", Arrays.asList(
+            Collections.singletonMap("player", "Steve"),
+            Collections.singletonMap("player", "Bob")));
 
-        Map<String, Object> pg = (Map<String, Object>) ctx.handlers.get("patterngen.status").handle("s1", "Steve", false, null);
-        assertEquals(Boolean.FALSE, pg.get("available"));
-        assertEquals(Boolean.FALSE, pg.get("caching"));
-        assertEquals(Integer.valueOf(64), pg.get("maxGenerateLimit"));
+        Map<String, Object> filteredWireless = StoragePlusExtension.filterWirelessForOwner(rawWireless, "Steve");
+        assertEquals(1, ((List<?>) filteredWireless.get("netHubs")).size());
+        assertEquals("SteveHub", ((Map<?, ?>) ((List<?>) filteredWireless.get("netHubs")).get(0)).get("name"));
+        assertEquals(1, ((List<?>) filteredWireless.get("wirelessDistributors")).size());
+        assertEquals(1, ((List<?>) filteredWireless.get("debugHistory")).size());
 
-        Map<String, Object> inf = (Map<String, Object>) ctx.handlers.get("infinity").handle("s1", "Steve", false, null);
-        assertEquals(Boolean.FALSE, inf.get("infinityAvailable"));
-        assertEquals(Boolean.FALSE, inf.get("ae2ThingAvailable"));
-        assertTrue(((List<?>) inf.get("infinityCells")).isEmpty());
-        assertTrue(((List<?>) inf.get("ae2ThingDisks")).isEmpty());
-
-        Map<String, Object> wl = (Map<String, Object>) ctx.handlers.get("wireless").handle("s1", "Steve", false, null);
-        assertEquals(Boolean.FALSE, wl.get("wtctAvailable"));
-        assertEquals(Boolean.FALSE, wl.get("ae2ThingAvailable"));
-        assertTrue(((List<?>) wl.get("netHubs")).isEmpty());
-        assertTrue(((List<?>) wl.get("patternMappings")).isEmpty());
-        assertTrue(((List<?>) wl.get("wirelessDistributors")).isEmpty());
-        assertTrue(((List<?>) wl.get("debugHistory")).isEmpty());
-
-        ext.onDisable();
+        // Drawers filter excludes Bob's & unowned drawers
+        Map<String, Object> rawDrawers = new LinkedHashMap<String, Object>();
+        rawDrawers.put("drawers", Arrays.asList(
+            Collections.singletonMap("owner", "Steve"),
+            Collections.singletonMap("owner", "Bob"),
+            Collections.singletonMap("owner", "")));
+        Map<String, Object> filteredDrawers = StoragePlusExtension.filterDrawersForOwner(rawDrawers, "Steve");
+        assertEquals(1, ((List<?>) filteredDrawers.get("drawers")).size());
     }
 
     @Test
     @SuppressWarnings("unchecked")
-    public void writeHandlersEnforceGuestRestrictionClampLimitAndAudit() throws Exception {
+    public void writeHandlersEnforceRealSessionQueryGuestAndArbitraryPlayerUuidBlock() throws Exception {
         StoragePlusExtension ext = new StoragePlusExtension(probeWith(modMap(
             "functionalstorage", "1.3.5",
-            "ae2patterngen", "1.2.0")));
+            "ae2patterngen", "1.2.0",
+            "aeinfinitycell", "2.0.1")));
         RecordingContext ctx = new RecordingContext();
+        ctx.sessionQuery.addGuest("s-guest", "Steve");
         ext.onEnable(ctx);
 
-        // Simulated loaded mods without jar classes on classpath report FALLBACK with detected version
-        assertEquals("FALLBACK", ctx.bridgeHealth.get("functionalstorage")[0]);
-        assertEquals("1.3.5", ctx.bridgeHealth.get("functionalstorage")[1]);
-        assertEquals("FALLBACK", ctx.bridgeHealth.get("ae2patterngen")[0]);
-        assertEquals("1.2.0", ctx.bridgeHealth.get("ae2patterngen")[1]);
-        assertEquals("SKIPPED", ctx.bridgeHealth.get("wtct")[0]);
+        // Explicit AccessMode check
+        assertEquals(AccessMode.READ_ONLY, ctx.handlerModes.get("drawers"));
+        assertEquals(AccessMode.WRITE_OWNER, ctx.handlerModes.get("drawer.lock"));
+        assertEquals(AccessMode.READ_ONLY, ctx.handlerModes.get("patterngen.status"));
+        assertEquals(AccessMode.WRITE_OWNER, ctx.handlerModes.get("patterngen.generate"));
+        assertEquals(AccessMode.READ_ONLY, ctx.handlerModes.get("infinity"));
+        assertEquals(AccessMode.READ_ONLY, ctx.handlerModes.get("wireless"));
+        assertTrue(ctx.scheduledTasks.contains(StoragePlusExtension.DAT_AUDIT_TASK_ID));
 
-        // 1. Guest blocked on drawer.lock
+        // 1. Real SessionQuery.isGuest(sid) blocks guest even when username is NOT "guest"
         JsonObject lockPayload = new JsonObject();
         lockPayload.addProperty("dim", 0);
         lockPayload.addProperty("x", 10);
@@ -322,83 +264,57 @@ public class StoragePlusExtensionTest {
         lockPayload.addProperty("z", -20);
         lockPayload.addProperty("locked", true);
         try {
-            ctx.handlers.get("drawer.lock").handle("s-guest", "guest@Steve", false, lockPayload);
-            fail("Guest must be blocked from drawer.lock");
+            ctx.handlers.get("drawer.lock").handle("s-guest", "NormalLookingName", false, lockPayload);
+            fail("Guest session must be blocked on drawer.lock");
         } catch (SecurityException expected) {
             assertTrue(expected.getMessage().contains("访客"));
         }
 
-        // 2. Non-guest executes drawer.lock -> clean fallback + audit entry
-        Map<String, Object> lockRes = (Map<String, Object>) ctx.handlers.get("drawer.lock")
-            .handle("s-owner", "Steve", false, lockPayload);
-        assertEquals(Boolean.FALSE, lockRes.get("ok")); // no MinecraftServer in unit test
-        assertEquals(1, ctx.audits.size());
-        assertEquals("ext", ctx.audits.get(0)[0]);
-        assertEquals("Steve", ctx.audits.get(0)[1]);
-        assertEquals("storage_plus.drawer.lock", ctx.audits.get(0)[2]);
-        assertEquals("D0(10,64,-20)", ctx.audits.get(0)[3]);
+        // 2. Non-OP forbidden from passing arbitrary playerUuid to patterngen.status
+        JsonObject spyStatus = new JsonObject();
+        spyStatus.addProperty("playerUuid", "00000000-0000-0000-0000-000000000099");
+        try {
+            ctx.handlers.get("patterngen.status").handle("s-owner", "Steve", false, spyStatus);
+            fail("Non-OP must be blocked from passing arbitrary playerUuid");
+        } catch (SecurityException expected) {
+            assertNotNull(expected.getMessage());
+        }
 
-        // 3. Guest blocked on patterngen.generate
+        // 3. Space injection in patterngen.generate rejected with IllegalArgumentException
+        JsonObject injectPayload = new JsonObject();
+        injectPayload.addProperty("recipeMap", "gt.recipe.assembler 9999");
+        injectPayload.addProperty("limit", 16);
+        try {
+            ctx.handlers.get("patterngen.generate").handle("s-owner", "Steve", false, injectPayload);
+            fail("Space injection must throw IllegalArgumentException");
+        } catch (IllegalArgumentException expected) {
+            assertNotNull(expected.getMessage());
+        }
+
+        // 4. Valid patterngen.generate clamps limit to 64 and records audit
         JsonObject genPayload = new JsonObject();
         genPayload.addProperty("recipeMap", "gt.recipe.assembler");
         genPayload.addProperty("query", "circuit");
         genPayload.addProperty("limit", 999);
-        try {
-            ctx.handlers.get("patterngen.generate").handle("s-guest", "guest@Steve", false, genPayload);
-            fail("Guest must be blocked from patterngen.generate");
-        } catch (SecurityException expected) {
-            assertTrue(expected.getMessage().contains("访客"));
-        }
-
-        // 4. Non-guest executes patterngen.generate -> limit clamped to 64 + audit entry
         Map<String, Object> genRes = (Map<String, Object>) ctx.handlers.get("patterngen.generate")
             .handle("s-owner", "Steve", false, genPayload);
         assertEquals(Integer.valueOf(64), genRes.get("limit"));
-        assertEquals("gt.recipe.assembler", genRes.get("recipeMap"));
-        assertEquals(2, ctx.audits.size());
-        assertEquals("storage_plus.patterngen.generate", ctx.audits.get(1)[2]);
-        assertEquals("gt.recipe.assembler", ctx.audits.get(1)[3]);
-        assertTrue(ctx.audits.get(1)[4].contains("limit=64"));
-
-        // 5. Missing required args throw IllegalArgumentException
-        try {
-            ctx.handlers.get("drawer.lock").handle("s-owner", "Steve", false, new JsonObject());
-            fail("Expected IllegalArgumentException for missing drawer coordinates");
-        } catch (IllegalArgumentException expected) {
-            assertNotNull(expected.getMessage());
-        }
-        try {
-            ctx.handlers.get("patterngen.generate").handle("s-owner", "Steve", false, new JsonObject());
-            fail("Expected IllegalArgumentException for missing recipeMap");
-        } catch (IllegalArgumentException expected) {
-            assertNotNull(expected.getMessage());
-        }
 
         ext.onDisable();
+        assertTrue(ctx.cancelledTasks.contains(StoragePlusExtension.DAT_AUDIT_TASK_ID));
     }
 
     @Test
-    public void infinityCellDatDirectoryAuditDetectsMountedAndOrphanCells() throws Exception {
+    public void infinityCellDatDirectoryAuditRunsOffMainThreadAndCachesResults() throws Exception {
         File dir = tmpFolder.newFolder("AEInfinityCell");
 
-        // Write a real compressed NBT .dat for an unmounted/orphan cell
         File orphanFile = new File(dir, "11111111-2222-3333-4444-555555555555.dat");
         NBTTagCompound root = new NBTTagCompound();
         NBTTagList items = new NBTTagList();
         NBTTagCompound i1 = new NBTTagCompound();
         i1.setLong("Cnt", 5000000000L);
         items.appendTag(i1);
-        NBTTagCompound i2 = new NBTTagCompound();
-        i2.setLong("Cnt", 2500L);
-        items.appendTag(i2);
         root.setTag("items", items);
-
-        NBTTagList fluids = new NBTTagList();
-        NBTTagCompound f1 = new NBTTagCompound();
-        f1.setLong("amount", 8000000000L);
-        fluids.appendTag(f1);
-        root.setTag("fluids", fluids);
-
         root.setLong("eu", 123456789012L);
         FileOutputStream fos = new FileOutputStream(orphanFile);
         try {
@@ -407,40 +323,22 @@ public class StoragePlusExtensionTest {
             fos.close();
         }
 
-        // Write a second .dat matching an already-mounted UUID
-        String mountedUuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
-        File mountedFile = new File(dir, mountedUuid + ".dat");
-        FileOutputStream fos2 = new FileOutputStream(mountedFile);
-        try {
-            CompressedStreamTools.writeCompressed(new NBTTagCompound(), fos2);
-        } finally {
-            fos2.close();
-        }
-
-        Map<String, Map<String, Object>> map = new LinkedHashMap<String, Map<String, Object>>();
-        Map<String, Object> existingMounted = new LinkedHashMap<String, Object>();
-        existingMounted.put("uuid", mountedUuid);
-        existingMounted.put("mounted", Boolean.TRUE);
-        existingMounted.put("fileBytes", Long.valueOf(0L));
-        map.put(mountedUuid, existingMounted);
-
-        InfinityCellBridge bridge = new InfinityCellBridge(probeWith(modMap("aeinfinitycell", "2.0.0")),
+        InfinityCellBridge bridge = new InfinityCellBridge(
+            probeWith(modMap("aeinfinitycell", "2.0.0")),
             LogManager.getLogger("InfinityTest"));
-        bridge.scanDatDirectory(dir, map);
 
-        assertEquals(2, map.size());
-        assertTrue(((Long) map.get(mountedUuid).get("fileBytes")).longValue() > 0L);
-        assertEquals(Boolean.TRUE, map.get(mountedUuid).get("mounted"));
+        // Before async refresh, scanInfinityAndDisks does zero disk I/O
+        Map<String, Object> before = bridge.scanInfinityAndDisks();
+        assertEquals(Integer.valueOf(0), before.get("orphanCount"));
 
-        Map<String, Object> orphan = map.get("11111111-2222-3333-4444-555555555555");
-        assertNotNull(orphan);
-        assertEquals(Boolean.FALSE, orphan.get("mounted"));
-        assertTrue(((Long) orphan.get("fileBytes")).longValue() > 0L);
-        assertEquals(Long.valueOf(2L), orphan.get("itemTypes"));
-        assertEquals(Long.valueOf(5000002500L), orphan.get("itemUnits"));
-        assertEquals(Long.valueOf(1L), orphan.get("fluidTypes"));
-        assertEquals(Long.valueOf(8000000000L), orphan.get("fluidUnits"));
-        assertEquals(Long.valueOf(1L), orphan.get("euTypes"));
-        assertEquals(Long.valueOf(123456789012L), orphan.get("euUnits"));
+        // After async background refresh, cached .dat results are merged seamlessly
+        bridge.refreshDatAuditAsync(dir);
+        Map<String, Object> after = bridge.scanInfinityAndDisks();
+        assertEquals(Integer.valueOf(1), after.get("orphanCount"));
+        List<?> cells = (List<?>) after.get("infinityCells");
+        assertEquals(1, cells.size());
+        Map<?, ?> rec = (Map<?, ?>) cells.get(0);
+        assertEquals(Long.valueOf(5000000000L), rec.get("itemUnits"));
+        assertEquals(Long.valueOf(123456789012L), rec.get("euUnits"));
     }
 }

@@ -264,10 +264,13 @@ public final class Gt5uApiProbe {
                     }
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
         try {
             return Loader.isModLoaded("gregtech") ? "unknown" : "not_loaded";
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return "unknown";
         }
     }
@@ -324,7 +327,8 @@ public final class Gt5uApiProbe {
     private static Class<?> loadClass(String name) {
         try {
             return Class.forName(name);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return null;
         }
     }
@@ -341,14 +345,18 @@ public final class Gt5uApiProbe {
             Method m = cls.getMethod(name, params);
             m.setAccessible(true);
             return m;
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
         Class<?> cur = cls;
         while (cur != null && cur != Object.class) {
             try {
                 Method m = cur.getDeclaredMethod(name, params);
                 m.setAccessible(true);
                 return m;
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
             cur = cur.getSuperclass();
         }
         return null;
@@ -360,14 +368,18 @@ public final class Gt5uApiProbe {
             Field f = cls.getField(name);
             f.setAccessible(true);
             return f;
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
         Class<?> cur = cls;
         while (cur != null && cur != Object.class) {
             try {
                 Field f = cur.getDeclaredField(name);
                 f.setAccessible(true);
                 return f;
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
             cur = cur.getSuperclass();
         }
         return null;

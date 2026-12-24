@@ -9,12 +9,12 @@ import java.net.HttpURLConnection;
 import java.net.MalformedURLException;
 import java.net.Proxy;
 import java.net.URI;
-import java.net.URISyntaxException;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -23,6 +23,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
+import com.general000.griddeck.core.util.OutboundUrlGuard;
 import com.general000.griddeck.ext.ai.model.AiProfile;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
@@ -93,6 +94,14 @@ public interface LlmProviderClient {
      */
     LlmResult complete(AiProfile profile, String apiKey, String systemPrompt, List<LlmMessage> messages);
 
+    /**
+     * Executes a chat completion call with explicit SSRF allowlist &amp; GridDeck server port context.
+     */
+    default LlmResult complete(AiProfile profile, String apiKey, String systemPrompt, List<LlmMessage> messages,
+        Collection<String> allowedHosts, int serverPort) {
+        return complete(profile, apiKey, systemPrompt, messages);
+    }
+
     static LlmProviderClient defaultHttp() {
         return new HttpLlmProviderClient();
     }
@@ -129,11 +138,19 @@ public interface LlmProviderClient {
     }
 
     /**
-     * Strictly validates an LLM endpoint URL.
-     * Permits {@code https://} OR loopback {@code http://127.0.0.1} / {@code http://localhost} / {@code http://[::1]}.
-     * Rejects external plaintext {@code http://} and non-HTTP schemes.
+     * Strictly validates an LLM endpoint URL through {@link OutboundUrlGuard} (HTTPS-only by default,
+     * DNS-resolved SSRF protection against loopback, RFC1918, CGNAT, metadata, and self-port).
      */
     static String validateBaseUrl(String rawUrl) {
+        return validateBaseUrl(rawUrl, Collections.<String>emptyList(), 8090, null);
+    }
+
+    static String validateBaseUrl(String rawUrl, Collection<String> allowedHosts, int serverPort) {
+        return validateBaseUrl(rawUrl, allowedHosts, serverPort, null);
+    }
+
+    static String validateBaseUrl(String rawUrl, Collection<String> allowedHosts, int serverPort,
+        OutboundUrlGuard.DnsResolver dnsResolver) {
         if (rawUrl == null || rawUrl.trim().isEmpty()) {
             throw new IllegalArgumentException("模型接口 Base URL 不能为空");
         }
@@ -147,41 +164,28 @@ public interface LlmProviderClient {
                 throw new IllegalArgumentException("Base URL 不能包含空白或控制字符");
             }
         }
-        URI uri;
-        try {
-            uri = new URI(trimmed);
-        } catch (URISyntaxException e) {
-            throw new IllegalArgumentException("Base URL 格式无效: " + e.getMessage());
-        }
+        URI uri = dnsResolver != null
+            ? OutboundUrlGuard.validateAndResolve(trimmed, allowedHosts, serverPort, dnsResolver)
+            : OutboundUrlGuard.validateAndResolve(trimmed, allowedHosts, serverPort);
         String scheme = uri.getScheme();
-        if (scheme == null || scheme.isEmpty()) {
-            throw new IllegalArgumentException("Base URL 缺少协议头（仅允许 https:// 或本机回环 http://）");
-        }
-        String host = uri.getHost();
-        if (host == null || host.isEmpty()) {
-            throw new IllegalArgumentException("Base URL 缺少有效主机名");
-        }
-        if ("http".equalsIgnoreCase(scheme)) {
-            if (!isLoopbackHost(host)) {
-                throw new IllegalArgumentException(
-                    "外部 LLM 接口必须使用 https://（明文 http:// 仅允许本机回环 127.0.0.1 / localhost / [::1]）");
-            }
-        } else if (!"https".equalsIgnoreCase(scheme)) {
-            throw new IllegalArgumentException("不支持的协议: " + scheme + "（仅允许 https 或本机回环 http）");
-        }
         try {
             uri.toURL();
         } catch (MalformedURLException e) {
             throw new IllegalArgumentException("Base URL 无法解析: " + e.getMessage());
         }
-        while (trimmed.endsWith("/") && trimmed.length() > scheme.length() + 3) {
+        while (trimmed.endsWith("/") && scheme != null && trimmed.length() > scheme.length() + 3) {
             trimmed = trimmed.substring(0, trimmed.length() - 1);
         }
         return trimmed;
     }
 
     static String resolveEndpointUrl(String protocol, String baseUrl, String model) {
-        String validBase = validateBaseUrl(baseUrl);
+        return resolveEndpointUrl(protocol, baseUrl, model, Collections.<String>emptyList(), 8090, null);
+    }
+
+    static String resolveEndpointUrl(String protocol, String baseUrl, String model,
+        Collection<String> allowedHosts, int serverPort, OutboundUrlGuard.DnsResolver dnsResolver) {
+        String validBase = validateBaseUrl(baseUrl, allowedHosts, serverPort, dnsResolver);
         String proto = validateProtocol(protocol);
         String lower = validBase.toLowerCase(Locale.ROOT);
 
@@ -233,18 +237,38 @@ public interface LlmProviderClient {
 
         private final int maxConnectTimeoutMs;
         private final int defaultReadTimeoutMs;
+        private final boolean allowLoopbackForTests;
+        private final OutboundUrlGuard.DnsResolver dnsResolver;
 
         public HttpLlmProviderClient() {
-            this(DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_READ_TIMEOUT_MS);
+            this(DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_READ_TIMEOUT_MS, false, null);
         }
 
         public HttpLlmProviderClient(int maxConnectTimeoutMs, int defaultReadTimeoutMs) {
+            this(maxConnectTimeoutMs, defaultReadTimeoutMs, false, null);
+        }
+
+        public HttpLlmProviderClient(int maxConnectTimeoutMs, int defaultReadTimeoutMs,
+            boolean allowLoopbackForTests) {
+            this(maxConnectTimeoutMs, defaultReadTimeoutMs, allowLoopbackForTests, null);
+        }
+
+        public HttpLlmProviderClient(int maxConnectTimeoutMs, int defaultReadTimeoutMs,
+            boolean allowLoopbackForTests, OutboundUrlGuard.DnsResolver dnsResolver) {
             this.maxConnectTimeoutMs = Math.max(500, maxConnectTimeoutMs);
             this.defaultReadTimeoutMs = Math.max(1000, defaultReadTimeoutMs);
+            this.allowLoopbackForTests = allowLoopbackForTests;
+            this.dnsResolver = dnsResolver;
         }
 
         @Override
         public LlmResult complete(AiProfile profile, String apiKey, String systemPrompt, List<LlmMessage> messages) {
+            return complete(profile, apiKey, systemPrompt, messages, Collections.<String>emptyList(), 8090);
+        }
+
+        @Override
+        public LlmResult complete(AiProfile profile, String apiKey, String systemPrompt, List<LlmMessage> messages,
+            Collection<String> allowedHosts, int serverPort) {
             long startNs = System.nanoTime();
             if (profile == null) {
                 return LlmResult.fail("", "", "AI Profile 不能为空", 0, elapsedMs(startNs));
@@ -262,9 +286,23 @@ public interface LlmProviderClient {
                 String rawBase = (profile.baseUrl != null && !profile.baseUrl.trim().isEmpty())
                     ? profile.baseUrl
                     : LlmProviderClient.defaultBaseUrlForProtocol(protocol);
-                endpointUrl = LlmProviderClient.resolveEndpointUrl(protocol, rawBase, model);
-            } catch (IllegalArgumentException e) {
-                return LlmResult.fail(providerLabel, model, e.getMessage(), 0, elapsedMs(startNs));
+                Collection<String> effAllowed = allowedHosts;
+                int effPort = serverPort;
+                if (allowLoopbackForTests) {
+                    List<String> merged = new ArrayList<String>();
+                    if (allowedHosts != null) {
+                        merged.addAll(allowedHosts);
+                    }
+                    merged.add("127.0.0.1");
+                    merged.add("localhost");
+                    merged.add("::1");
+                    effAllowed = merged;
+                    effPort = 0;
+                }
+                endpointUrl = LlmProviderClient.resolveEndpointUrl(
+                    protocol, rawBase, model, effAllowed, effPort, dnsResolver);
+            } catch (RuntimeException e) {
+                return LlmResult.fail(providerLabel, model, scrubSecret(e.getMessage(), apiKey), 0, elapsedMs(startNs));
             }
 
             String requestJson;
@@ -294,7 +332,7 @@ public interface LlmProviderClient {
                 conn.setDoOutput(true);
                 conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
                 conn.setRequestProperty("Accept", "application/json");
-                conn.setRequestProperty("User-Agent", "GridDeck-GTNH-AI/2.0");
+                conn.setRequestProperty("User-Agent", "GridDeck-GTNH-AI/2.6");
 
                 String cleanKey = apiKey != null ? apiKey.trim() : "";
                 if (PROTOCOL_OPENAI.equals(protocol)) {
@@ -325,7 +363,7 @@ public interface LlmProviderClient {
                 String rawResp = readBounded(stream, MAX_RESPONSE_CHARS);
 
                 if (status < 200 || status >= 300) {
-                    String errDetail = extractErrorMessage(rawResp);
+                    String errDetail = scrubSecret(extractErrorMessage(rawResp), cleanKey);
                     String msg = "HTTP " + status + (errDetail.isEmpty() ? "" : ": " + errDetail);
                     return LlmResult.fail(providerLabel, model, msg, status, elapsedMs(startNs));
                 }
@@ -337,13 +375,21 @@ public interface LlmProviderClient {
                 }
                 return LlmResult.ok(providerLabel, model, text.trim(), status, elapsedMs(startNs));
             } catch (Exception e) {
-                String err = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                String err = scrubSecret(e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName(), apiKey);
                 return LlmResult.fail(providerLabel, model, "请求失败: " + err, 0, elapsedMs(startNs));
             } finally {
                 if (conn != null) {
                     conn.disconnect();
                 }
             }
+        }
+
+        private static String scrubSecret(String msg, String apiKey) {
+            if (msg == null) return "";
+            if (apiKey == null || apiKey.trim().isEmpty()) return msg;
+            String k = apiKey.trim();
+            if (k.length() < 4) return msg;
+            return msg.replace(k, "[REDACTED]");
         }
 
         static String buildRequestJson(String protocol, String model, String systemPrompt, List<LlmMessage> messages) {

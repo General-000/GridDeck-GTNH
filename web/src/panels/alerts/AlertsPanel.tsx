@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { formatDateTime } from '../../core/format';
 import { socket } from '../../core/GridDeckSocket';
+import { isBrowserNotifyEnabled, setBrowserNotifyEnabled } from '../../core/notify';
 import { PanelProps } from '../../core/panelRegistry';
+import { asArr, asBool, asNum, asRec, asStr } from '../../core/parse';
 import { Icon } from '../../shell/icons';
 
 type AlertsTab = 'history' | 'rules' | 'channels';
@@ -64,7 +67,6 @@ interface ChannelsConfig {
 }
 
 const ALERTS_TOPIC = 'ext.alerts:live';
-const BROWSER_NOTIFY_KEY = 'griddeck_browser_notify';
 const MAX_HISTORY_CLIENT = 500;
 
 const OPERATOR_OPTIONS: Array<{ value: AlertOperator; symbol: string; zh: string; en: string }> = [
@@ -133,31 +135,6 @@ const FALLBACK_METRICS_CATALOG: MetricCatalogItem[] = [
     source: 'vehicle.fleet.v1'
   }
 ];
-
-function asRec(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
-}
-
-function asArr(v: unknown): unknown[] {
-  return Array.isArray(v) ? v : [];
-}
-
-function asStr(v: unknown, def = ''): string {
-  return v === null || v === undefined ? def : String(v);
-}
-
-function asNum(v: unknown, def = 0): number {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (typeof v === 'string' && v.trim() !== '') {
-    const n = Number(v);
-    if (Number.isFinite(n)) return n;
-  }
-  return def;
-}
-
-function asBool(v: unknown, def = false): boolean {
-  return typeof v === 'boolean' ? v : def;
-}
 
 function normalizeSeverity(raw: unknown): AlertSeverity {
   const s = asStr(raw, 'warn').toLowerCase().trim();
@@ -301,17 +278,6 @@ function parseChannelsConfig(raw: unknown): ChannelsConfig {
   };
 }
 
-function formatDateTime(ts: number): string {
-  if (!ts) return '—';
-  try {
-    const d = new Date(ts);
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-  } catch {
-    return '—';
-  }
-}
-
 function formatMetricVal(v: number | string | undefined): string {
   if (v === undefined || v === null) return '—';
   if (typeof v === 'number') {
@@ -365,15 +331,6 @@ function formatWebhookResult(res: unknown, isEn: boolean): string {
   if (r.ok === true || r.delivered === true) return isEn ? 'Webhook delivered' : 'Webhook 投递成功';
   if (r.ok === false) return isEn ? `Webhook failed: ${status || 'error'}` : `Webhook 投递失败：${status || '错误'}`;
   return status;
-}
-
-function readBrowserNotifyOptIn(): boolean {
-  try {
-    const v = localStorage.getItem(BROWSER_NOTIFY_KEY);
-    return v === 'true' || v === '1';
-  } catch {
-    return false;
-  }
 }
 
 function getNotificationApi(): typeof Notification | null {
@@ -457,7 +414,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
   });
   const [webhookUrlInput, setWebhookUrlInput] = useState('');
   const [savingChannels, setSavingChannels] = useState(false);
-  const [browserOptIn, setBrowserOptIn] = useState<boolean>(() => readBrowserNotifyOptIn());
+  const [browserOptIn, setBrowserOptIn] = useState<boolean>(() => isBrowserNotifyEnabled());
   const [browserPerm, setBrowserPerm] = useState<string>(() => {
     const api = getNotificationApi();
     return api ? api.permission : 'unsupported';
@@ -470,6 +427,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
 
   const filterRef = useRef({ sevFilter, onlyUnacked, searchQuery });
   filterRef.current = { sevFilter, onlyUnacked, searchQuery };
+  const historyReqSeqRef = useRef(0);
 
   const disabledReason = isGuest
     ? isEn
@@ -505,6 +463,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
     unacked: boolean = filterRef.current.onlyUnacked,
     q: string = filterRef.current.searchQuery
   ) {
+    const reqSeq = ++historyReqSeqRef.current;
     setLoadingHistory(true);
     try {
       const res = await socket.request(
@@ -519,6 +478,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
         },
         8000
       );
+      if (reqSeq !== historyReqSeqRef.current) return;
       const p = asRec(res.payload);
       const items = asArr(p.items ?? p.history ?? p.alerts)
         .map((it, i) => parseAlertRecord(it, i))
@@ -530,9 +490,13 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
       }
       setErr('');
     } catch (e) {
-      setErr((e as Error).message);
+      if (reqSeq === historyReqSeqRef.current) {
+        setErr((e as Error).message);
+      }
     } finally {
-      setLoadingHistory(false);
+      if (reqSeq === historyReqSeqRef.current) {
+        setLoadingHistory(false);
+      }
     }
   }
 
@@ -581,33 +545,19 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
     }
   }
 
-  // Subscribe to ext.alerts:live while mounted
+  // Ref-counted subscription to ext.alerts:live (never kills App.tsx global alert listener on unmount)
   useEffect(() => {
     let active = true;
-    let subscribed = false;
-
-    const doSubscribe = () => {
-      socket
-        .request('subscribe', { topic: ALERTS_TOPIC }, 4000)
-        .then(() => {
-          if (active) {
-            subscribed = true;
-            setLiveSubscribed(true);
-          }
-        })
-        .catch(() => {
-          if (active) setLiveSubscribed(false);
-        });
-    };
-
-    doSubscribe();
+    const unsubTopic = socket.subscribeTopic(ALERTS_TOPIC, { wantBinary: false });
+    setLiveSubscribed(socket.isOpen);
     void refreshAll();
 
     const offStatus = socket.onStatus((st) => {
-      if (st === 'open' && active) {
-        doSubscribe();
+      if (!active) return;
+      if (st === 'open') {
+        setLiveSubscribed(true);
         void refreshAll();
-      } else if (st === 'closed' && active) {
+      } else if (st === 'closed') {
         setLiveSubscribed(false);
       }
     });
@@ -629,9 +579,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
       active = false;
       offStatus();
       offText();
-      if (subscribed) {
-        void socket.request('unsubscribe', { topic: ALERTS_TOPIC }, 2000).catch(() => {});
-      }
+      unsubTopic();
     };
   }, []);
 
@@ -903,11 +851,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
 
   function handleToggleBrowserOptIn(next: boolean) {
     setBrowserOptIn(next);
-    try {
-      localStorage.setItem(BROWSER_NOTIFY_KEY, next ? 'true' : 'false');
-    } catch {
-      // ignore storage quota errors
-    }
+    setBrowserNotifyEnabled(next);
   }
 
   async function handleRequestBrowserPermission() {
@@ -1716,7 +1660,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
             </label>
 
             <div
-              style="background:#0a1220;border:1px solid var(--border);border-radius:9px;padding:12px 14px"
+              style="background:var(--panel-alt);border:1px solid var(--border);border-radius:9px;padding:12px 14px"
             >
               <div class="row" style="justify-content:space-between;margin-bottom:8px">
                 <div style="font-weight:600;font-size:0.95rem">
@@ -1838,7 +1782,7 @@ export default function AlertsPanel({ hello, lang, browsingMode, onNavigate }: P
                 <label class="muted" style="font-size:0.88rem">{isEn ? 'Webhook Delivery' : '通道开关'}</label>
                 <label
                   class="row"
-                  style="gap:7px;cursor:pointer;padding:7px 10px;border:1px solid var(--border);border-radius:7px;background:#0b1220"
+                  style="gap:7px;cursor:pointer;padding:7px 10px;border:1px solid var(--border);border-radius:7px;background:var(--slot-bg)"
                 >
                   <input
                     type="checkbox"

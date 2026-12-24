@@ -66,6 +66,17 @@ public interface AeCraftBridge {
 
     String findFirstBridgeWithPatternOnMainThread(String key);
 
+    /**
+     * Returns all active bridgeIds containing a crafting pattern for {@code key} so callers
+     * can filter by actor ACL before simulating/submitting.
+     */
+    default List<String> findBridgesWithPatternOnMainThread(String key) {
+        String first = findFirstBridgeWithPatternOnMainThread(key);
+        return (first != null && !first.isEmpty())
+            ? java.util.Collections.singletonList(first)
+            : java.util.Collections.<String>emptyList();
+    }
+
     StartedSimulation beginSimulationOnMainThread(String bridgeId, String key, long amount, boolean ignoreMissing,
         boolean liteMode, AssetRegistry assets);
 

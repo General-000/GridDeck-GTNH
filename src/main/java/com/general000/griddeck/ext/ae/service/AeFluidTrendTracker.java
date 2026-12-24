@@ -1,14 +1,7 @@
 package com.general000.griddeck.ext.ae.service;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.io.Reader;
-import java.io.Writer;
 import java.lang.reflect.Type;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -22,6 +15,7 @@ import java.util.Set;
 
 import org.apache.logging.log4j.Logger;
 
+import com.general000.griddeck.core.util.AtomicJsonStore;
 import com.general000.griddeck.ext.ae.model.AeStackEntry;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
@@ -213,11 +207,11 @@ public final class AeFluidTrendTracker {
     }
 
     private void load() {
-        if (file == null || !file.isFile()) {
+        if (file == null) {
             return;
         }
-        try (Reader r = new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8)) {
-            Map<String, List<String>> loaded = GSON.fromJson(r, PINS_MAP_TYPE);
+        try {
+            Map<String, List<String>> loaded = AtomicJsonStore.readJsonWithFallback(file, PINS_MAP_TYPE, GSON);
             if (loaded != null) {
                 pinsByBridge.clear();
                 for (Map.Entry<String, List<String>> e : loaded.entrySet()) {
@@ -250,33 +244,8 @@ public final class AeFluidTrendTracker {
                 serializable.put(e.getKey(), new ArrayList<String>(e.getValue()));
             }
         }
-        File parent = file.getParentFile();
-        if (parent != null && !parent.exists()) {
-            parent.mkdirs();
-        }
-        File tmp = new File(parent, file.getName() + ".tmp");
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(tmp), StandardCharsets.UTF_8)) {
-            GSON.toJson(serializable, PINS_MAP_TYPE, w);
-        } catch (Exception e) {
-            if (log != null) {
-                log.warn("[ext.ae] Failed to write fluid-pins.json.tmp: {}", e.getMessage());
-            }
-            return;
-        }
-        if (file.exists() && !file.delete()) {
-            writeDirect(serializable);
-            tmp.delete();
-            return;
-        }
-        if (!tmp.renameTo(file)) {
-            writeDirect(serializable);
-            tmp.delete();
-        }
-    }
-
-    private void writeDirect(Map<String, List<String>> serializable) {
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(file), StandardCharsets.UTF_8)) {
-            GSON.toJson(serializable, PINS_MAP_TYPE, w);
+        try {
+            AtomicJsonStore.writeJsonAtomic(file, serializable, GSON, true);
         } catch (Exception e) {
             if (log != null) {
                 log.warn("[ext.ae] Failed to save fluid-pins.json: {}", e.getMessage());

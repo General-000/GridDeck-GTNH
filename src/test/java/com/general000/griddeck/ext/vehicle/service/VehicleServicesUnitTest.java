@@ -3,17 +3,23 @@ package com.general000.griddeck.ext.vehicle.service;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.junit.After;
 import org.junit.Assert;
 import org.junit.Rule;
 import org.junit.Test;
@@ -35,19 +41,27 @@ import com.general000.griddeck.core.spi.TickSliceJob;
 import com.general000.griddeck.core.spi.TierLevel;
 import com.general000.griddeck.core.spi.TierRegistry;
 import com.general000.griddeck.core.spi.TopicActivityListener;
+import com.general000.griddeck.ext.vehicle.bridge.DroneSaveIndex;
+import com.general000.griddeck.ext.vehicle.bridge.GridDeckVehicleEntity;
 import com.general000.griddeck.ext.vehicle.bridge.VehicleWorldBridge;
 import com.general000.griddeck.ext.vehicle.model.DroneInfo;
 import com.general000.griddeck.ext.vehicle.model.DroneWaypoint;
 
 /**
- * Pure-Java unit tests for VEH-1 {@code ext.vehicle} settings clamping, {@code rts.anchor.v1}
- * mobile lease sync/reconnect/unregister, ownership &amp; distance/quota/rate governance,
- * formation spacing, and {@code vehicle.fleet.v1} host-verified contract.
+ * Pure-Java unit tests for {@code ext.vehicle} covering:
+ * settings clamping &amp; AtomicJsonStore reload, {@code rts.anchor.v1} lock-free mobile lease sync,
+ * strict multiplayer isolation, {@code vehicle.fleet.v1} owner-scoped {@code list}/{@code hover_all}/{@code move}/{@code rth},
+ * persisted tombstone resurrection guard &amp; duplicate ID regeneration, and Core-managed async ticker lifecycle.
  */
 public final class VehicleServicesUnitTest {
 
     @Rule
     public TemporaryFolder tmp = new TemporaryFolder();
+
+    @After
+    public void tearDown() {
+        DroneSaveIndex.initForWorld(null, null);
+    }
 
     @Test
     public void testSettingsClampingAndReload() throws Exception {
@@ -79,12 +93,13 @@ public final class VehicleServicesUnitTest {
         Assert.assertEquals(0, sync.activeLeaseCount());
         Assert.assertEquals(0, ctx.contractCalls.size());
 
-        // 2. When ext.rts becomes available -> registers mobile anchor
+        // 2. When ext.rts becomes available -> registers mobile anchor with ownerPlayer
         ctx.rtsAvailable = true;
         sync.syncDrones(Collections.singletonList(d1), 16);
         Assert.assertEquals(1, sync.activeLeaseCount());
         Assert.assertEquals("mobile:vehicle:drn_01", sync.getLinkedAnchorId("drn_01"));
         Assert.assertEquals("register", ctx.contractCalls.get(0).get("action"));
+        Assert.assertEquals("Alice", ctx.contractCalls.get(0).get("ownerPlayer"));
 
         // 3. No move & within 10s -> no redundant update call
         clock.addAndGet(3_000_000_000L);
@@ -120,8 +135,63 @@ public final class VehicleServicesUnitTest {
     }
 
     @Test
+    public void testRtsAnchorSyncDoesNotHoldLockDuringContractCall() throws Exception {
+        File dir = tmp.newFolder("veh-lockfree");
+        MockContext ctx = new MockContext(dir);
+        ctx.rtsAvailable = true;
+
+        final CountDownLatch enteredContractCall = new CountDownLatch(1);
+        final CountDownLatch allowContractReturn = new CountDownLatch(1);
+        ctx.onContractCallHook = new Runnable() {
+            @Override
+            public void run() {
+                enteredContractCall.countDown();
+                try {
+                    allowContractReturn.await(3, TimeUnit.SECONDS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        };
+
+        final VehicleRtsAnchorSync sync = new VehicleRtsAnchorSync(ctx);
+        final DroneInfo d1 = makeDrone("drn_lock_1", "Alice", 1, 0, 0, 65, 0, true);
+
+        Thread syncThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                sync.syncDrones(Collections.singletonList(d1), 16);
+            }
+        }, "test-sync-thread");
+        syncThread.start();
+
+        Assert.assertTrue("syncDrones should enter contract call", enteredContractCall.await(2, TimeUnit.SECONDS));
+
+        // While syncThread is blocked inside ContractBus.call(...), another thread MUST be able to read & mutate
+        // VehicleRtsAnchorSync without blocking (proving lock is NEVER held across ContractBus calls!).
+        final AtomicBoolean peerCompleted = new AtomicBoolean(false);
+        Thread peerThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                sync.activeLeaseCount();
+                sync.getLinkedAnchorId("drn_lock_1");
+                sync.unregisterOne("nonexistent");
+                peerCompleted.set(true);
+            }
+        }, "test-peer-thread");
+        peerThread.start();
+        peerThread.join(1500L);
+        Assert.assertTrue("Peer thread must NOT deadlock on VehicleRtsAnchorSync lock during in-flight contract call",
+            peerCompleted.get());
+
+        allowContractReturn.countDown();
+        syncThread.join(2000L);
+        Assert.assertEquals(1, sync.activeLeaseCount());
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
-    public void testOwnershipDistanceQuotaFormationAndContract() throws Exception {
+    public void testOwnershipDistanceQuotaFormationAndCoreScheduler() throws Exception {
         File dir = tmp.newFolder("veh-coord");
         VehicleSettingsStore settings = new VehicleSettingsStore(dir, null);
         settings.update(Integer.valueOf(2), Integer.valueOf(4), Integer.valueOf(16), Integer.valueOf(100), Boolean.FALSE);
@@ -131,6 +201,10 @@ public final class VehicleServicesUnitTest {
         MockWorldBridge bridge = new MockWorldBridge();
         VehicleRtsAnchorSync sync = new VehicleRtsAnchorSync(ctx);
         VehicleFleetCoordinator coord = new VehicleFleetCoordinator(ctx, bridge, settings, sync);
+
+        // Verify Core-managed async scheduling (zero raw ScheduledExecutorService threads)
+        coord.start();
+        Assert.assertTrue(ctx.scheduledTasks.contains(VehicleFleetCoordinator.TASK_VEHICLE_TICKER));
 
         // Non-OP spawn rejected
         boolean threw = false;
@@ -171,23 +245,122 @@ public final class VehicleServicesUnitTest {
         double sep = Math.hypot(after1.targetX - after2.targetX, after1.targetZ - after2.targetZ);
         Assert.assertTrue("Formation targets must be spaced apart", sep >= 2.0D);
 
-        // Public host-verified vehicle.fleet.v1 contract
-        ContractCallContext exCtx = new ContractCallContext("example", "vehicle.fleet.v1", true);
-        ContractResult cr = coord.handleFleetContract(exCtx, Collections.singletonMap("action", "list"));
-        Assert.assertTrue(cr.isOk());
-        Map<String, Object> crData = (Map<String, Object>) cr.getData();
-        Assert.assertEquals("example", crData.get("callerExt"));
-        Assert.assertEquals(2, ((List<?>) crData.get("drones")).size());
-        Assert.assertEquals(Integer.valueOf(2), crData.get("airCount"));
-        Assert.assertEquals(Integer.valueOf(0), crData.get("groundCount"));
+        coord.shutdown();
+        Assert.assertTrue(ctx.cancelledTasks.contains(VehicleFleetCoordinator.TASK_VEHICLE_TICKER));
     }
 
     @Test
-    public void testGroundRoverDirectDriveOwnershipAndAirRejection() throws Exception {
+    @SuppressWarnings("unchecked")
+    public void testFleetContractOwnerScopedListHoverMoveAndRth() throws Exception {
+        File dir = tmp.newFolder("veh-contract");
+        VehicleSettingsStore settings = new VehicleSettingsStore(dir, null);
+        settings.update(Integer.valueOf(4), Integer.valueOf(16), Integer.valueOf(16), Integer.valueOf(200), Boolean.FALSE);
+
+        MockContext ctx = new MockContext(dir);
+        ctx.rtsAvailable = true;
+        MockWorldBridge bridge = new MockWorldBridge();
+        VehicleRtsAnchorSync sync = new VehicleRtsAnchorSync(ctx);
+        VehicleFleetCoordinator coord = new VehicleFleetCoordinator(ctx, bridge, settings, sync);
+
+        // Seed vehicles owned by Alice and Bob
+        DroneInfo aliceAir = makeDrone("drn_alice", "Alice", 2, 0, 0, 70, 0, true);
+        aliceAir.mode = "moving";
+        DroneInfo bobRover = makeDrone("rov_bob", "Bob", 1, 0, 10, 64, 10, true);
+        bobRover.vehicleClass = "ground";
+        bobRover.mode = "moving";
+        bridge.drones.put(aliceAir.droneId, aliceAir);
+        bridge.drones.put(bobRover.droneId, bobRover);
+
+        ContractCallContext aiCtx = new ContractCallContext("ai", "vehicle.fleet.v1", true);
+
+        // 1. Actor-scoped list: Alice sees ONLY Alice's vehicle, GUEST of Alice sees Alice's, OP sees both, blank non-OP sees 0
+        Map<String, Object> listAlice = new LinkedHashMap<String, Object>();
+        listAlice.put("action", "list");
+        listAlice.put("actor", "Alice");
+        listAlice.put("op", Boolean.FALSE);
+        ContractResult rAlice = coord.handleFleetContract(aiCtx, listAlice);
+        Assert.assertTrue(rAlice.isOk());
+        List<DroneInfo> aliceDrones = (List<DroneInfo>) ((Map<?, ?>) rAlice.getData()).get("drones");
+        Assert.assertEquals(1, aliceDrones.size());
+        Assert.assertEquals("drn_alice", aliceDrones.get(0).droneId);
+
+        Map<String, Object> listGuest = new LinkedHashMap<String, Object>();
+        listGuest.put("action", "list");
+        listGuest.put("actor", "guest_user");
+        listGuest.put("role", "GUEST");
+        listGuest.put("guestOwner", "Alice");
+        listGuest.put("op", Boolean.FALSE);
+        ContractResult rGuest = coord.handleFleetContract(aiCtx, listGuest);
+        Assert.assertEquals(1, ((List<?>) ((Map<?, ?>) rGuest.getData()).get("drones")).size());
+
+        Map<String, Object> listOp = new LinkedHashMap<String, Object>();
+        listOp.put("action", "list");
+        listOp.put("actor", "Admin");
+        listOp.put("op", Boolean.TRUE);
+        ContractResult rOp = coord.handleFleetContract(aiCtx, listOp);
+        Assert.assertEquals(2, ((List<?>) ((Map<?, ?>) rOp.getData()).get("drones")).size());
+
+        // 2. Owner-scoped hover_all: Alice hovers ONLY Alice's drone; Bob's rover MUST remain moving!
+        Map<String, Object> hoverAlice = new LinkedHashMap<String, Object>();
+        hoverAlice.put("action", "hover_all");
+        hoverAlice.put("actor", "Alice");
+        hoverAlice.put("op", Boolean.FALSE);
+        ContractResult rHover = coord.handleFleetContract(aiCtx, hoverAlice);
+        Assert.assertTrue(rHover.isOk());
+        Assert.assertEquals(Integer.valueOf(1), ((Map<?, ?>) rHover.getData()).get("hovered"));
+        Assert.assertEquals("idle_hover", bridge.drones.get("drn_alice").mode);
+        Assert.assertEquals("Bob's vehicle must NOT be affected by Alice's hover_all", "moving", bridge.drones.get("rov_bob").mode);
+
+        // 3. Contract "move": Bob CANNOT move Alice's drone; Alice CAN move Alice's drone
+        Map<String, Object> bobMoveAlice = new LinkedHashMap<String, Object>();
+        bobMoveAlice.put("action", "move");
+        bobMoveAlice.put("actor", "Bob");
+        bobMoveAlice.put("op", Boolean.FALSE);
+        bobMoveAlice.put("droneId", "drn_alice");
+        bobMoveAlice.put("x", Double.valueOf(50.0D));
+        bobMoveAlice.put("y", Double.valueOf(72.0D));
+        bobMoveAlice.put("z", Double.valueOf(-30.0D));
+        Assert.assertEquals("forbidden", coord.handleFleetContract(aiCtx, bobMoveAlice).getErrorCode());
+
+        Map<String, Object> aliceMoveOwn = new LinkedHashMap<String, Object>(bobMoveAlice);
+        aliceMoveOwn.put("actor", "Alice");
+        ContractResult rMove = coord.handleFleetContract(aiCtx, aliceMoveOwn);
+        Assert.assertTrue(rMove.isOk());
+        Assert.assertEquals("moving", bridge.drones.get("drn_alice").mode);
+        Assert.assertEquals(50.0D, bridge.drones.get("drn_alice").targetX, 0.01D);
+
+        // 4. Contract "rth": Bob CANNOT rth Alice's drone; GUEST CANNOT rth; Alice CAN rth Alice's drone
+        Map<String, Object> bobRthAlice = new LinkedHashMap<String, Object>();
+        bobRthAlice.put("action", "rth");
+        bobRthAlice.put("actor", "Bob");
+        bobRthAlice.put("op", Boolean.FALSE);
+        bobRthAlice.put("droneId", "drn_alice");
+        Assert.assertEquals("forbidden", coord.handleFleetContract(aiCtx, bobRthAlice).getErrorCode());
+
+        Map<String, Object> guestRthAlice = new LinkedHashMap<String, Object>(bobRthAlice);
+        guestRthAlice.put("role", "GUEST");
+        guestRthAlice.put("guestOwner", "Alice");
+        Assert.assertEquals("forbidden", coord.handleFleetContract(aiCtx, guestRthAlice).getErrorCode());
+
+        Map<String, Object> aliceRthOwn = new LinkedHashMap<String, Object>(bobRthAlice);
+        aliceRthOwn.put("actor", "Alice");
+        ContractResult rRth = coord.handleFleetContract(aiCtx, aliceRthOwn);
+        Assert.assertTrue(rRth.isOk());
+        Assert.assertEquals("returning", bridge.drones.get("drn_alice").mode);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testGroundRoverDirectDriveOwnershipAndStrictFleetListIsolation() throws Exception {
         File dir = tmp.newFolder("veh-rover");
         VehicleSettingsStore settings = new VehicleSettingsStore(dir, null);
         MockContext ctx = new MockContext(dir);
         ctx.rtsAvailable = true;
+        ctx.addSession("s-alice", "Alice", false, "OWNER", "");
+        ctx.addSession("s-bob", "Bob", false, "OWNER", "");
+        ctx.addSession("s-guest", "guest_a", false, "GUEST", "Alice");
+        ctx.addSession("s-op", "Admin", true, "OP", "");
+
         MockWorldBridge bridge = new MockWorldBridge();
         VehicleRtsAnchorSync sync = new VehicleRtsAnchorSync(ctx);
         VehicleFleetCoordinator coord = new VehicleFleetCoordinator(ctx, bridge, settings, sync);
@@ -200,10 +373,17 @@ public final class VehicleServicesUnitTest {
         String gndId = ((DroneInfo) gndSpawn.get("drone")).droneId;
         Assert.assertEquals("ground", ((DroneInfo) gndSpawn.get("drone")).vehicleClass);
 
-        // Mixed fleet counts reported cleanly
-        Map<String, Object> fleet = coord.handleFleetList();
-        Assert.assertEquals(Integer.valueOf(1), fleet.get("airCount"));
-        Assert.assertEquals(Integer.valueOf(1), fleet.get("groundCount"));
+        // Strict isolation on fleet.list: Alice & Alice's GUEST see 2, Bob sees 0, OP sees 2
+        Map<String, Object> aliceFleet = coord.handleFleetList("s-alice", "Alice", false);
+        Assert.assertEquals(Integer.valueOf(1), aliceFleet.get("airCount"));
+        Assert.assertEquals(Integer.valueOf(1), aliceFleet.get("groundCount"));
+
+        Map<String, Object> bobFleet = coord.handleFleetList("s-bob", "Bob", false);
+        Assert.assertEquals(Integer.valueOf(0), bobFleet.get("total"));
+        Assert.assertTrue(((List<?>) bobFleet.get("drones")).isEmpty());
+
+        Map<String, Object> guestFleet = coord.handleFleetList("s-guest", "guest_a", false);
+        Assert.assertEquals(Integer.valueOf(2), guestFleet.get("total"));
 
         // Direct drive on air drone rejected cleanly with ground_only
         Map<String, Object> airDrive = coord.handleDirectDrive("s-alice", "Alice", true, airId, 1.0D, 0.0D, false);
@@ -215,6 +395,11 @@ public final class VehicleServicesUnitTest {
         Assert.assertEquals(Boolean.FALSE, deniedDrive.get("ok"));
         Assert.assertEquals("forbidden", deniedDrive.get("code"));
 
+        // Direct drive by GUEST rejected cleanly with forbidden
+        Map<String, Object> guestDrive = coord.handleDirectDrive("s-guest", "guest_a", false, gndId, 1.0D, 0.0D, false);
+        Assert.assertEquals(Boolean.FALSE, guestDrive.get("ok"));
+        Assert.assertEquals("forbidden", guestDrive.get("code"));
+
         // Direct drive by owner succeeds & brake succeeds
         Map<String, Object> okDrive = coord.handleDirectDrive("s-alice", "Alice", false, gndId, 1.0D, -0.5D, false);
         Assert.assertEquals(Boolean.TRUE, okDrive.get("ok"));
@@ -223,6 +408,75 @@ public final class VehicleServicesUnitTest {
         Map<String, Object> okBrake = coord.handleDirectDrive("s-alice", "Alice", false, gndId, 0.0D, 0.0D, true);
         Assert.assertEquals(Boolean.TRUE, okBrake.get("ok"));
         Assert.assertEquals("idle_hover", ((DroneInfo) okBrake.get("drone")).mode);
+    }
+
+    @Test
+    public void testTombstonePersistenceResurrectionGuardAndDuplicateIdRegen() throws Exception {
+        File saveDir = tmp.newFolder("world-veh-data");
+        DroneSaveIndex.initForWorld(saveDir, null);
+
+        // 1. Seed an offline vehicle and recall it -> records persistent tombstone
+        DroneInfo offline = makeDrone("drn_zombie_1", "Alice", 1, 0, 100, 70, 200, false);
+        DroneSaveIndex.putSnapshotForTest(offline);
+        Assert.assertNotNull(DroneSaveIndex.find("drn_zombie_1", 16));
+
+        DroneSaveIndex.recordTombstone("drn_zombie_1");
+        Assert.assertNull(DroneSaveIndex.find("drn_zombie_1", 16));
+        Assert.assertTrue(DroneSaveIndex.isTombstoned("drn_zombie_1"));
+
+        // 2. Reload from disk -> tombstone MUST survive restart and block resurrection!
+        DroneSaveIndex.initForWorld(saveDir, null);
+        Assert.assertTrue(DroneSaveIndex.isTombstoned("drn_zombie_1"));
+        Assert.assertNull(DroneSaveIndex.find("drn_zombie_1", 16));
+
+        StubLiveEntity zombie = new StubLiveEntity("drn_zombie_1", "Alice", "air");
+        Assert.assertFalse("Tombstoned entity MUST be refused registration on chunk reload",
+            DroneSaveIndex.registerLive(zombie));
+        Assert.assertNull(DroneSaveIndex.find("drn_zombie_1", 16));
+
+        // 3. Duplicate ID collision on load -> second live entity regenerates a fresh unique ID
+        StubLiveEntity orig = new StubLiveEntity("drn_dup_1", "Alice", "air");
+        StubLiveEntity copy = new StubLiveEntity("drn_dup_1", "Alice", "air");
+        Assert.assertTrue(DroneSaveIndex.registerLive(orig));
+        Assert.assertTrue(DroneSaveIndex.registerLive(copy));
+        Assert.assertEquals("drn_dup_1", orig.getDroneId());
+        Assert.assertNotEquals("Colliding live entity must regenerate a fresh unique ID", "drn_dup_1", copy.getDroneId());
+        Assert.assertEquals(2, DroneSaveIndex.listAll(16).size());
+    }
+
+    private static final class StubLiveEntity implements GridDeckVehicleEntity {
+        String id;
+        final String owner;
+        final String vClass;
+
+        StubLiveEntity(String id, String owner, String vClass) {
+            this.id = id;
+            this.owner = owner;
+            this.vClass = vClass;
+        }
+
+        @Override public String getDroneId() { return id; }
+        @Override public void setDroneId(String newId) { this.id = newId; }
+        @Override public String getVehicleClass() { return vClass; }
+        @Override public String getOwnerName() { return owner; }
+        @Override public int getDimensionId() { return 0; }
+        @Override public int getTier() { return 1; }
+        @Override public boolean isAliveAndLoaded() { return true; }
+        @Override public boolean isPermanentlyRecalled() { return false; }
+        @Override public DroneInfo toDroneInfo(int maxMobileRadius) {
+            DroneInfo d = makeDrone(id, owner, 1, 0, 0, 65, 0, true);
+            d.vehicleClass = vClass;
+            return d;
+        }
+        @Override public net.minecraft.item.ItemStack createRecallItemStack() { return null; }
+        @Override public void issueMove(double tx, double ty, double tz) {}
+        @Override public void issueHover() {}
+        @Override public void issueReturnHome() {}
+        @Override public void issueSetPatrol(List<DroneWaypoint> waypoints) {}
+        @Override public void issueClearPatrol() {}
+        @Override public boolean issueDirectControl(double throttle, double steer, boolean brake) { return false; }
+        @Override public void setDroneName(String newName) {}
+        @Override public void recallAndRemove() {}
     }
 
     private static DroneInfo makeDrone(String id, String owner, int tier, int dim, double x, double y, double z, boolean loaded) {
@@ -322,12 +576,27 @@ public final class VehicleServicesUnitTest {
         final File dir;
         final Logger log = LogManager.getLogger("VehicleTest");
         final List<Map<String, Object>> contractCalls = new ArrayList<Map<String, Object>>();
+        final List<String> scheduledTasks = new ArrayList<String>();
+        final List<String> cancelledTasks = new ArrayList<String>();
+        final Map<String, String> sessionUsers = new HashMap<String, String>();
+        final Map<String, Boolean> sessionOps = new HashMap<String, Boolean>();
+        final Map<String, String> sessionRoles = new HashMap<String, String>();
+        final Map<String, String> sessionGuestOwners = new HashMap<String, String>();
         final AtomicLong genSeq = new AtomicLong(0);
         boolean rtsAvailable = false;
         String nextUpdateError = null;
+        volatile Runnable onContractCallHook = null;
 
         MockContext(File dir) { this.dir = dir; }
-        @Override public int coreApiVersion() { return 2; }
+
+        void addSession(String sid, String user, boolean op, String role, String guestOwner) {
+            sessionUsers.put(sid, user);
+            sessionOps.put(sid, Boolean.valueOf(op));
+            sessionRoles.put(sid, role);
+            sessionGuestOwners.put(sid, guestOwner != null ? guestOwner : "");
+        }
+
+        @Override public int coreApiVersion() { return 4; }
         @Override public String extensionId() { return "vehicle"; }
         @Override public Logger logger() { return log; }
         @Override public File dataDir() { return dir; }
@@ -345,6 +614,10 @@ public final class VehicleServicesUnitTest {
                 @Override
                 @SuppressWarnings("unchecked")
                 public CompletableFuture<ContractResult> call(String contractKey, Object payload, long timeoutMs) {
+                    Runnable hook = onContractCallHook;
+                    if (hook != null) {
+                        hook.run();
+                    }
                     Map<String, Object> req = new LinkedHashMap<String, Object>((Map<String, Object>) payload);
                     contractCalls.add(req);
                     String action = String.valueOf(req.get("action"));
@@ -381,9 +654,24 @@ public final class VehicleServicesUnitTest {
             catch (Exception e) { CompletableFuture<T> cf = new CompletableFuture<T>(); cf.completeExceptionally(e); return cf; }
         }
         @Override public void scheduleTickSliced(String jobId, TickSliceJob job) {}
-        @Override public void scheduleAsync(String taskId, Runnable task, long periodMs) {}
-        @Override public void cancelTask(String taskId) {}
-        @Override public SessionQuery sessions() { return null; }
+        @Override public void scheduleAsync(String taskId, Runnable task, long periodMs) {
+            scheduledTasks.add(taskId);
+        }
+        @Override public void cancelTask(String taskId) {
+            cancelledTasks.add(taskId);
+        }
+        @Override public SessionQuery sessions() {
+            return new SessionQuery() {
+                @Override public int activeSessionCount() { return sessionUsers.size(); }
+                @Override public boolean isSessionConnected(String sessionId) { return sessionUsers.containsKey(sessionId); }
+                @Override public String getUsername(String sessionId) { return sessionUsers.getOrDefault(sessionId, ""); }
+                @Override public boolean isOp(String sessionId) { return Boolean.TRUE.equals(sessionOps.get(sessionId)); }
+                @Override public boolean isGuest(String sessionId) { return "GUEST".equalsIgnoreCase(sessionRoles.get(sessionId)); }
+                @Override public String getRole(String sessionId) { return sessionRoles.getOrDefault(sessionId, "OWNER"); }
+                @Override public String getGuestOwner(String sessionId) { return sessionGuestOwners.getOrDefault(sessionId, ""); }
+                @Override public Collection<String> getSubscribers(String subTopic) { return Collections.emptyList(); }
+            };
+        }
         @Override public AssetRegistry assets() { return null; }
     }
 }

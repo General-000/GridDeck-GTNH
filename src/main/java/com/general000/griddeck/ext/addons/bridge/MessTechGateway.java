@@ -17,5 +17,5 @@ public interface MessTechGateway {
 
     Map<String, Object> scanReactors();
 
-    Map<String, Object> emergencyStopReactor(int dim, int x, int y, int z);
+    Map<String, Object> emergencyStopReactor(int dim, int x, int y, int z, String callerUser, boolean isOp);
 }

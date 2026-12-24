@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'preact/hooks';
 import { socket } from '../../core/GridDeckSocket';
 import { labelNetStatus } from '../../core/i18n';
 import { PanelProps } from '../../core/panelRegistry';
+import { asArr, asNum, asRec, asStr } from '../../core/parse';
 import { Icon } from '../../shell/icons';
 import { matchesSearch } from '../ae/pinyin';
 
@@ -21,24 +22,6 @@ interface ScannerBookmark {
   active: boolean;
   statusText: string;
   createdAt: number;
-}
-
-function asRec(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
-}
-
-function asArr(v: unknown): unknown[] {
-  return Array.isArray(v) ? v : [];
-}
-
-function asStr(v: unknown, def = ''): string {
-  return v === null || v === undefined ? def : String(v);
-}
-
-function asNum(v: unknown, def = 0): number {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : def;
 }
 
 function normalizeCategory(raw: string): Exclude<ScannerCategory, 'all'> {

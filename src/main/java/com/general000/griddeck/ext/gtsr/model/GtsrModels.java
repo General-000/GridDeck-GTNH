@@ -42,6 +42,7 @@ public final class GtsrModels {
         /** {@code "steam"} or {@code "water"}. */
         public String kind = "steam";
         public String name = "";
+        public String owner = "";
         public int dim;
         public int x;
         public int y;
@@ -73,6 +74,7 @@ public final class GtsrModels {
     /** Singularity Drilling Hub controller ({@code MTESingularityDrillingHub}). */
     public static final class DrillingHubEntry {
         public String name = "";
+        public String owner = "";
         public int dim;
         public int x;
         public int y;
@@ -87,6 +89,7 @@ public final class GtsrModels {
     /** Steam Mineral Logistics Cluster controller ({@code MTESteamMineralLogisticsCluster}). */
     public static final class LogisticsClusterEntry {
         public String name = "";
+        public String owner = "";
         public int dim;
         public int x;
         public int y;
@@ -110,6 +113,7 @@ public final class GtsrModels {
     /** Thermo-Chemical Dense Steam Generator ({@code MTEThermoChemicalDenseSteamGenerator} / TCDS). */
     public static final class TcdsEntry {
         public String name = "";
+        public String owner = "";
         public int dim;
         public int x;
         public int y;

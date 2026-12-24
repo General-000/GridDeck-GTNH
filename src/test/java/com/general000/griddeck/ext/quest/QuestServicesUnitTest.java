@@ -400,7 +400,7 @@ public final class QuestServicesUnitTest {
         QuestExtension ext = new QuestExtension();
         Assert.assertEquals("quest", ext.id());
         Assert.assertEquals("BetterQuesting", ext.displayName());
-        Assert.assertEquals("2.1.0", ext.version());
+        Assert.assertEquals("2.6.0", ext.version());
         Assert.assertEquals(3, ext.minCoreApi());
         Assert.assertEquals(Collections.singleton("quest.book"), ext.providedPanels());
         Assert.assertTrue(ext.optional().contains("ae.storage.query.v1"));

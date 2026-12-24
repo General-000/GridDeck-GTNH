@@ -58,6 +58,7 @@ public final class GtnlModels {
     /** Health &amp; capacity row for a single GTNL Wireless ME frequency / cluster. */
     public static final class WirelessMeFrequencyRow {
         public String freq = "";
+        public String owner = "";
         public String groupName = "";
         public String clusterTitle = "";
         public int entrances;

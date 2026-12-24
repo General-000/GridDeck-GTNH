@@ -70,9 +70,13 @@ public class ServerOnlyCompatTest {
     @Test
     public void testRemoteCompatibilityForServerOnlyAndStrictModes() {
         Map<String, String> vanillaMods = Collections.emptyMap();
+        Map<String, String> matchingV21 = Collections.singletonMap(GridDeckMod.MODID, "2.1.0");
         Map<String, String> matchingV2 = Collections.singletonMap(GridDeckMod.MODID, "2.4.0");
+        Map<String, String> matchingV26 = Collections.singletonMap(GridDeckMod.MODID, "2.6.0-rc1");
+        Map<String, String> oldV20 = Collections.singletonMap(GridDeckMod.MODID, "2.0.9");
         Map<String, String> devToken = Collections.singletonMap(GridDeckMod.MODID, "GRADLETOKEN_VERSION");
         Map<String, String> oldV1 = Collections.singletonMap(GridDeckMod.MODID, "1.9.0");
+        Map<String, String> futureV3 = Collections.singletonMap(GridDeckMod.MODID, "3.0.0");
         Map<String, String> otherModsOnly = new HashMap<String, String>();
         otherModsOnly.put("gregtech", "5.09.51");
 
@@ -82,19 +86,26 @@ public class ServerOnlyCompatTest {
         assertTrue(GridDeckMod.isRemoteCompatible(matchingV2, Side.CLIENT, true));
         assertTrue(GridDeckMod.isRemoteCompatible(oldV1, Side.CLIENT, true));
 
-        // Server evaluating incoming CLIENT in serverOnlyMode=false -> requires GridDeck 2.x or dev token
+        // Server evaluating incoming CLIENT in serverOnlyMode=false -> requires GridDeck 2.1+
         assertFalse(GridDeckMod.isRemoteCompatible(vanillaMods, Side.CLIENT, false));
         assertFalse(GridDeckMod.isRemoteCompatible(otherModsOnly, Side.CLIENT, false));
         assertFalse(GridDeckMod.isRemoteCompatible(oldV1, Side.CLIENT, false));
+        assertFalse(GridDeckMod.isRemoteCompatible(oldV20, Side.CLIENT, false));
+        assertFalse(GridDeckMod.isRemoteCompatible(futureV3, Side.CLIENT, false));
+        assertTrue(GridDeckMod.isRemoteCompatible(matchingV21, Side.CLIENT, false));
         assertTrue(GridDeckMod.isRemoteCompatible(matchingV2, Side.CLIENT, false));
-        assertTrue(GridDeckMod.isRemoteCompatible(devToken, Side.CLIENT, false));
+        assertTrue(GridDeckMod.isRemoteCompatible(matchingV26, Side.CLIENT, false));
+        // GRADLETOKEN_VERSION is rejected on real release builds and allowed only in dev workspace
+        assertFalse(GridDeckMod.isCompatibleVersion("GRADLETOKEN_VERSION", "2.6.0"));
+        assertTrue(GridDeckMod.isCompatibleVersion("GRADLETOKEN_VERSION", "GRADLETOKEN_VERSION"));
 
-        // Client evaluating remote SERVER -> allowed to join non-GridDeck server, or matching 2.x server
+        // Client evaluating remote SERVER -> allowed to join non-GridDeck server, or matching 2.1+ server
         assertTrue(GridDeckMod.isRemoteCompatible(vanillaMods, Side.SERVER, false));
         assertTrue(GridDeckMod.isRemoteCompatible(otherModsOnly, Side.SERVER, false));
         assertTrue(GridDeckMod.isRemoteCompatible(matchingV2, Side.SERVER, false));
-        assertTrue(GridDeckMod.isRemoteCompatible(devToken, Side.SERVER, false));
         assertFalse(GridDeckMod.isRemoteCompatible(oldV1, Side.SERVER, false));
+        assertFalse(GridDeckMod.isRemoteCompatible(oldV20, Side.SERVER, false));
+        assertFalse(GridDeckMod.isRemoteCompatible(devToken, Side.SERVER, false));
     }
 
     @Test

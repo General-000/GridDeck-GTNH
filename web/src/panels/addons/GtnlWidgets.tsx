@@ -1,6 +1,9 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useMemo, useState } from 'preact/hooks';
+import { formatCompact, formatCompactBig } from '../../core/format';
 import { socket } from '../../core/GridDeckSocket';
 import { UiLang } from '../../core/panelRegistry';
+import { asArr, asBool, asNum, asRec, asStr } from '../../core/parse';
+import { usePolling } from '../../core/usePolling';
 import { Icon } from '../../shell/icons';
 
 export interface GtnlPowerCardProps {
@@ -126,77 +129,32 @@ interface WirelessMeData {
   frequencies: WirelessMeFreqRow[];
 }
 
-const SUFFIXES = ['', 'K', 'M', 'G', 'T', 'P', 'E', 'Z', 'Y'];
-
-function asRec(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
-}
-
-function asArr(v: unknown): unknown[] {
-  return Array.isArray(v) ? v : [];
-}
-
-function asStr(v: unknown, def = ''): string {
-  return v === null || v === undefined ? def : String(v);
-}
-
-function asNum(v: unknown, def = 0): number {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (typeof v === 'string' && v.trim() !== '') {
-    const n = Number(v);
-    if (Number.isFinite(n)) return n;
-  }
-  return def;
-}
-
-function asBool(v: unknown, def = false): boolean {
-  return typeof v === 'boolean' ? v : def;
-}
-
 function formatBigUnit(raw: string | number | undefined, unit: string, signed = false): string {
   if (raw === null || raw === undefined) return `0 ${unit}`;
-  let s = String(raw).trim();
-  if (!s) return `0 ${unit}`;
-  let neg = false;
-  if (s.startsWith('-')) {
-    neg = true;
-    s = s.slice(1);
-  } else if (s.startsWith('+')) {
-    s = s.slice(1);
-  }
-  if (s.includes('.') || s.includes('e') || s.includes('E')) {
-    const n = Number(s);
-    if (!Number.isFinite(n)) return `${neg ? '-' : ''}${s} ${unit}`;
-    return formatRate(neg ? -n : n, unit, signed);
-  }
-  s = s.replace(/^0+/, '') || '0';
-  const sign = neg ? '-' : signed && s !== '0' ? '+' : '';
-  if (s.length <= 3) {
-    return `${sign}${s} ${unit}`;
-  }
-  const group = Math.floor((s.length - 1) / 3);
-  if (group < SUFFIXES.length) {
-    const intLen = s.length - group * 3;
-    const intPart = s.slice(0, intLen);
-    const fracPart = s.slice(intLen, intLen + 2).replace(/0+$/, '');
-    return `${sign}${intPart}${fracPart ? `.${fracPart}` : ''} ${SUFFIXES[group]}${unit}`;
-  }
-  const exp = s.length - 1;
-  return `${sign}${s[0]}.${s.slice(1, 3)}e${exp} ${unit}`;
+  const formatted = formatCompactBig(raw);
+  const prefixed = signed && formatted !== '0' && !formatted.startsWith('-') ? `+${formatted}` : formatted;
+  return `${prefixed} ${unit}`;
 }
 
 function formatRate(val: number, unit: string, signed = false): string {
   if (!Number.isFinite(val) || val === 0) return `0 ${unit}`;
-  const sign = val < 0 ? '-' : signed ? '+' : '';
-  const abs = Math.abs(val);
-  if (abs < 1000) {
-    const txt = abs >= 100 || Number.isInteger(abs) ? Math.round(abs).toString() : abs.toFixed(1);
-    return `${sign}${txt} ${unit}`;
-  }
-  const group = Math.min(SUFFIXES.length - 1, Math.floor(Math.log10(abs) / 3));
-  const scaled = abs / Math.pow(1000, group);
-  const txt = scaled >= 100 ? scaled.toFixed(0) : scaled >= 10 ? scaled.toFixed(1) : scaled.toFixed(2);
-  return `${sign}${txt} ${SUFFIXES[group]}${unit}`;
+  const compact = formatCompact(val);
+  const prefixed = signed && val > 0 && compact !== '0' ? `+${compact}` : compact;
+  return `${prefixed} ${unit}`;
+}
+
+function isExtUnavailableError(message: string): boolean {
+  const m = message.toLowerCase();
+  return (
+    m.includes('unknown_type') ||
+    m.includes('unknown_action') ||
+    m.includes('unknown_extension') ||
+    m.includes('ext_unavailable') ||
+    m.includes('extension_not_active') ||
+    m.includes('extension_disabled') ||
+    m.includes('not_enabled') ||
+    m.includes('waiting_dep')
+  );
 }
 
 function parseOverview(payload: unknown): GtnlOverviewData {
@@ -350,6 +308,7 @@ function parseWirelessMe(payload: unknown): WirelessMeData {
 export function GtnlPowerCard({ lang }: GtnlPowerCardProps) {
   const isEn = lang === 'en';
   const [data, setData] = useState<GtnlOverviewData | null>(null);
+  const [extAbsent, setExtAbsent] = useState(false);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState('');
   const [showEnergyRows, setShowEnergyRows] = useState(false);
@@ -360,20 +319,26 @@ export function GtnlPowerCard({ lang }: GtnlPowerCardProps) {
     setLoading(true);
     try {
       const res = await socket.request('ext.gtnl.overview', { payload: {} }, 6000);
-      setData(parseOverview(res.payload));
+      const parsed = parseOverview(res.payload);
+      setData(parsed);
+      if (!parsed.available) setExtAbsent(true);
       setErr('');
     } catch (e) {
-      setErr((e as Error).message);
+      const msg = (e as Error).message || '';
+      if (isExtUnavailableError(msg)) {
+        setExtAbsent(true);
+      }
+      setErr(msg);
     } finally {
       setLoading(false);
     }
   }
 
-  useEffect(() => {
-    refresh();
-    const timer = window.setInterval(refresh, 5000);
-    return () => window.clearInterval(timer);
-  }, []);
+  usePolling(refresh, 5000, {
+    enabled: !extAbsent,
+    immediate: true,
+    socket
+  });
 
   const sparkline = useMemo(() => {
     const pts = data?.steam.history || [];
@@ -715,6 +680,7 @@ export function GtnlWirelessMeCard({ lang, browsingMode, isGuest }: GtnlWireless
   const readOnly = Boolean(isGuest) || Boolean(browsingMode);
 
   const [data, setData] = useState<WirelessMeData | null>(null);
+  const [extAbsent, setExtAbsent] = useState(false);
   const [loading, setLoading] = useState(false);
   const [busyFreq, setBusyFreq] = useState<string | null>(null);
   const [query, setQuery] = useState('');
@@ -726,20 +692,26 @@ export function GtnlWirelessMeCard({ lang, browsingMode, isGuest }: GtnlWireless
     setLoading(true);
     try {
       const res = await socket.request('ext.gtnl.wireless_me', { payload: {} }, 6000);
-      setData(parseWirelessMe(res.payload));
+      const parsed = parseWirelessMe(res.payload);
+      setData(parsed);
+      if (!parsed.available) setExtAbsent(true);
       setErr('');
     } catch (e) {
-      setErr((e as Error).message);
+      const msg = (e as Error).message || '';
+      if (isExtUnavailableError(msg)) {
+        setExtAbsent(true);
+      }
+      setErr(msg);
     } finally {
       setLoading(false);
     }
   }
 
-  useEffect(() => {
-    refresh();
-    const timer = window.setInterval(refresh, 5000);
-    return () => window.clearInterval(timer);
-  }, []);
+  usePolling(refresh, 5000, {
+    enabled: !extAbsent,
+    immediate: true,
+    socket
+  });
 
   async function togglePause(row: WirelessMeFreqRow) {
     if (readOnly) return;

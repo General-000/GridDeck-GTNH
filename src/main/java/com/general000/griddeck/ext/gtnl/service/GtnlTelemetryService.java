@@ -8,7 +8,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
@@ -16,6 +15,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 
 import com.general000.griddeck.core.spi.GridDeckContext;
+import com.general000.griddeck.core.spi.SessionQuery;
 import com.general000.griddeck.ext.gtnl.bridge.GtnlBridge;
 import com.general000.griddeck.ext.gtnl.model.GtnlModels.EnergyMonitorSnapshot;
 import com.general000.griddeck.ext.gtnl.model.GtnlModels.PauseActionResult;
@@ -30,12 +30,15 @@ import com.general000.griddeck.ext.gtnl.model.GtnlModels.WirelessMeSnapshot;
  * Pure-Java telemetry, rolling-rate calculation, alert emission, and control service for {@code ext.gtnl}.
  * <p>
  * Maintains per-team 60-sample rolling history rings for GTNL global wireless steam to compute live L/s rates,
- * and debounces {@code alerts.emit.v1} warnings when Wireless ME clusters report missing nodes.
+ * batches overview reads into a single main-thread round-trip with a 3-second TTL cache, enforces strict
+ * multiplayer read/write isolation, and debounces {@code alerts.emit.v1} warnings.
  */
 public final class GtnlTelemetryService {
 
     public static final int STEAM_HISTORY_CAPACITY = 60;
     public static final long MISSING_ALERT_COOLDOWN_MS = 300_000L;
+    public static final long OVERVIEW_CACHE_TTL_MS = 3_000L;
+    private static final int MAX_OVERVIEW_CACHE = 64;
     private static final long MAX_RATE_WINDOW_MS = 600_000L;
     private static final long IDLE_POLL_GAP_MS = 3_500L;
     private static final String TOTAL_STEAM_KEY = "__total__";
@@ -56,11 +59,42 @@ public final class GtnlTelemetryService {
         }
     }
 
+    private static final class OverviewBundle {
+        final SteamSnapshot steam;
+        final WirelessMeSnapshot wirelessMe;
+        final EnergyMonitorSnapshot energy;
+        final StellarSnapshot stellar;
+
+        OverviewBundle(
+            SteamSnapshot steam,
+            WirelessMeSnapshot wirelessMe,
+            EnergyMonitorSnapshot energy,
+            StellarSnapshot stellar) {
+            this.steam = steam != null ? steam : new SteamSnapshot();
+            this.wirelessMe = wirelessMe != null ? wirelessMe : new WirelessMeSnapshot();
+            this.energy = energy != null ? energy : new EnergyMonitorSnapshot();
+            this.stellar = stellar != null ? stellar : new StellarSnapshot();
+        }
+    }
+
+    private static final class CachedOverview {
+        final long cachedAtMs;
+        final Map<String, Object> response;
+
+        CachedOverview(long cachedAtMs, Map<String, Object> response) {
+            this.cachedAtMs = cachedAtMs;
+            this.response = response;
+        }
+    }
+
     private final GridDeckContext ctx;
     private final GtnlBridge bridge;
     private final LongSupplier clockMs;
 
-    private final ConcurrentHashMap<String, SteamSampleState> steamHistory = new ConcurrentHashMap<String, SteamSampleState>();
+    private final ConcurrentHashMap<String, SteamSampleState> steamHistory =
+        new ConcurrentHashMap<String, SteamSampleState>();
+    private final ConcurrentHashMap<String, CachedOverview> overviewCache =
+        new ConcurrentHashMap<String, CachedOverview>();
     private volatile long lastSteamSampleAtMs = 0L;
     private volatile long lastMissingAlertAtMs = 0L;
 
@@ -75,22 +109,37 @@ public final class GtnlTelemetryService {
     }
 
     /**
-     * Lightweight background sampler invoked on a 5-second cadence so steam trend history
+     * Lightweight background sampler invoked on a periodic cadence so steam trend history
      * stays warm and missing Wireless ME cluster alerts are raised proactively.
      */
     public void pollBackgroundIfIdle() {
+        if (ctx != null && ctx.isScanningPaused()) {
+            return;
+        }
         long now = clockMs.getAsLong();
         if (lastSteamSampleAtMs > 0L && (now - lastSteamSampleAtMs) < IDLE_POLL_GAP_MS) {
             return;
         }
         try {
-            if (bridge.isSteamAvailable()) {
-                sampleSteam(null);
+            final boolean doSteam = bridge.isSteamAvailable();
+            final boolean doWme = bridge.isWirelessMeAvailable();
+            if (!doSteam && !doWme) {
+                return;
             }
-            if (bridge.isWirelessMeAvailable()) {
-                WirelessMeSnapshot wme = runMain(() -> bridge.readWirelessMe());
-                if (wme != null && wme.totalMissing > 0) {
-                    maybeEmitMissingClusterAlert(wme, clockMs.getAsLong());
+            Object[] res = runMain(() -> {
+                SteamSnapshot s = doSteam ? bridge.readSteamBalances(null) : null;
+                WirelessMeSnapshot w = doWme ? bridge.readWirelessMe() : null;
+                return new Object[] { s, w };
+            });
+            if (res != null) {
+                if (res[0] instanceof SteamSnapshot) {
+                    recordSteamSnapshotSamples((SteamSnapshot) res[0], clockMs.getAsLong());
+                }
+                if (res[1] instanceof WirelessMeSnapshot) {
+                    WirelessMeSnapshot wme = (WirelessMeSnapshot) res[1];
+                    if (wme.totalMissing > 0) {
+                        maybeEmitMissingClusterAlert(wme, clockMs.getAsLong());
+                    }
                 }
             }
         } catch (Throwable t) {
@@ -100,41 +149,62 @@ public final class GtnlTelemetryService {
         }
     }
 
-    /** Builds the unified {@code ext.gtnl.overview} snapshot for Power / Dashboard widgets. */
-    public Map<String, Object> getOverview(String requestedOwner, String callerUser) throws Exception {
+    /**
+     * Builds the unified {@code ext.gtnl.overview} snapshot in a SINGLE main-thread round-trip
+     * with a 3-second TTL cache and strict multiplayer read isolation.
+     */
+    public Map<String, Object> getOverview(String sessionId, String requestedOwner, String callerUser, boolean op)
+        throws Exception {
+
         long t0 = System.nanoTime();
-        String effectiveOwner = resolveOwnerArg(requestedOwner, callerUser);
-
-        SteamSnapshot steam = sampleSteam(effectiveOwner);
-        WirelessMeSnapshot wirelessMe = runMain(() -> bridge.readWirelessMe());
-        if (wirelessMe == null) {
-            wirelessMe = new WirelessMeSnapshot();
-        }
-        EnergyMonitorSnapshot energy = runMain(() -> bridge.readEnergyMonitor(effectiveOwner));
-        if (energy == null) {
-            energy = new EnergyMonitorSnapshot();
-        }
-        StellarSnapshot stellar = runMain(() -> bridge.readStellar(effectiveOwner));
-        if (stellar == null) {
-            stellar = new StellarSnapshot();
-        }
-
         long nowMs = clockMs.getAsLong();
-        if (wirelessMe.totalMissing > 0) {
-            maybeEmitMissingClusterAlert(wirelessMe, nowMs);
+        final String effectiveOwner = op
+            ? (notBlank(requestedOwner) ? requestedOwner.trim() : null)
+            : resolveEffectiveOwner(sessionId, callerUser);
+        String cacheKey = (op ? "OP:" : "USER:") + (effectiveOwner != null ? effectiveOwner.toLowerCase() : "*");
+
+        CachedOverview cached = overviewCache.get(cacheKey);
+        if (cached != null && (nowMs - cached.cachedAtMs) < OVERVIEW_CACHE_TTL_MS && (nowMs - cached.cachedAtMs) >= 0L) {
+            return new LinkedHashMap<String, Object>(cached.response);
         }
+
+        // Batch ALL 4 bridge reads into a SINGLE ctx.runOnMainThread callable
+        OverviewBundle bundle = runMain(() -> new OverviewBundle(
+            bridge.readSteamBalances(effectiveOwner),
+            bridge.readWirelessMe(),
+            bridge.readEnergyMonitor(effectiveOwner),
+            bridge.readStellar(effectiveOwner)));
+        if (bundle == null) {
+            bundle = new OverviewBundle(null, null, null, null);
+        }
+
+        long sampleNowMs = clockMs.getAsLong();
+        recordSteamSnapshotSamples(bundle.steam, sampleNowMs);
+
+        if (bundle.wirelessMe.totalMissing > 0) {
+            maybeEmitMissingClusterAlert(bundle.wirelessMe, sampleNowMs);
+        }
+
+        SteamSnapshot steam = op ? bundle.steam : filterSteamForOwner(bundle.steam, effectiveOwner);
+        WirelessMeSnapshot wirelessMe = op ? bundle.wirelessMe : filterWirelessMeForOwner(bundle.wirelessMe, effectiveOwner);
+        EnergyMonitorSnapshot energy = op ? bundle.energy : filterEnergyForOwner(bundle.energy, effectiveOwner);
+        StellarSnapshot stellar = op ? bundle.stellar : filterStellarForOwner(bundle.stellar, effectiveOwner);
 
         if (ctx != null) {
             ctx.recordStageTiming("snapshot", "gtnl.overview", System.nanoTime() - t0);
             ctx.recordCacheCount("wireless_me_freqs", wirelessMe.frequencies.size());
         }
 
-        String primaryKey = notBlank(steam.primaryTeamId) ? steam.primaryTeamId : TOTAL_STEAM_KEY;
-        List<SteamHistoryPoint> primaryHistory = snapshotHistory(primaryKey, STEAM_HISTORY_CAPACITY);
-        double primaryRate = getLatestRate(primaryKey);
-        String primaryRateStr = getLatestRateStr(primaryKey);
-        double totalRate = getLatestRate(TOTAL_STEAM_KEY);
-        String totalRateStr = getLatestRateStr(TOTAL_STEAM_KEY);
+        String primaryKey = notBlank(steam.primaryTeamId)
+            ? steam.primaryTeamId
+            : (op ? TOTAL_STEAM_KEY : "");
+        List<SteamHistoryPoint> primaryHistory = notBlank(primaryKey)
+            ? snapshotHistory(primaryKey, STEAM_HISTORY_CAPACITY)
+            : Collections.<SteamHistoryPoint>emptyList();
+        double primaryRate = notBlank(primaryKey) ? getLatestRate(primaryKey) : 0.0D;
+        String primaryRateStr = notBlank(primaryKey) ? getLatestRateStr(primaryKey) : "0";
+        double totalRate = op ? getLatestRate(TOTAL_STEAM_KEY) : sumTeamRates(steam.teams);
+        String totalRateStr = op ? getLatestRateStr(TOTAL_STEAM_KEY) : sumTeamRatesStr(steam.teams);
 
         Map<String, Object> subsystems = new LinkedHashMap<String, Object>();
         subsystems.put("steam", Boolean.valueOf(bridge.isSteamAvailable()));
@@ -183,7 +253,7 @@ public final class GtnlTelemetryService {
 
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("ok", Boolean.TRUE);
-        out.put("timestamp", Long.valueOf(nowMs));
+        out.put("timestamp", Long.valueOf(sampleNowMs));
         out.put("available", Boolean.valueOf(bridge.isAnyAvailable()));
         out.put("version", bridge.getDetectedVersion());
         out.put("subsystems", subsystems);
@@ -191,27 +261,50 @@ public final class GtnlTelemetryService {
         out.put("wirelessMe", wmeMap);
         out.put("energyMonitor", energyMap);
         out.put("stellar", stellarMap);
-        return out;
+
+        if (overviewCache.size() >= MAX_OVERVIEW_CACHE) {
+            overviewCache.clear();
+        }
+        overviewCache.put(cacheKey, new CachedOverview(sampleNowMs, out));
+        return new LinkedHashMap<String, Object>(out);
     }
 
-    /** Builds {@code ext.gtnl.steam} response with all team balances and 60-sample trend history. */
-    public Map<String, Object> getSteam(String requestedOwner, String callerUser, String teamId, int limit)
-        throws Exception {
+    /** Builds {@code ext.gtnl.steam} response with strict owner isolation for non-OP sessions. */
+    public Map<String, Object> getSteam(
+        String sessionId,
+        String requestedOwner,
+        String callerUser,
+        boolean op,
+        String teamId,
+        int limit) throws Exception {
+
         long t0 = System.nanoTime();
-        String effectiveOwner = resolveOwnerArg(requestedOwner, callerUser);
-        SteamSnapshot snap = sampleSteam(effectiveOwner);
+        String effectiveOwner = op
+            ? (notBlank(requestedOwner) ? requestedOwner.trim() : null)
+            : resolveEffectiveOwner(sessionId, callerUser);
+        SteamSnapshot rawSnap = sampleSteam(effectiveOwner);
+        SteamSnapshot snap = op ? rawSnap : filterSteamForOwner(rawSnap, effectiveOwner);
+
         int clamped = Math.max(1, Math.min(STEAM_HISTORY_CAPACITY, limit > 0 ? limit : STEAM_HISTORY_CAPACITY));
 
-        String historyKey = notBlank(teamId)
-            ? teamId.trim()
-            : (notBlank(snap.primaryTeamId) ? snap.primaryTeamId : TOTAL_STEAM_KEY);
+        // Non-OP cannot request arbitrary teamId belonging to another player
+        String historyKey;
+        if (op) {
+            historyKey = notBlank(teamId)
+                ? teamId.trim()
+                : (notBlank(snap.primaryTeamId) ? snap.primaryTeamId : TOTAL_STEAM_KEY);
+        } else {
+            historyKey = notBlank(snap.primaryTeamId) ? snap.primaryTeamId : "";
+        }
 
         Map<String, List<SteamHistoryPoint>> allHistories = new LinkedHashMap<String, List<SteamHistoryPoint>>();
         for (int i = 0; i < snap.teams.size(); i++) {
             SteamTeamBalance t = snap.teams.get(i);
             allHistories.put(t.teamId, snapshotHistory(t.teamId, clamped));
         }
-        allHistories.put(TOTAL_STEAM_KEY, snapshotHistory(TOTAL_STEAM_KEY, clamped));
+        if (op) {
+            allHistories.put(TOTAL_STEAM_KEY, snapshotHistory(TOTAL_STEAM_KEY, clamped));
+        }
 
         if (ctx != null) {
             ctx.recordStageTiming("snapshot", "gtnl.steam", System.nanoTime() - t0);
@@ -223,30 +316,37 @@ public final class GtnlTelemetryService {
         out.put("timestamp", Long.valueOf(clockMs.getAsLong()));
         out.put("capacity", Integer.valueOf(STEAM_HISTORY_CAPACITY));
         out.put("totalSteam", snap.totalSteam);
-        out.put("totalRatePerSec", Double.valueOf(getLatestRate(TOTAL_STEAM_KEY)));
-        out.put("totalRatePerSecStr", getLatestRateStr(TOTAL_STEAM_KEY));
+        out.put("totalRatePerSec", Double.valueOf(op ? getLatestRate(TOTAL_STEAM_KEY) : sumTeamRates(snap.teams)));
+        out.put("totalRatePerSecStr", op ? getLatestRateStr(TOTAL_STEAM_KEY) : sumTeamRatesStr(snap.teams));
         out.put("primaryTeamId", snap.primaryTeamId);
         out.put("primaryTeamName", snap.primaryTeamName);
         out.put("primarySteam", snap.primarySteam);
-        out.put("primaryRatePerSec", Double.valueOf(getLatestRate(historyKey)));
-        out.put("primaryRatePerSecStr", getLatestRateStr(historyKey));
+        out.put("primaryRatePerSec", Double.valueOf(notBlank(historyKey) ? getLatestRate(historyKey) : 0.0D));
+        out.put("primaryRatePerSecStr", notBlank(historyKey) ? getLatestRateStr(historyKey) : "0");
         out.put("teams", snap.teams);
-        out.put("history", snapshotHistory(historyKey, clamped));
+        out.put("history", notBlank(historyKey)
+            ? snapshotHistory(historyKey, clamped)
+            : Collections.<SteamHistoryPoint>emptyList());
         out.put("teamHistories", allHistories);
         return out;
     }
 
-    /** Builds {@code ext.gtnl.wireless_me} response with all frequency and cluster health rows. */
-    public Map<String, Object> getWirelessMe() throws Exception {
+    /** Builds {@code ext.gtnl.wireless_me} response with strict owner isolation for non-OP sessions. */
+    public Map<String, Object> getWirelessMe(String sessionId, String callerUser, boolean op) throws Exception {
         long t0 = System.nanoTime();
-        WirelessMeSnapshot snap = runMain(() -> bridge.readWirelessMe());
-        if (snap == null) {
-            snap = new WirelessMeSnapshot();
+        WirelessMeSnapshot rawSnap = runMain(() -> bridge.readWirelessMe());
+        if (rawSnap == null) {
+            rawSnap = new WirelessMeSnapshot();
         }
         long nowMs = clockMs.getAsLong();
-        if (snap.totalMissing > 0) {
-            maybeEmitMissingClusterAlert(snap, nowMs);
+        if (rawSnap.totalMissing > 0) {
+            maybeEmitMissingClusterAlert(rawSnap, nowMs);
         }
+
+        WirelessMeSnapshot snap = op
+            ? rawSnap
+            : filterWirelessMeForOwner(rawSnap, resolveEffectiveOwner(sessionId, callerUser));
+
         if (ctx != null) {
             ctx.recordStageTiming("snapshot", "gtnl.wireless_me", System.nanoTime() - t0);
             ctx.recordCacheCount("wireless_me_freqs", snap.frequencies.size());
@@ -266,27 +366,66 @@ public final class GtnlTelemetryService {
         return out;
     }
 
-    /** Handles {@code ext.gtnl.wireless_me.pause} (non-guest only, audited). */
-    public Map<String, Object> setWirelessMePaused(String frequency, boolean paused, String username, boolean op)
-        throws Exception {
-        if (!op && isGuestActor(username)) {
+    /**
+     * Handles {@code ext.gtnl.wireless_me.pause} with strict ownership enforcement and full auditing
+     * of successful, failed, and denied attempts.
+     */
+    public Map<String, Object> setWirelessMePaused(
+        String sessionId,
+        String frequency,
+        boolean paused,
+        String username,
+        boolean op) throws Exception {
+
+        String actor = notBlank(username) ? username.trim() : "unknown";
+        String freqPreview = notBlank(frequency) ? frequency.trim() : "";
+
+        if (isGuestSession(sessionId)) {
+            auditPause(actor, freqPreview, paused, false, "denied:guest_session");
             throw new SecurityException("访客只读账号不允许暂停或恢复无线 ME 集群");
+        }
+        if (!notBlank(username)) {
+            auditPause(actor, freqPreview, paused, false, "denied:unauthenticated");
+            throw new SecurityException("未认证会话不允许暂停或恢复无线 ME 集群");
         }
         if (!notBlank(frequency)) {
             throw new IllegalArgumentException("wireless_me.pause 必须提供 frequency 参数");
         }
         final String freq = frequency.trim();
-        PauseActionResult res = runMain(() -> bridge.setWirelessMePaused(freq, paused));
-        if (res == null) {
-            res = PauseActionResult.error("internal_error", freq, paused, "无线 ME 暂停操作无返回结果");
+
+        // Single main-thread call: verify ownership for non-OP, then mutate
+        final Object[] outcome = runMain(() -> {
+            if (!op) {
+                WirelessMeSnapshot current = bridge.readWirelessMe();
+                if (current != null && current.available) {
+                    WirelessMeFrequencyRow target = findFrequencyRow(current, freq);
+                    if (target != null && !wirelessMeRowMatchesOwner(target, actor)) {
+                        return new Object[] { Boolean.TRUE, null };
+                    }
+                    if (target == null && !current.frequencies.isEmpty()) {
+                        return new Object[] { Boolean.FALSE,
+                            PauseActionResult.error("cluster_not_found", freq, paused, "未找到频率为 " + freq + " 的无线 ME 集群") };
+                    }
+                }
+            }
+            return new Object[] { Boolean.FALSE, bridge.setWirelessMePaused(freq, paused) };
+        });
+
+        if (outcome != null && Boolean.TRUE.equals(outcome[0])) {
+            auditPause(actor, freq, paused, false, "denied:owner_mismatch");
+            throw new SecurityException("无权暂停或恢复其他玩家或无归属的无线 ME 集群: " + freq);
         }
 
-        if (res.ok && ctx != null) {
-            ctx.recordAudit("ext", username, "gtnl.wireless_me.pause", freq, "paused=" + paused);
-        }
+        PauseActionResult res = (outcome != null && outcome[1] instanceof PauseActionResult)
+            ? (PauseActionResult) outcome[1]
+            : PauseActionResult.error("internal_error", freq, paused, "无线 ME 暂停操作无返回结果");
+
+        overviewCache.clear();
+        auditPause(actor, freq, paused, res.ok, res.code);
+
         if (ctx != null && ctx.logger() != null) {
             ctx.logger().info("[ext.gtnl] wireless_me.pause actor={} op={} freq={} paused={} ok={} code={}",
-                username, Boolean.valueOf(op), freq, Boolean.valueOf(paused),
+                actor, Boolean.valueOf(op), freq, Boolean.valueOf(paused),
                 Boolean.valueOf(res.ok), res.code);
         }
 
@@ -299,14 +438,18 @@ public final class GtnlTelemetryService {
         return out;
     }
 
-    /** Builds {@code ext.gtnl.stellar} response with the 5-branch Stellar Iris upgrade tree. */
-    public Map<String, Object> getStellar(String requestedOwner, String callerUser) throws Exception {
+    /** Builds {@code ext.gtnl.stellar} response with strict owner isolation for non-OP sessions. */
+    public Map<String, Object> getStellar(String sessionId, String requestedOwner, String callerUser, boolean op)
+        throws Exception {
         long t0 = System.nanoTime();
-        String effectiveOwner = resolveOwnerArg(requestedOwner, callerUser);
-        StellarSnapshot snap = runMain(() -> bridge.readStellar(effectiveOwner));
-        if (snap == null) {
-            snap = new StellarSnapshot();
+        String effectiveOwner = op
+            ? (notBlank(requestedOwner) ? requestedOwner.trim() : null)
+            : resolveEffectiveOwner(sessionId, callerUser);
+        StellarSnapshot rawSnap = runMain(() -> bridge.readStellar(effectiveOwner));
+        if (rawSnap == null) {
+            rawSnap = new StellarSnapshot();
         }
+        StellarSnapshot snap = op ? rawSnap : filterStellarForOwner(rawSnap, effectiveOwner);
         if (ctx != null) {
             ctx.recordStageTiming("snapshot", "gtnl.stellar", System.nanoTime() - t0);
         }
@@ -318,8 +461,154 @@ public final class GtnlTelemetryService {
 
     public void shutdown() {
         steamHistory.clear();
+        overviewCache.clear();
         lastSteamSampleAtMs = 0L;
         lastMissingAlertAtMs = 0L;
+    }
+
+    // =========================================================================
+    // Ownership & Isolation Filtering
+    // =========================================================================
+
+    private boolean isGuestSession(String sessionId) {
+        SessionQuery sq = ctx != null ? ctx.sessions() : null;
+        return sq != null && sessionId != null && sq.isGuest(sessionId);
+    }
+
+    private String resolveEffectiveOwner(String sessionId, String callerUser) {
+        SessionQuery sq = ctx != null ? ctx.sessions() : null;
+        if (sq != null && sessionId != null && sq.isGuest(sessionId)) {
+            String guestOwner = sq.getGuestOwner(sessionId);
+            return guestOwner != null ? guestOwner.trim() : "";
+        }
+        return callerUser != null ? callerUser.trim() : "";
+    }
+
+    private static boolean ownerMatches(String effectiveOwner, String candidate) {
+        return notBlank(effectiveOwner) && notBlank(candidate)
+            && effectiveOwner.trim().equalsIgnoreCase(candidate.trim());
+    }
+
+    private static boolean wirelessMeRowMatchesOwner(WirelessMeFrequencyRow row, String effectiveOwner) {
+        if (row == null || !notBlank(effectiveOwner)) {
+            return false;
+        }
+        if (notBlank(row.owner)) {
+            return ownerMatches(effectiveOwner, row.owner);
+        }
+        return ownerMatches(effectiveOwner, row.groupName);
+    }
+
+    private static WirelessMeFrequencyRow findFrequencyRow(WirelessMeSnapshot snap, String freq) {
+        if (snap == null || snap.frequencies == null || !notBlank(freq)) {
+            return null;
+        }
+        for (int i = 0; i < snap.frequencies.size(); i++) {
+            WirelessMeFrequencyRow r = snap.frequencies.get(i);
+            if (r != null && freq.equalsIgnoreCase(r.freq)) {
+                return r;
+            }
+        }
+        return null;
+    }
+
+    private static SteamSnapshot filterSteamForOwner(SteamSnapshot raw, String effectiveOwner) {
+        SteamSnapshot filtered = new SteamSnapshot();
+        filtered.available = raw.available;
+        if (!notBlank(effectiveOwner)) {
+            return filtered;
+        }
+        BigInteger total = BigInteger.ZERO;
+        for (int i = 0; i < raw.teams.size(); i++) {
+            SteamTeamBalance t = raw.teams.get(i);
+            if (t == null) continue;
+            if (ownerMatches(effectiveOwner, t.teamName) || ownerMatches(effectiveOwner, t.teamId)) {
+                filtered.teams.add(t);
+                total = total.add(parseBigInt(t.steam));
+            }
+        }
+        filtered.totalSteam = total.toString();
+        if (!filtered.teams.isEmpty()) {
+            SteamTeamBalance first = filtered.teams.get(0);
+            filtered.primaryTeamId = first.teamId;
+            filtered.primaryTeamName = first.teamName;
+            filtered.primarySteam = first.steam;
+        }
+        return filtered;
+    }
+
+    private static WirelessMeSnapshot filterWirelessMeForOwner(WirelessMeSnapshot raw, String effectiveOwner) {
+        WirelessMeSnapshot filtered = new WirelessMeSnapshot();
+        filtered.available = raw.available;
+        filtered.entranceLimit = raw.entranceLimit;
+        if (!notBlank(effectiveOwner)) {
+            return filtered;
+        }
+        for (int i = 0; i < raw.frequencies.size(); i++) {
+            WirelessMeFrequencyRow r = raw.frequencies.get(i);
+            if (wirelessMeRowMatchesOwner(r, effectiveOwner)) {
+                filtered.frequencies.add(r);
+                filtered.totalEntrances += Math.max(0, r.entrances);
+                filtered.totalOnline += Math.max(0, r.online);
+                filtered.totalMissing += Math.max(0, r.missing);
+                if (r.paused) {
+                    filtered.pausedCount++;
+                }
+            }
+        }
+        filtered.totalFrequencies = filtered.frequencies.size();
+        return filtered;
+    }
+
+    private static EnergyMonitorSnapshot filterEnergyForOwner(EnergyMonitorSnapshot raw, String effectiveOwner) {
+        if (!notBlank(effectiveOwner)) {
+            EnergyMonitorSnapshot empty = new EnergyMonitorSnapshot();
+            empty.available = raw.available;
+            return empty;
+        }
+        if (ownerMatches(effectiveOwner, raw.owner) || ownerMatches(effectiveOwner, raw.ownerUuid)) {
+            return raw;
+        }
+        EnergyMonitorSnapshot empty = new EnergyMonitorSnapshot();
+        empty.available = raw.available;
+        return empty;
+    }
+
+    private static StellarSnapshot filterStellarForOwner(StellarSnapshot raw, String effectiveOwner) {
+        if (!notBlank(effectiveOwner)) {
+            StellarSnapshot empty = new StellarSnapshot();
+            empty.available = raw.available;
+            return empty;
+        }
+        if (ownerMatches(effectiveOwner, raw.teamName) || ownerMatches(effectiveOwner, raw.teamId)) {
+            return raw;
+        }
+        StellarSnapshot empty = new StellarSnapshot();
+        empty.available = raw.available;
+        return empty;
+    }
+
+    private double sumTeamRates(List<SteamTeamBalance> teams) {
+        double sum = 0.0D;
+        for (int i = 0; i < teams.size(); i++) {
+            sum += getLatestRate(teams.get(i).teamId);
+        }
+        return sum;
+    }
+
+    private String sumTeamRatesStr(List<SteamTeamBalance> teams) {
+        BigInteger sum = BigInteger.ZERO;
+        for (int i = 0; i < teams.size(); i++) {
+            sum = sum.add(parseBigInt(getLatestRateStr(teams.get(i).teamId)));
+        }
+        return sum.toString();
+    }
+
+    private void auditPause(String actor, String freq, boolean paused, boolean ok, String detail) {
+        if (ctx != null) {
+            ctx.recordAudit("ext", actor, "gtnl.wireless_me.pause", freq,
+                "paused=" + paused + ", ok=" + ok + ", code=" + detail);
+        }
     }
 
     // =========================================================================
@@ -331,25 +620,28 @@ public final class GtnlTelemetryService {
         if (snap == null) {
             snap = new SteamSnapshot();
         }
-        long nowMs = clockMs.getAsLong();
-
-        if (snap.available) {
-            BigInteger totalBi = parseBigInt(snap.totalSteam);
-            recordSteamSample(TOTAL_STEAM_KEY, totalBi, nowMs);
-
-            for (int i = 0; i < snap.teams.size(); i++) {
-                SteamTeamBalance team = snap.teams.get(i);
-                if (team == null || !notBlank(team.teamId)) {
-                    continue;
-                }
-                BigInteger bal = parseBigInt(team.steam);
-                SteamSampleState updated = recordSteamSample(team.teamId, bal, nowMs);
-                team.ratePerSec = updated.lastRatePerSec;
-                team.ratePerSecStr = updated.lastRatePerSecBi.toString();
-            }
-            lastSteamSampleAtMs = nowMs;
-        }
+        recordSteamSnapshotSamples(snap, clockMs.getAsLong());
         return snap;
+    }
+
+    private void recordSteamSnapshotSamples(SteamSnapshot snap, long nowMs) {
+        if (snap == null || !snap.available) {
+            return;
+        }
+        BigInteger totalBi = parseBigInt(snap.totalSteam);
+        recordSteamSample(TOTAL_STEAM_KEY, totalBi, nowMs);
+
+        for (int i = 0; i < snap.teams.size(); i++) {
+            SteamTeamBalance team = snap.teams.get(i);
+            if (team == null || !notBlank(team.teamId)) {
+                continue;
+            }
+            BigInteger bal = parseBigInt(team.steam);
+            SteamSampleState updated = recordSteamSample(team.teamId, bal, nowMs);
+            team.ratePerSec = updated.lastRatePerSec;
+            team.ratePerSecStr = updated.lastRatePerSecBi.toString();
+        }
+        lastSteamSampleAtMs = nowMs;
     }
 
     private SteamSampleState recordSteamSample(String key, BigInteger currentSteam, long nowMs) {
@@ -377,7 +669,6 @@ public final class GtnlTelemetryService {
             if (prev != null) {
                 next.ring.addAll(prev.ring);
             }
-            // Avoid duplicate point at exact same millisecond timestamp
             if (next.ring.isEmpty() || next.ring.peekLast().ts < nowMs) {
                 if (next.ring.size() >= STEAM_HISTORY_CAPACITY) {
                     next.ring.removeFirst();
@@ -494,24 +785,6 @@ public final class GtnlTelemetryService {
             return task.call();
         }
         return ctx.runOnMainThread(task).get(4, TimeUnit.SECONDS);
-    }
-
-    private static String resolveOwnerArg(String requestedOwner, String callerUser) {
-        if (notBlank(requestedOwner)) {
-            return requestedOwner.trim();
-        }
-        if (notBlank(callerUser) && !isGuestActor(callerUser)) {
-            return callerUser.trim();
-        }
-        return null;
-    }
-
-    private static boolean isGuestActor(String username) {
-        if (!notBlank(username)) {
-            return true;
-        }
-        String u = username.trim();
-        return "guest".equalsIgnoreCase(u) || u.toLowerCase(Locale.ROOT).startsWith("guest@");
     }
 
     private static BigInteger parseBigInt(String s) {

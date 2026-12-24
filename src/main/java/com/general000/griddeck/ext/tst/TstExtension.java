@@ -4,12 +4,13 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Set;
 
+import com.general000.griddeck.core.spi.AccessMode;
 import com.general000.griddeck.core.spi.GridDeckContext;
 import com.general000.griddeck.core.spi.GridDeckExtension;
+import com.general000.griddeck.core.util.JsonParams;
 import com.general000.griddeck.ext.tst.bridge.TstBridge;
 import com.general000.griddeck.ext.tst.bridge.TstReflectBridge;
 import com.general000.griddeck.ext.tst.service.TstService;
-import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
 /**
@@ -50,7 +51,7 @@ public final class TstExtension implements GridDeckExtension {
 
     @Override
     public String version() {
-        return "1.0.0";
+        return "2.6.0";
     }
 
     @Override
@@ -93,32 +94,33 @@ public final class TstExtension implements GridDeckExtension {
 
         this.service = new TstService(ctx, this.bridge);
 
-        // Periodic 15s Dyson solar-sail overflow check (5-min cooldown per team+galaxy)
+        long periodMs = Math.max(OVERFLOW_CHECK_PERIOD_MS, ctx.scanCadenceMs());
+        // Periodic Dyson solar-sail overflow check (5-min cooldown per team+galaxy)
         ctx.scheduleAsync(OVERFLOW_CHECK_TASK_ID, () -> {
             TstService svc = this.service;
             if (svc != null) {
                 svc.checkAndEmitOverflowAlerts();
             }
-        }, OVERFLOW_CHECK_PERIOD_MS);
+        }, periodMs);
 
         // ---- WebSocket RPC Handlers (ext.tst.*) ----
-        ctx.registerHandler("overview", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String team = str(obj, "team");
-            return this.service.getOverview(team);
+        ctx.registerHandler("overview", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            String team = JsonParams.str(obj, "team");
+            return this.service.getOverview(sid, user, op, team);
         });
 
-        ctx.registerHandler("dyson", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String team = str(obj, "team");
-            boolean onlyActive = boolVal(obj, "onlyActive", false);
-            return this.service.getDyson(team, onlyActive);
+        ctx.registerHandler("dyson", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            String team = JsonParams.str(obj, "team");
+            boolean onlyActive = JsonParams.boolVal(obj, "onlyActive", false);
+            return this.service.getDyson(sid, user, op, team, onlyActive);
         });
 
-        ctx.registerHandler("computation", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String team = str(obj, "team");
-            return this.service.getComputation(team);
+        ctx.registerHandler("computation", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            String team = JsonParams.str(obj, "team");
+            return this.service.getComputation(sid, user, op, team);
         });
     }
 
@@ -130,29 +132,5 @@ public final class TstExtension implements GridDeckExtension {
         }
         this.service = null;
         this.bridge = null;
-    }
-
-    // ---- JSON helpers ----
-
-    private static JsonObject asObj(JsonElement el) {
-        return (el != null && el.isJsonObject()) ? el.getAsJsonObject() : new JsonObject();
-    }
-
-    private static String str(JsonObject obj, String key) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) {
-            return null;
-        }
-        return obj.get(key).getAsString();
-    }
-
-    private static boolean boolVal(JsonObject obj, String key, boolean def) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) {
-            return def;
-        }
-        try {
-            return obj.get(key).getAsBoolean();
-        } catch (Exception e) {
-            return def;
-        }
     }
 }

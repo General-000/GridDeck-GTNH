@@ -2,6 +2,8 @@ package com.general000.griddeck.ext.vehicle.bridge;
 
 import java.util.List;
 
+import net.minecraft.item.ItemStack;
+
 import com.general000.griddeck.ext.vehicle.model.DroneInfo;
 import com.general000.griddeck.ext.vehicle.model.DroneWaypoint;
 
@@ -13,13 +15,23 @@ public interface GridDeckVehicleEntity {
 
     String getDroneId();
 
+    void setDroneId(String newId);
+
     String getVehicleClass();
+
+    String getOwnerName();
+
+    int getDimensionId();
 
     int getTier();
 
     boolean isAliveAndLoaded();
 
+    boolean isPermanentlyRecalled();
+
     DroneInfo toDroneInfo(int maxMobileRadius);
+
+    ItemStack createRecallItemStack();
 
     void issueMove(double tx, double ty, double tz);
 

@@ -1,6 +1,9 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { formatBytes, formatDateTime } from '../../core/format';
 import { socket } from '../../core/GridDeckSocket';
 import { PanelProps, UiLang } from '../../core/panelRegistry';
+import { asArr, asRec, asStr } from '../../core/parse';
+import { usePolling } from '../../core/usePolling';
 import { Icon } from '../../shell/icons';
 
 interface DhThreadPoolRow {
@@ -124,24 +127,9 @@ const POOL_LABELS_ZH: Record<string, string> = {
   cleanup: '资源回收清理'
 };
 
-function fmtBytes(bytes: number): string {
-  const b = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
-  if (b < 1024) return `${b} B`;
-  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
-  if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(2)} MB`;
-  return `${(b / (1024 * 1024 * 1024)).toFixed(3)} GB`;
-}
-
 function fmtCount(v: number | null | undefined): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return '—';
   return v.toLocaleString();
-}
-
-function fmtTime(ts: number): string {
-  if (!ts || !Number.isFinite(ts)) return '—';
-  const d = new Date(ts);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 function healthBadgeClass(status: string): string {
@@ -193,7 +181,7 @@ export function DhOpsTab({
   const [cfgPlayerBw, setCfgPlayerBw] = useState('500');
   const [cfgGlobalBw, setCfgGlobalBw] = useState('0');
   const [cfgGenPlan, setCfgGenPlan] = useState<string>('INTERNAL_SERVER');
-  const [cfgInitialized, setCfgInitialized] = useState(false);
+  const cfgInitializedRef = useRef(false);
 
   // 59-Dim SQLite filter
   const [dimFilter, setDimFilter] = useState('');
@@ -206,7 +194,7 @@ export function DhOpsTab({
       const p = (res.payload || {}) as DhOverviewPayload;
       setOverview(p);
       setErr('');
-      if (!cfgInitialized && p.config) {
+      if (!cfgInitializedRef.current && p.config) {
         if (p.config.numberOfThreads !== null && p.config.numberOfThreads !== undefined) {
           setCfgThreads(String(p.config.numberOfThreads));
         }
@@ -225,7 +213,7 @@ export function DhOpsTab({
             setCfgGenPlan(upper);
           }
         }
-        setCfgInitialized(true);
+        cfgInitializedRef.current = true;
       }
     } catch (e) {
       setErr((e as Error).message);
@@ -249,17 +237,15 @@ export function DhOpsTab({
   }
 
   useEffect(() => {
-    loadOverview(false);
-    loadSqlite(false);
+    void loadOverview(false);
+    void loadSqlite(false);
   }, []);
 
-  useEffect(() => {
-    if (!autoPoll) return;
-    const id = window.setInterval(() => {
-      loadOverview(true);
-    }, 5000);
-    return () => window.clearInterval(id);
-  }, [autoPoll]);
+  usePolling(() => loadOverview(true), 5000, {
+    enabled: autoPoll,
+    immediate: false,
+    socket
+  });
 
   async function executePregenStart() {
     if (readOnly) return;
@@ -279,9 +265,9 @@ export function DhOpsTab({
         },
         8000
       );
-      const p = (res.payload || {}) as { message?: string; command?: string; lines?: string[] };
-      setNotice(p.message || `${isEn ? 'Dispatched' : '已执行'}: ${p.command || ''}`);
-      setCmdOutput(Array.isArray(p.lines) ? p.lines : []);
+      const p = asRec(res.payload);
+      setNotice(asStr(p.message) || `${isEn ? 'Dispatched' : '已执行'}: ${asStr(p.command)}`);
+      setCmdOutput(asArr(p.lines).map((x) => asStr(x)).filter(Boolean));
       setErr('');
       await loadOverview(true);
     } catch (e) {
@@ -297,9 +283,9 @@ export function DhOpsTab({
     setConfirmAction(null);
     try {
       const res = await socket.request('ext.dh.pregen.stop', { payload: {} }, 8000);
-      const p = (res.payload || {}) as { message?: string; command?: string; lines?: string[] };
-      setNotice(p.message || `${isEn ? 'Dispatched' : '已执行'}: ${p.command || '/dh pregen stop'}`);
-      setCmdOutput(Array.isArray(p.lines) ? p.lines : []);
+      const p = asRec(res.payload);
+      setNotice(asStr(p.message) || `${isEn ? 'Dispatched' : '已执行'}: ${asStr(p.command, '/dh pregen stop')}`);
+      setCmdOutput(asArr(p.lines).map((x) => asStr(x)).filter(Boolean));
       setErr('');
       await loadOverview(true);
     } catch (e) {
@@ -318,9 +304,9 @@ export function DhOpsTab({
         { payload: { key, value: value.trim() } },
         8000
       );
-      const p = (res.payload || {}) as { message?: string; command?: string; lines?: string[] };
-      setNotice(p.message || `${isEn ? 'Applied' : '已应用'}: ${p.command || key}`);
-      setCmdOutput(Array.isArray(p.lines) ? p.lines : []);
+      const p = asRec(res.payload);
+      setNotice(asStr(p.message) || `${isEn ? 'Applied' : '已应用'}: ${asStr(p.command, key)}`);
+      setCmdOutput(asArr(p.lines).map((x) => asStr(x)).filter(Boolean));
       setErr('');
       await loadOverview(true);
     } catch (e) {
@@ -490,7 +476,7 @@ export function DhOpsTab({
         <div class="gd-kpi-card">
           <div class="gd-kpi-label">{isEn ? 'Total SQLite Disk' : 'SQLite 总磁盘占用'}</div>
           <div class="gd-kpi-big" style="font-size:1.45rem">
-            {sqlite ? fmtBytes(sqlite.totalBytes) : (loadingSql ? '…' : '—')}
+            {sqlite ? formatBytes(sqlite.totalBytes) : (loadingSql ? '…' : '—')}
           </div>
           <div class="muted" style="font-size:0.85rem;margin-top:3px">
             {sqlite
@@ -510,7 +496,7 @@ export function DhOpsTab({
           </h3>
           {overview?.sampledAt ? (
             <span class="muted mono-sm" style="font-size:0.85rem">
-              {isEn ? 'Sampled' : '采样时间'}: {fmtTime(overview.sampledAt)}
+              {isEn ? 'Sampled' : '采样时间'}: {formatDateTime(overview.sampledAt)}
             </span>
           ) : null}
         </div>
@@ -935,7 +921,7 @@ export function DhOpsTab({
             </h3>
             <div class="row" style="gap:6px;margin-top:4px">
               <span class="badge b-info">
-                {isEn ? 'Total' : '总占用'}: {sqlite ? fmtBytes(sqlite.totalBytes) : '—'}
+                {isEn ? 'Total' : '总占用'}: {sqlite ? formatBytes(sqlite.totalBytes) : '—'}
               </span>
               <span class="badge">
                 FullData: {sqlite ? fmtCount(sqlite.totalFullDataRows) : '—'}
@@ -1018,10 +1004,10 @@ export function DhOpsTab({
                         </div>
                         <div class="muted mono-sm" style="font-size:0.85rem">{d.folder}</div>
                       </td>
-                      <td class="mono-sm">{fmtBytes(d.sqliteBytes)}</td>
-                      <td class="mono-sm muted">{d.walBytes > 0 ? fmtBytes(d.walBytes) : '—'}</td>
+                      <td class="mono-sm">{formatBytes(d.sqliteBytes)}</td>
+                      <td class="mono-sm muted">{d.walBytes > 0 ? formatBytes(d.walBytes) : '—'}</td>
                       <td style="min-width:140px">
-                        <div class="mono-sm" style="font-weight:700">{fmtBytes(d.totalBytes)}</div>
+                        <div class="mono-sm" style="font-weight:700">{formatBytes(d.totalBytes)}</div>
                         <div class="ae-progress-track" style="height:5px;margin-top:4px">
                           <div class="ae-progress-fill" style={`width:${d.totalBytes > 0 ? pct : 0}%`} />
                         </div>
@@ -1029,7 +1015,7 @@ export function DhOpsTab({
                       <td class="mono-sm">{fmtCount(d.fullDataRows)}</td>
                       <td class="mono-sm">{fmtCount(d.chunkHashRows)}</td>
                       <td class="mono-sm">{d.beaconCount > 0 ? d.beaconCount : '—'}</td>
-                      <td class="mono-sm muted">{fmtTime(d.lastModifiedMs)}</td>
+                      <td class="mono-sm muted">{formatDateTime(d.lastModifiedMs)}</td>
                     </tr>
                   );
                 })

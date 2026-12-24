@@ -80,6 +80,8 @@ public final class BqApiProbe {
     public Method mQuestHasClaimed;
     public Method mQuestSetComplete;
     public Method mQuestSetClaimed;
+    public Method mQuestGetCompletionInfo;
+    public Method mQuestSetCompletionInfo;
     public Method mQuestGetRequirements;
     public Method mQuestGetTasks;
     public Method mQuestGetRewards;
@@ -145,10 +147,13 @@ public final class BqApiProbe {
                     }
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
         try {
             return Loader.isModLoaded("betterquesting") ? "unknown" : "not_loaded";
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return "unknown";
         }
     }
@@ -253,6 +258,9 @@ public final class BqApiProbe {
             p.mQuestHasClaimed = findMethod(cIQuest, "hasClaimed", UUID.class);
             p.mQuestSetComplete = findMethod(cIQuest, "setComplete", UUID.class, long.class);
             p.mQuestSetClaimed = findMethod(cIQuest, "setClaimed", UUID.class, long.class);
+            p.mQuestGetCompletionInfo = findMethod(cIQuest, "getCompletionInfo", UUID.class);
+            p.mQuestSetCompletionInfo = findMethod(cIQuest, "setCompletionInfo", UUID.class,
+                net.minecraft.nbt.NBTTagCompound.class);
             p.mQuestGetRequirements = findMethod(cIQuest, "getRequirements");
             p.mQuestGetTasks = findMethod(cIQuest, "getTasks");
             p.mQuestGetRewards = findMethod(cIQuest, "getRewards");
@@ -358,6 +366,7 @@ public final class BqApiProbe {
                 log.info("[ext.quest] BetterQuesting not detected, using fallback bridge: {}", cnfe.getMessage());
             }
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             p.available = false;
             p.failureReason = "BetterQuesting 反射初始化失败: " + t.getMessage();
             if (log != null) {
@@ -405,7 +414,8 @@ public final class BqApiProbe {
     private static Class<?> tryClass(String name) {
         try {
             return Class.forName(name);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return null;
         }
     }
@@ -415,7 +425,8 @@ public final class BqApiProbe {
         if (f == null) return null;
         try {
             return f.get(null);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return null;
         }
     }

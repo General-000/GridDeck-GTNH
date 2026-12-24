@@ -254,6 +254,19 @@ public class AeCraftUnitTest {
         AeOrderHistoryStore store = new AeOrderHistoryStore(tempDir, ctx.logger());
         AeCraftCoordinator coord = new AeCraftCoordinator(ctx, bridge, store, 64, 60_000L, 5000L);
         try {
+            // 0. Strict ACL: missing op / unauthorized actor or GUEST must be rejected with FORBIDDEN
+            Map<String, Object> guestReq = new LinkedHashMap<String, Object>();
+            guestReq.put("action", "request");
+            guestReq.put("key", "item:minecraft:diamond_block@0");
+            guestReq.put("amount", Long.valueOf(4L));
+            guestReq.put("actor", "guest:Alice:viewer");
+            guestReq.put("role", "GUEST");
+            guestReq.put("guestOwner", "Alice");
+            guestReq.put("op", Boolean.FALSE);
+            ContractResult guestRes = coord.handleCraftContract(guestReq).get(3, TimeUnit.SECONDS);
+            assertFalse("GUEST must be forbidden from ae.craft.v1", guestRes.isOk());
+            assertEquals("FORBIDDEN", guestRes.getErrorCode());
+
             // 1. maxBytes guard rejects oversized job
             Map<String, Object> overReq = new LinkedHashMap<String, Object>();
             overReq.put("action", "request");
@@ -261,6 +274,8 @@ public class AeCraftUnitTest {
             overReq.put("amount", Long.valueOf(16L));
             overReq.put("maxBytes", Long.valueOf(100L)); // StubCraftBridge reports 1024 bytes
             overReq.put("requester", "example");
+            overReq.put("actor", "example");
+            overReq.put("op", Boolean.TRUE);
             ContractResult overRes = coord.handleCraftContract(overReq).get(3, TimeUnit.SECONDS);
             assertFalse(overRes.isOk());
             assertEquals("invalid_payload", overRes.getErrorCode());
@@ -271,6 +286,8 @@ public class AeCraftUnitTest {
             okReq.put("key", "item:minecraft:diamond_block@0");
             okReq.put("amount", Long.valueOf(4L));
             okReq.put("requester", "example");
+            okReq.put("actor", "example");
+            okReq.put("op", Boolean.TRUE);
             ContractResult okRes = coord.handleCraftContract(okReq).get(3, TimeUnit.SECONDS);
             assertTrue("Expected contract success, got: " + okRes.getErrorMessage(), okRes.isOk());
             @SuppressWarnings("unchecked")
@@ -285,6 +302,93 @@ public class AeCraftUnitTest {
         } finally {
             coord.shutdown();
         }
+    }
+
+    @Test
+    public void testListInterfacesCopiesMetadataAndSubmitValidatesBeforeEvictingSimId() throws Exception {
+        StubCraftBridge bridge = new StubCraftBridge() {
+            @Override
+            public List<AeInterfaceGroup> listInterfacesOnMainThread(String bridgeId, AssetRegistry assets) {
+                AeInterfaceGroup g = new AeInterfaceGroup();
+                g.interfaceId = "0:10:64:20:3";
+                g.name = "Bender";
+                g.rawName = "gt.bender";
+                g.dim = 0;
+                g.x = 10;
+                g.y = 64;
+                g.z = 20;
+                g.side = 3;
+                g.rows = 1;
+                g.rowSize = 9;
+                g.priority = 5;
+                g.freeSlots = 8;
+                com.general000.griddeck.ext.ae.model.AePatternInfo p = new com.general000.griddeck.ext.ae.model.AePatternInfo();
+                p.slot = 0;
+                com.general000.griddeck.ext.ae.model.AePatternInfo.StackRef out = new com.general000.griddeck.ext.ae.model.AePatternInfo.StackRef();
+                out.key = "item:gt:plate_iron@0";
+                out.displayName = "Iron Plate";
+                p.outputs.add(out);
+                g.patterns.add(p);
+                return Collections.singletonList(g);
+            }
+        };
+        AeOrderHistoryStore store = new AeOrderHistoryStore(tempDir, ctx.logger());
+        AeCraftCoordinator coord = new AeCraftCoordinator(ctx, bridge, store, 64, 60_000L, 5000L);
+        try {
+            // 1. Filtered listInterfaces MUST preserve interfaceId, side, and freeSlots
+            Map<String, Object> filtered = coord.listInterfaces("b1", "plate");
+            @SuppressWarnings("unchecked")
+            List<AeInterfaceGroup> groups = (List<AeInterfaceGroup>) filtered.get("groups");
+            assertEquals(1, groups.size());
+            AeInterfaceGroup copy = groups.get(0);
+            assertEquals("0:10:64:20:3", copy.interfaceId);
+            assertEquals(3, copy.side);
+            assertEquals(8, copy.freeSlots);
+
+            // 2. Mismatched bridgeId or playerName MUST NOT consume simId from cache!
+            AeCraftSimResult sim = coord.simulateBlocking("b1", "item:test:circuit@0", 1L, false, false, "Alice");
+            assertTrue(sim.canSubmit);
+            assertNotNull(sim.simId);
+
+            try {
+                coord.submitBlocking(null, "wrong_bridge", sim.simId, -1, "Alice", false, "web");
+                fail("Expected IllegalArgumentException for wrong bridgeId");
+            } catch (IllegalArgumentException expected) {}
+            assertTrue("simId must remain in cache after wrong bridgeId", coord.hasSimInCacheForTest(sim.simId));
+
+            try {
+                coord.submitBlocking(null, "b1", sim.simId, -1, "Bob", false, "web");
+                fail("Expected SecurityException for mismatched playerName");
+            } catch (SecurityException expected) {}
+            assertTrue("simId must remain in cache after mismatched playerName", coord.hasSimInCacheForTest(sim.simId));
+
+            Map<String, Object> ok = coord.submitBlocking(null, "b1", sim.simId, -1, "Alice", false, "web");
+            assertEquals(Boolean.TRUE, ok.get("submitted"));
+            assertFalse("simId must be consumed after valid submit", coord.hasSimInCacheForTest(sim.simId));
+        } finally {
+            coord.shutdown();
+        }
+    }
+
+    @Test
+    public void testCraftTreeCapsAmountAndAvoidsOverflow() {
+        final AeCraftTreeBuilder.StackMeta rootMeta = new AeCraftTreeBuilder.StackMeta("R", "Root", "Root", "", "item", "");
+        final AeCraftTreeBuilder.StackMeta leafMeta = new AeCraftTreeBuilder.StackMeta("L", "Leaf", "Leaf", "", "item", "");
+        AeCraftTreeBuilder.DataSource ds = new AeCraftTreeBuilder.DataSource() {
+            @Override public AeCraftTreeBuilder.StackMeta resolveMeta(String key) { return "R".equals(key) ? rootMeta : leafMeta; }
+            @Override public long getStoredCount(String key) { return 0L; }
+            @Override public AeCraftTreeBuilder.RecipeLookup findRecipe(String key) {
+                if ("R".equals(key)) {
+                    return new AeCraftTreeBuilder.RecipeLookup(Long.MAX_VALUE / 4L,
+                        Collections.singletonList(new AeCraftTreeBuilder.Ingredient(leafMeta, 1L)));
+                }
+                return null;
+            }
+        };
+        AeCraftTreeBuilder.BuildOutput out = AeCraftTreeBuilder.build("R", Long.MAX_VALUE, 4, ds);
+        assertEquals(AeCraftTreeBuilder.MAX_AMOUNT_HARD_CAP, out.root.required);
+        assertEquals(1, out.root.children.size());
+        assertEquals(1L, out.root.children.get(0).required);
     }
 
     // ---- Test Doubles ----

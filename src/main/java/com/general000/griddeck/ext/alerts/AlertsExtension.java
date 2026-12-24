@@ -7,12 +7,15 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
+import com.general000.griddeck.core.spi.AccessMode;
 import com.general000.griddeck.core.spi.ContractResult;
 import com.general000.griddeck.core.spi.ExecutionMode;
 import com.general000.griddeck.core.spi.GridDeckContext;
 import com.general000.griddeck.core.spi.GridDeckExtension;
+import com.general000.griddeck.core.util.JsonParams;
+import com.general000.griddeck.core.util.OutboundUrlGuard;
 import com.general000.griddeck.ext.alerts.service.AlertEngineService;
-import com.google.gson.JsonElement;
+import com.general000.griddeck.ext.alerts.service.WebhookDispatcher;
 import com.google.gson.JsonObject;
 
 /**
@@ -28,8 +31,17 @@ public final class AlertsExtension implements GridDeckExtension {
     public static final String EVAL_TASK_ID = "alerts_eval";
     public static final long EVAL_PERIOD_MS = 15_000L;
 
+    private final OutboundUrlGuard.DnsResolver dnsResolver;
     private GridDeckContext ctx;
     private AlertEngineService engineService;
+
+    public AlertsExtension() {
+        this(null);
+    }
+
+    public AlertsExtension(OutboundUrlGuard.DnsResolver dnsResolver) {
+        this.dnsResolver = dnsResolver;
+    }
 
     @Override
     public String id() {
@@ -43,7 +55,7 @@ public final class AlertsExtension implements GridDeckExtension {
 
     @Override
     public String version() {
-        return "2.0.0-alpha.4";
+        return "2.6.0";
     }
 
     @Override
@@ -55,6 +67,7 @@ public final class AlertsExtension implements GridDeckExtension {
     public Set<String> optional() {
         return Collections.unmodifiableSet(new LinkedHashSet<String>(Arrays.asList(
             AlertEngineService.CONTRACT_GT_POWER,
+            AlertEngineService.CONTRACT_GT_MACHINES_V1,
             AlertEngineService.CONTRACT_AE_POWER,
             AlertEngineService.CONTRACT_VEHICLE_FLEET,
             AlertEngineService.CONTRACT_SOCIAL_BROADCAST)));
@@ -77,7 +90,8 @@ public final class AlertsExtension implements GridDeckExtension {
     @Override
     public void onEnable(GridDeckContext ctx) {
         this.ctx = ctx;
-        this.engineService = new AlertEngineService(ctx);
+        this.engineService = new AlertEngineService(
+            ctx, WebhookDispatcher.defaultHttp(), System::currentTimeMillis, dnsResolver);
 
         // Periodic async rule evaluation (never blocks server main thread)
         ctx.scheduleAsync(EVAL_TASK_ID, () -> {
@@ -108,69 +122,90 @@ public final class AlertsExtension implements GridDeckExtension {
         });
 
         // ---- WebSocket RPC Handlers (ext.alerts.*) ----
-        ctx.registerHandler("rules.list", (sid, user, op, payload) -> engineService.listRules());
+        ctx.registerHandler("rules.list", AccessMode.READ_ONLY, (sid, user, op, payload) -> engineService.listRules());
 
-        ctx.registerHandler("rules.save", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String id = str(obj, "id");
-            String name = str(obj, "name");
-            String metric = str(obj, "metric");
-            String operator = str(obj, "operator");
-            Double threshold = optDouble(obj, "threshold");
-            String severity = str(obj, "severity");
-            Integer cooldownSec = optInt(obj, "cooldownSec");
-            Boolean enabled = optBool(obj, "enabled");
+        ctx.registerHandler("rules.save", AccessMode.ADMIN_OP, (sid, user, op, payload) -> {
+            if (!op) {
+                throw new SecurityException("仅服务器 OP 可新增或修改告警规则");
+            }
+            JsonObject obj = JsonParams.asObj(payload);
+            String id = JsonParams.str(obj, "id");
+            String name = JsonParams.str(obj, "name");
+            String metric = JsonParams.str(obj, "metric");
+            String operator = JsonParams.str(obj, "operator");
+            Double threshold = requireOptDouble(obj, "threshold");
+            String severity = JsonParams.str(obj, "severity");
+            Integer cooldownSec = requireOptInt(obj, "cooldownSec");
+            Boolean enabled = JsonParams.optBool(obj, "enabled");
             return engineService.saveRule(id, name, metric, operator, threshold, severity, cooldownSec, enabled);
         });
 
-        ctx.registerHandler("rules.delete", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String id = str(obj, "id");
+        ctx.registerHandler("rules.delete", AccessMode.ADMIN_OP, (sid, user, op, payload) -> {
+            if (!op) {
+                throw new SecurityException("仅服务器 OP 可删除告警规则");
+            }
+            JsonObject obj = JsonParams.asObj(payload);
+            String id = JsonParams.str(obj, "id");
             return engineService.deleteRule(id);
         });
 
-        ctx.registerHandler("rules.test", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String ruleId = str(obj, "id");
-            if (ruleId == null) {
-                ruleId = str(obj, "ruleId");
+        ctx.registerHandler("rules.test", AccessMode.ADMIN_OP, (sid, user, op, payload) -> {
+            if (!op) {
+                throw new SecurityException("仅服务器 OP 可触发测试告警");
             }
-            String severity = str(obj, "severity");
-            String title = str(obj, "title");
-            String message = str(obj, "message");
-            return engineService.testRule(ruleId, severity, title, message, user);
+            JsonObject obj = JsonParams.asObj(payload);
+            String ruleId = JsonParams.str(obj, "id");
+            if (ruleId == null) {
+                ruleId = JsonParams.str(obj, "ruleId");
+            }
+            String severity = JsonParams.str(obj, "severity");
+            String title = JsonParams.str(obj, "title");
+            String message = JsonParams.str(obj, "message");
+            return engineService.testRule(ruleId, severity, title, message, user, op);
         });
 
-        ctx.registerHandler("history.list", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String severity = str(obj, "severity");
-            boolean onlyUnacked = boolVal(obj, "onlyUnacked", false);
-            String query = str(obj, "query");
-            int limit = intVal(obj, "limit", AlertEngineService.DEFAULT_HISTORY_LIMIT);
+        ctx.registerHandler("history.list", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            String severity = JsonParams.str(obj, "severity");
+            boolean onlyUnacked = JsonParams.boolVal(obj, "onlyUnacked", false);
+            String query = JsonParams.str(obj, "query");
+            int limit = JsonParams.intVal(obj, "limit", AlertEngineService.DEFAULT_HISTORY_LIMIT);
             return engineService.listHistory(severity, onlyUnacked, query, limit);
         });
 
-        ctx.registerHandler("history.ack", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String id = str(obj, "id");
-            boolean all = boolVal(obj, "all", false);
+        ctx.registerHandler("history.ack", AccessMode.ADMIN_OP, (sid, user, op, payload) -> {
+            if (!op) {
+                throw new SecurityException("仅服务器 OP 可确认告警记录");
+            }
+            JsonObject obj = JsonParams.asObj(payload);
+            String id = JsonParams.str(obj, "id");
+            boolean all = JsonParams.boolVal(obj, "all", false);
             return engineService.ackHistory(id, all, user);
         });
 
-        ctx.registerHandler("history.clear", (sid, user, op, payload) -> engineService.clearHistory(op));
+        ctx.registerHandler("history.clear", AccessMode.ADMIN_OP, (sid, user, op, payload) -> {
+            if (!op) {
+                throw new SecurityException("仅服务器 OP 可清空告警历史");
+            }
+            return engineService.clearHistory(op);
+        });
 
-        ctx.registerHandler("channels.get", (sid, user, op, payload) -> engineService.getChannelConfig());
+        ctx.registerHandler("channels.get", AccessMode.READ_ONLY,
+            (sid, user, op, payload) -> engineService.getChannelConfig());
 
-        ctx.registerHandler("channels.save", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            Boolean webPushEnabled = optBool(obj, "webPushEnabled");
-            Boolean browserNotifyHint = optBool(obj, "browserNotifyHint");
-            Boolean inGameChatEnabled = optBool(obj, "inGameChatEnabled");
-            Boolean webhookEnabled = optBool(obj, "webhookEnabled");
-            String webhookTemplate = str(obj, "webhookTemplate");
-            String minWebhookSeverity = str(obj, "minWebhookSeverity");
-            String webhookUrl = str(obj, "webhookUrl");
-            Boolean clearWebhookUrl = optBool(obj, "clearWebhookUrl");
+        ctx.registerHandler("channels.save", AccessMode.ADMIN_OP, (sid, user, op, payload) -> {
+            if (!op) {
+                throw new SecurityException("仅服务器 OP 可修改告警通道配置");
+            }
+            JsonObject obj = JsonParams.asObj(payload);
+            Boolean webPushEnabled = JsonParams.optBool(obj, "webPushEnabled");
+            Boolean browserNotifyHint = JsonParams.optBool(obj, "browserNotifyHint");
+            Boolean inGameChatEnabled = JsonParams.optBool(obj, "inGameChatEnabled");
+            Boolean webhookEnabled = JsonParams.optBool(obj, "webhookEnabled");
+            String webhookTemplate = JsonParams.str(obj, "webhookTemplate");
+            String minWebhookSeverity = JsonParams.str(obj, "minWebhookSeverity");
+            String webhookUrl = JsonParams.str(obj, "webhookUrl");
+            Boolean clearWebhookUrl = JsonParams.optBool(obj, "clearWebhookUrl");
             return engineService.saveChannelConfig(
                 webPushEnabled, browserNotifyHint, inGameChatEnabled, webhookEnabled,
                 webhookTemplate, minWebhookSeverity, webhookUrl, clearWebhookUrl, op);
@@ -215,15 +250,15 @@ public final class AlertsExtension implements GridDeckExtension {
         if (payload instanceof JsonObject) {
             JsonObject obj = (JsonObject) payload;
             return engineService.emitAlert(
-                str(obj, "severity"),
-                str(obj, "title"),
-                str(obj, "message"),
-                str(obj, "source"),
-                str(obj, "metric"),
-                optDouble(obj, "value"),
-                optDouble(obj, "threshold"),
-                str(obj, "ruleId"),
-                str(obj, "ruleName"));
+                JsonParams.str(obj, "severity"),
+                JsonParams.str(obj, "title"),
+                JsonParams.str(obj, "message"),
+                JsonParams.str(obj, "source"),
+                JsonParams.str(obj, "metric"),
+                JsonParams.optDouble(obj, "value"),
+                JsonParams.optDouble(obj, "threshold"),
+                JsonParams.str(obj, "ruleId"),
+                JsonParams.str(obj, "ruleName"));
         }
         throw new IllegalArgumentException("alerts.emit.v1 负载必须为 Map 或 JsonObject");
     }
@@ -248,69 +283,25 @@ public final class AlertsExtension implements GridDeckExtension {
         }
     }
 
-    private static JsonObject asObj(JsonElement el) {
-        return (el != null && el.isJsonObject()) ? el.getAsJsonObject() : new JsonObject();
-    }
-
-    private static String str(JsonObject obj, String key) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) {
+    private static Double requireOptDouble(JsonObject obj, String key) {
+        if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) {
             return null;
         }
-        return obj.get(key).getAsString();
-    }
-
-    private static Double optDouble(JsonObject obj, String key) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) {
-            return null;
-        }
-        try {
-            return Double.valueOf(obj.get(key).getAsDouble());
-        } catch (Exception e) {
+        Double v = JsonParams.optDouble(obj, key);
+        if (v == null) {
             throw new IllegalArgumentException("字段 " + key + " 必须为合法数值");
         }
+        return v;
     }
 
-    private static Integer optInt(JsonObject obj, String key) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) {
+    private static Integer requireOptInt(JsonObject obj, String key) {
+        if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) {
             return null;
         }
-        try {
-            return Integer.valueOf(obj.get(key).getAsInt());
-        } catch (Exception e) {
+        Integer v = JsonParams.optInt(obj, key);
+        if (v == null) {
             throw new IllegalArgumentException("字段 " + key + " 必须为合法整数");
         }
-    }
-
-    private static Boolean optBool(JsonObject obj, String key) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) {
-            return null;
-        }
-        try {
-            return Boolean.valueOf(obj.get(key).getAsBoolean());
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
-    private static int intVal(JsonObject obj, String key, int def) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) {
-            return def;
-        }
-        try {
-            return obj.get(key).getAsInt();
-        } catch (Exception e) {
-            return def;
-        }
-    }
-
-    private static boolean boolVal(JsonObject obj, String key, boolean def) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) {
-            return def;
-        }
-        try {
-            return obj.get(key).getAsBoolean();
-        } catch (Exception e) {
-            return def;
-        }
+        return v;
     }
 }

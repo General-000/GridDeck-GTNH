@@ -1,9 +1,12 @@
 import { useEffect, useRef } from 'preact/hooks';
+import { tr } from '../../core/i18n';
+import { UiLang } from '../../core/panelRegistry';
 import { RtsAnchorInfo, RtsEntityMarker, RtsMachineOverlay, RtsMarkerInfo } from './RtsBinaryDecoder';
 import { FogColumn } from './RtsFogMemory';
 import { RtsDroneOverlay } from './RtsSceneRenderer';
 
 interface RtsMinimapProps {
+  lang?: UiLang;
   originX: number;
   originZ: number;
   dim: number;
@@ -226,7 +229,8 @@ export function RtsMinimap(props: RtsMinimapProps) {
   }, [
     props.originX, props.originZ, props.dim, props.effectiveRadius, props.maxRadius,
     props.cameraRelX, props.cameraRelZ, props.cameraYaw, props.cameraHalfSpan,
-    props.machines, props.entities, props.markers, props.mobileAnchors, props.renderTick
+    props.machines, props.entities, props.markers, props.mobileAnchors,
+    props.drones, props.selectedDroneIds, props.renderTick
   ]);
 
   function jumpFromPointer(e: PointerEvent) {
@@ -240,9 +244,16 @@ export function RtsMinimap(props: RtsMinimapProps) {
   }
 
   return (
-    <div class="rts-minimap-box" title="点击或拖动小地图快速跳转视角 · 暗灰为战争迷雾历史记忆">
+    <div
+      class="rts-minimap-box"
+      title={tr(
+        props.lang,
+        '点击或拖动小地图快速跳转视角 · 暗灰为战争迷雾历史记忆',
+        'Click or drag minimap to jump camera · Dim gray marks explored fog-of-war memory'
+      )}
+    >
       <div class="rts-minimap-hdr">
-        <span>战术小地图</span>
+        <span>{tr(props.lang, '战术小地图', 'Tactical Minimap')}</span>
         <span style="color:var(--cyan)">N↑</span>
       </div>
       <canvas

@@ -1,6 +1,7 @@
 package com.general000.griddeck.ext.addons.bridge;
 
 import java.lang.reflect.Array;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -9,11 +10,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.world.WorldServer;
 
 import org.apache.logging.log4j.Logger;
+
+import com.general000.griddeck.core.util.LoadedChunkTeScanner;
 
 /**
  * Pure-reflection nuclear safety telemetry &amp; emergency shutdown bridge for MessTech ({@code com.MessTech.*}).
@@ -145,6 +150,7 @@ public final class MessTechBridge implements MessTechGateway {
         if (!modLoaded) {
             out.put("scannedTileEntities", Integer.valueOf(0));
             out.put("truncated", Boolean.FALSE);
+            out.put("degraded", Boolean.FALSE);
             out.put("reactorCount", Integer.valueOf(0));
             out.put("criticalCount", Integer.valueOf(0));
             out.put("meltdownCount", Integer.valueOf(0));
@@ -153,10 +159,11 @@ public final class MessTechBridge implements MessTechGateway {
             return out;
         }
 
-        AddonReflectUtil.GtTileReflect gt = AddonReflectUtil.gt();
+        final AddonReflectUtil.GtTileReflect gt = AddonReflectUtil.gt();
         if (!gt.isAvailable()) {
             out.put("scannedTileEntities", Integer.valueOf(0));
             out.put("truncated", Boolean.FALSE);
+            out.put("degraded", Boolean.FALSE);
             out.put("reactorCount", Integer.valueOf(0));
             out.put("criticalCount", Integer.valueOf(0));
             out.put("meltdownCount", Integer.valueOf(0));
@@ -166,42 +173,35 @@ public final class MessTechBridge implements MessTechGateway {
         }
 
         List<Map<String, Object>> reactors = new ArrayList<Map<String, Object>>();
-        WorldServer[] worlds = AddonReflectUtil.getLoadedWorlds();
-        int scanned = 0;
-        boolean truncated = false;
+        MinecraftServer server = AddonReflectUtil.getServerSafe();
+        LoadedChunkTeScanner.ScanResult scan = LoadedChunkTeScanner.scan(
+            server,
+            AddonReflectUtil.MAX_SCAN_TES,
+            new Predicate<TileEntity>() {
+                @Override
+                public boolean test(TileEntity te) {
+                    return te != null && !te.isInvalid() && gt.clsIGregTechTE.isInstance(te);
+                }
+            });
 
-        outer:
-        for (int wi = 0; wi < worlds.length; wi++) {
-            WorldServer ws = worlds[wi];
-            if (ws == null || ws.loadedTileEntityList == null) {
+        int scanned = scan.scannedCount;
+        boolean truncated = scan.truncated;
+
+        for (int i = 0; i < scan.tiles.size(); i++) {
+            TileEntity te = scan.tiles.get(i);
+            if (te == null || te.isInvalid()) {
                 continue;
             }
-            int dim = ws.provider != null ? ws.provider.dimensionId : 0;
-            List<Object> snapshot = new ArrayList<Object>(ws.loadedTileEntityList);
-            for (int i = 0; i < snapshot.size(); i++) {
-                if (scanned >= AddonReflectUtil.MAX_SCAN_TES) {
-                    truncated = true;
-                    break outer;
-                }
-                scanned++;
-                Object obj = snapshot.get(i);
-                if (!(obj instanceof TileEntity)) {
-                    continue;
-                }
-                TileEntity te = (TileEntity) obj;
-                if (te.isInvalid() || !gt.clsIGregTechTE.isInstance(te)) {
-                    continue;
-                }
-                Object mte = AddonReflectUtil.invoke(gt.mGetMetaTileEntity, te);
-                if (mte == null || !isMtReactor(mte)) {
-                    continue;
-                }
-                if (reactors.size() >= MAX_REACTORS) {
-                    truncated = true;
-                    break outer;
-                }
-                reactors.add(readReactor(dim, te, mte, gt));
+            Object mte = AddonReflectUtil.invoke(gt.mGetMetaTileEntity, te);
+            if (mte == null || !isMtReactor(mte)) {
+                continue;
             }
+            if (reactors.size() >= MAX_REACTORS) {
+                truncated = true;
+                break;
+            }
+            int dim = AddonReflectUtil.getTileDim(te);
+            reactors.add(readReactor(dim, te, mte, gt));
         }
 
         int criticalCount = 0;
@@ -223,6 +223,14 @@ public final class MessTechBridge implements MessTechGateway {
 
         out.put("scannedTileEntities", Integer.valueOf(scanned));
         out.put("truncated", Boolean.valueOf(truncated));
+        out.put("degraded", Boolean.valueOf(truncated));
+        if (truncated) {
+            out.put("warning", "TileEntity 扫描达到上限，部分 MessTech 核反应堆可能未展示");
+            if (log != null) {
+                log.warn("[ext.addons] MessTechBridge.scanReactors truncated (scanned={}, reactors={})",
+                    Integer.valueOf(scanned), Integer.valueOf(reactors.size()));
+            }
+        }
         out.put("reactorCount", Integer.valueOf(reactors.size()));
         out.put("criticalCount", Integer.valueOf(criticalCount));
         out.put("meltdownCount", Integer.valueOf(meltdownCount));
@@ -232,7 +240,7 @@ public final class MessTechBridge implements MessTechGateway {
     }
 
     @Override
-    public Map<String, Object> emergencyStopReactor(int dim, int x, int y, int z) {
+    public Map<String, Object> emergencyStopReactor(int dim, int x, int y, int z, String callerUser, boolean isOp) {
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("dim", Integer.valueOf(dim));
         out.put("x", Integer.valueOf(x));
@@ -290,21 +298,95 @@ public final class MessTechBridge implements MessTechGateway {
         }
 
         ReactorMethods rm = methodsFor(mte.getClass());
-        double heat = AddonReflectUtil.round1(
-            AddonReflectUtil.asDouble(AddonReflectUtil.invoke(rm.mHottestPageHeatPercent, mte), 0.0D));
-        boolean meltdown = AddonReflectUtil.asBool(
-            AddonReflectUtil.invoke(rm.mMeltdownCountdownActive, mte), false);
         String name = AddonReflectUtil.readMteDisplayName(mte, "MTReactor");
+        return executeStopOnTile(
+            dim, x, y, z, te, mte,
+            gt.mGetOwnerName, gt.mDisableWorking, gt.mIsAllowedToWork,
+            rm.mHottestPageHeatPercent, rm.mMeltdownCountdownActive,
+            name, callerUser, isOp);
+    }
 
-        AddonReflectUtil.invoke(gt.mDisableWorking, te);
-        boolean allowedAfter = AddonReflectUtil.asBool(AddonReflectUtil.invoke(gt.mIsAllowedToWork, te), false);
+    /**
+     * Enforces reactor owner authorization, directly invokes {@code disableWorking()} (reporting
+     * {@code invoke_failed} on exception), and verifies {@code isAllowedToWork() == false} before
+     * returning {@code ok: true, code: "stopped"}. Exposed for direct reflection unit testing.
+     */
+    public static Map<String, Object> executeStopOnTile(
+        int dim, int x, int y, int z,
+        Object te, Object mte,
+        Method mGetOwnerName, Method mDisableWorking, Method mIsAllowedToWork,
+        Method mHottestPageHeatPercent, Method mMeltdownCountdownActive,
+        String displayName, String callerUser, boolean isOp) {
 
-        out.put("ok", Boolean.TRUE);
-        out.put("code", "stopped");
+        String owner = AddonReflectUtil.asStr(AddonReflectUtil.invoke(mGetOwnerName, te), "");
+        if (!isOp) {
+            String caller = callerUser == null ? "" : callerUser.trim();
+            if (caller.isEmpty() || owner.isEmpty() || !owner.equalsIgnoreCase(caller)) {
+                throw new SecurityException("无权操作他人或未归属的 MessTech 核反应堆");
+            }
+        }
+
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        out.put("dim", Integer.valueOf(dim));
+        out.put("x", Integer.valueOf(x));
+        out.put("y", Integer.valueOf(y));
+        out.put("z", Integer.valueOf(z));
+        out.put("owner", owner);
+
+        double heat = AddonReflectUtil.round1(
+            AddonReflectUtil.asDouble(AddonReflectUtil.invoke(mHottestPageHeatPercent, mte), 0.0D));
+        boolean meltdown = AddonReflectUtil.asBool(
+            AddonReflectUtil.invoke(mMeltdownCountdownActive, mte), false);
+        String name = (displayName != null && !displayName.trim().isEmpty()) ? displayName.trim() : "MTReactor";
+
         out.put("name", name);
         out.put("heatPercent", Double.valueOf(heat));
         out.put("meltdownCountdownActive", Boolean.valueOf(meltdown));
+
+        if (mDisableWorking == null) {
+            out.put("ok", Boolean.FALSE);
+            out.put("code", "gt_unavailable");
+            out.put("allowedToWork", Boolean.TRUE);
+            out.put("message", "GT5U IGregTechTileEntity.disableWorking 不可用");
+            return out;
+        }
+
+        try {
+            mDisableWorking.invoke(te);
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            Throwable cause = (t instanceof InvocationTargetException && t.getCause() != null) ? t.getCause() : t;
+            String errMsg = cause.getMessage() != null ? cause.getMessage() : cause.getClass().getSimpleName();
+            out.put("ok", Boolean.FALSE);
+            out.put("code", "invoke_failed");
+            out.put("allowedToWork", Boolean.TRUE);
+            out.put("message", "紧急停堆调用失败: " + errMsg);
+            return out;
+        }
+
+        boolean allowedAfter;
+        if (mIsAllowedToWork == null) {
+            allowedAfter = true;
+        } else {
+            try {
+                Object rawAllowed = mIsAllowedToWork.invoke(te);
+                allowedAfter = AddonReflectUtil.asBool(rawAllowed, true);
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+                allowedAfter = true;
+            }
+        }
+
         out.put("allowedToWork", Boolean.valueOf(allowedAfter));
+        if (allowedAfter) {
+            out.put("ok", Boolean.FALSE);
+            out.put("code", "still_running");
+            out.put("message", name + " 执行 disableWorking 后仍处于允许运行状态，请立即进服手动处理！");
+            return out;
+        }
+
+        out.put("ok", Boolean.TRUE);
+        out.put("code", "stopped");
         out.put("message", "已对 " + name + " 执行紧急停堆 (disableWorking)，当前最高页热量 " + heat + "%");
         return out;
     }

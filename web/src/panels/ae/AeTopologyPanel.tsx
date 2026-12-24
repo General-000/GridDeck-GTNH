@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { socket } from '../../core/GridDeckSocket';
 import { labelNetStatus } from '../../core/i18n';
 import { PanelProps } from '../../core/panelRegistry';
+import { asArr, asNum, asRec, asStr } from '../../core/parse';
 import { Icon } from '../../shell/icons';
 import { GtnlWirelessMeCard } from '../addons/GtnlWidgets';
 import { AeAddonsTopologyCard, InfinityCellAuditCard } from '../addons/StoragePlusWidgets';
@@ -130,24 +131,6 @@ function roleLabel(role: string, isEn: boolean): string {
 
 function roleColor(role: string): string {
   return ROLE_META[role]?.color || '#94a3b8';
-}
-
-function asRec(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
-}
-
-function asArr(v: unknown): unknown[] {
-  return Array.isArray(v) ? v : [];
-}
-
-function asStr(v: unknown, def = ''): string {
-  return v === null || v === undefined ? def : String(v);
-}
-
-function asNum(v: unknown, def = 0): number {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : def;
 }
 
 function parseTopology(payload: unknown): TopologyData {
@@ -710,19 +693,19 @@ export default function AeTopologyPanel({ hello, lang, browsingMode, selectedNet
             <div style="overflow-x:auto">
               <svg
                 viewBox={`0 0 ${budgetSvg.svgW} ${budgetSvg.svgH}`}
-                style="width:100%;min-width:720px;height:auto;display:block;background:#080e1a;border:1px solid var(--border);border-radius:10px"
+                style="width:100%;min-width:720px;height:auto;display:block;background:var(--slot-bg);border:1px solid var(--border);border-radius:10px"
               >
                 {/* Column Headers */}
-                <text x="88" y="22" text-anchor="middle" fill="#7f9bb8" font-size="11" font-weight="700">
+                <text x="88" y="22" text-anchor="middle" fill="var(--muted)" font-size="11" font-weight="700">
                   {isEn ? 'CONTROLLER CORE' : 'ME 控制器核心'}
                 </text>
-                <text x="285" y="22" text-anchor="middle" fill="#7f9bb8" font-size="11" font-weight="700">
+                <text x="285" y="22" text-anchor="middle" fill="var(--muted)" font-size="11" font-weight="700">
                   {isEn ? '32-CH DENSE TRUNKS' : '32 频道致密干线'}
                 </text>
-                <text x="495" y="22" text-anchor="middle" fill="#7f9bb8" font-size="11" font-weight="700">
+                <text x="495" y="22" text-anchor="middle" fill="var(--muted)" font-size="11" font-weight="700">
                   {isEn ? '4×8 SMART LANES' : '4×8 智能车道'}
                 </text>
-                <text x="735" y="22" text-anchor="middle" fill="#7f9bb8" font-size="11" font-weight="700">
+                <text x="735" y="22" text-anchor="middle" fill="var(--muted)" font-size="11" font-weight="700">
                   {isEn ? 'ROLE PODS (CLICK)' : '设备角色舱 (点击查看)'}
                 </text>
 
@@ -746,7 +729,7 @@ export default function AeTopologyPanel({ hello, lang, browsingMode, selectedNet
                       key={`t-l-${ln.id}`}
                       d={`M 340 ${parent.y} C 385 ${parent.y}, 395 ${ln.y}, 442 ${ln.y}`}
                       fill="none"
-                      stroke="#18e0e8"
+                      stroke="var(--cyan)"
                       stroke-width="1.6"
                       stroke-opacity="0.55"
                     />
@@ -786,17 +769,17 @@ export default function AeTopologyPanel({ hello, lang, browsingMode, selectedNet
                     width="136"
                     height="92"
                     rx="12"
-                    fill="#12172b"
+                    fill="var(--panel)"
                     stroke="#c084fc"
                     stroke-width="2"
                   />
-                  <text x="88" y={budgetSvg.midY - 18} text-anchor="middle" fill="#e6f1fa" font-size="13" font-weight="700">
+                  <text x="88" y={budgetSvg.midY - 18} text-anchor="middle" fill="var(--text)" font-size="13" font-weight="700">
                     {isEn ? 'ME Controller' : 'ME 控制器'}
                   </text>
                   <text x="88" y={budgetSvg.midY + 2} text-anchor="middle" fill="#c084fc" font-size="11" font-family="ui-monospace, Consolas, monospace">
                     {controllerBlocks} {isEn ? 'blocks' : '方块'}
                   </text>
-                  <text x="88" y={budgetSvg.midY + 22} text-anchor="middle" fill="#22d39b" font-size="11" font-family="ui-monospace, Consolas, monospace">
+                  <text x="88" y={budgetSvg.midY + 22} text-anchor="middle" fill="var(--green)" font-size="11" font-family="ui-monospace, Consolas, monospace">
                     {topo.totalUsedChannels} {isEn ? 'ch' : '频道'}
                   </text>
                 </g>
@@ -806,12 +789,12 @@ export default function AeTopologyPanel({ hello, lang, browsingMode, selectedNet
                   const pct = Math.min(1, tr.load / 32);
                   return (
                     <g key={`tr-${tr.id}`}>
-                      <rect x="235" y={tr.y - 18} width="105" height="36" rx="7" fill="#0d1624" stroke="#18e0e8" stroke-width="1.3" />
-                      <text x="287" y={tr.y - 3} text-anchor="middle" fill="#e6f1fa" font-size="11" font-weight="600">
+                      <rect x="235" y={tr.y - 18} width="105" height="36" rx="7" fill="var(--panel)" stroke="var(--cyan)" stroke-width="1.3" />
+                      <text x="287" y={tr.y - 3} text-anchor="middle" fill="var(--text)" font-size="11" font-weight="600">
                         {isEn ? `Dense #${tr.id + 1}` : `致密干 #${tr.id + 1}`}
                       </text>
-                      <rect x="245" y={tr.y + 5} width="85" height="6" rx="3" fill="#193047" />
-                      <rect x="245" y={tr.y + 5} width={Math.max(4, pct * 85)} height="6" rx="3" fill={pct > 0.9 ? '#f5b942' : '#18e0e8'} />
+                      <rect x="245" y={tr.y + 5} width="85" height="6" rx="3" fill="var(--border)" />
+                      <rect x="245" y={tr.y + 5} width={Math.max(4, pct * 85)} height="6" rx="3" fill={pct > 0.9 ? 'var(--amber)' : 'var(--cyan)'} />
                     </g>
                   );
                 })}
@@ -819,8 +802,8 @@ export default function AeTopologyPanel({ hello, lang, browsingMode, selectedNet
                 {/* 4x8 Smart Lanes */}
                 {budgetSvg.lanes.map((ln) => (
                   <g key={`ln-${ln.id}`}>
-                    <rect x="442" y={ln.y - 14} width="103" height="28" rx="6" fill="#0b1322" stroke="#304569" stroke-width="1.2" />
-                    <text x="493" y={ln.y + 4} text-anchor="middle" fill="#94a3b8" font-size="10.5" font-family="ui-monospace, Consolas, monospace">
+                    <rect x="442" y={ln.y - 14} width="103" height="28" rx="6" fill="var(--panel-alt)" stroke="var(--border-strong)" stroke-width="1.2" />
+                    <text x="493" y={ln.y + 4} text-anchor="middle" fill="var(--muted)" font-size="10.5" font-family="ui-monospace, Consolas, monospace">
                       {isEn ? `8-ch Lane ${ln.id + 1}` : `8 频道车道 #${ln.id + 1}`}
                     </text>
                   </g>
@@ -846,15 +829,15 @@ export default function AeTopologyPanel({ hello, lang, browsingMode, selectedNet
                         width="206"
                         height="44"
                         rx="9"
-                        fill={isSel ? '#15253e' : '#0d1624'}
-                        stroke={hasErr ? '#f87171' : isSel ? '#18e0e8' : col}
+                        fill={isSel ? 'var(--panel-elev)' : 'var(--panel)'}
+                        stroke={hasErr ? 'var(--red)' : isSel ? 'var(--cyan)' : col}
                         stroke-width={isSel ? '2.4' : '1.5'}
                       />
                       <circle cx="651" cy={pn.y} r="5" fill={col} />
-                      <text x="664" y={pn.y - 4} fill="#e6f1fa" font-size="12" font-weight="700">
+                      <text x="664" y={pn.y - 4} fill="var(--text)" font-size="12" font-weight="700">
                         {roleLabel(pn.pod.role, isEn)}
                       </text>
-                      <text x="664" y={pn.y + 12} fill="#7f9bb8" font-size="10.5" font-family="ui-monospace, Consolas, monospace">
+                      <text x="664" y={pn.y + 12} fill="var(--muted)" font-size="10.5" font-family="ui-monospace, Consolas, monospace">
                         {pn.pod.count} {isEn ? 'dev' : '台'} · {pn.pod.usedChannels} {isEn ? 'ch' : '频道'}
                         {hasErr ? ` · ⚠${pn.pod.channelIssues}` : ''}
                       </text>
@@ -1116,7 +1099,7 @@ export default function AeTopologyPanel({ hello, lang, browsingMode, selectedNet
 
           <div
             ref={mapWrapRef}
-            style="position:relative;border:1px solid var(--border);border-radius:10px;overflow:hidden;background:#060c16;user-select:none;cursor:grab"
+            style="position:relative;border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--surface-deep);user-select:none;cursor:grab"
             onMouseDown={handleMapMouseDown}
             onMouseMove={handleMapMouseMove}
             onMouseUp={handleMapMouseUp}
@@ -1124,12 +1107,12 @@ export default function AeTopologyPanel({ hello, lang, browsingMode, selectedNet
           >
             <svg viewBox={`0 0 ${MAP_W} ${MAP_H}`} style="width:100%;height:460px;display:block">
               {/* Subtle Chunk Coordinate Grid */}
-              <g opacity="0.32">
+              <g opacity="0.45">
                 {Array.from({ length: 13 }, (_, i) => (
-                  <line key={`vg-${i}`} x1={(i * MAP_W) / 12} y1="0" x2={(i * MAP_W) / 12} y2={MAP_H} stroke="#193047" stroke-width="1" />
+                  <line key={`vg-${i}`} x1={(i * MAP_W) / 12} y1="0" x2={(i * MAP_W) / 12} y2={MAP_H} stroke="var(--border)" stroke-width="1" />
                 ))}
                 {Array.from({ length: 9 }, (_, i) => (
-                  <line key={`hg-${i}`} x1="0" y1={(i * MAP_H) / 8} x2={MAP_W} y2={(i * MAP_H) / 8} stroke="#193047" stroke-width="1" />
+                  <line key={`hg-${i}`} x1="0" y1={(i * MAP_H) / 8} x2={MAP_W} y2={(i * MAP_H) / 8} stroke="var(--border)" stroke-width="1" />
                 ))}
               </g>
 
@@ -1152,7 +1135,7 @@ export default function AeTopologyPanel({ hello, lang, browsingMode, selectedNet
                         y2={p.sy}
                         stroke={roleColor(d.role)}
                         stroke-width="1"
-                        stroke-opacity="0.22"
+                        stroke-opacity="0.28"
                       />
                     );
                   });
@@ -1180,17 +1163,17 @@ export default function AeTopologyPanel({ hello, lang, browsingMode, selectedNet
                         cy={sy}
                         r={baseR}
                         fill={col}
-                        stroke={!d.meetsChannel ? '#f87171' : isSel ? '#ffffff' : '#070d16'}
+                        stroke={!d.meetsChannel ? 'var(--red)' : isSel ? 'var(--text)' : 'var(--panel)'}
                         stroke-width={isSel ? '2.5' : '1.5'}
                       />
                       {d.blockCount > 1 && (
                         <g>
-                          <rect x={sx + baseR - 2} y={sy - baseR - 9} width="26" height="14" rx="5" fill="#09111c" stroke={col} stroke-width="1" />
+                          <rect x={sx + baseR - 2} y={sy - baseR - 9} width="26" height="14" rx="5" fill="var(--panel)" stroke={col} stroke-width="1" />
                           <text
                             x={sx + baseR + 11}
                             y={sy - baseR + 1}
                             text-anchor="middle"
-                            fill="#ffffff"
+                            fill="var(--text)"
                             font-size="9.5"
                             font-weight="700"
                             font-family="ui-monospace, Consolas, monospace"
@@ -1205,7 +1188,7 @@ export default function AeTopologyPanel({ hello, lang, browsingMode, selectedNet
               </g>
 
               {/* Map HUD Info */}
-              <text x="12" y={MAP_H - 10} fill="#7f9bb8" font-size="11" font-family="ui-monospace, Consolas, monospace">
+              <text x="12" y={MAP_H - 10} fill="var(--muted)" font-size="11" font-family="ui-monospace, Consolas, monospace">
                 {isEn
                   ? `Zoom ${mapZoom.toFixed(2)}× · Drag to pan · Wheel to zoom · ${visibleMapDevices.length} markers`
                   : `缩放 ${mapZoom.toFixed(2)}× · 左键拖拽平移 · 滚轮缩放 · ${visibleMapDevices.length} 个聚合标记`}

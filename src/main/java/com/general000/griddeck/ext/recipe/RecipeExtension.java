@@ -1,6 +1,5 @@
 package com.general000.griddeck.ext.recipe;
 
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -10,15 +9,15 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
+import com.general000.griddeck.core.spi.AccessMode;
 import com.general000.griddeck.core.spi.ContractResult;
 import com.general000.griddeck.core.spi.ExecutionMode;
 import com.general000.griddeck.core.spi.GridDeckContext;
 import com.general000.griddeck.core.spi.GridDeckExtension;
+import com.general000.griddeck.core.util.JsonParams;
 import com.general000.griddeck.ext.recipe.bridge.RecipeCollectorBridge;
 import com.general000.griddeck.ext.recipe.bridge.VanillaGtRecipeBridge;
 import com.general000.griddeck.ext.recipe.service.RecipeIndexService;
-import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
 /**
@@ -56,7 +55,7 @@ public final class RecipeExtension implements GridDeckExtension {
 
     @Override
     public String version() {
-        return "2.1.0";
+        return "2.6.0";
     }
 
     @Override
@@ -156,13 +155,17 @@ public final class RecipeExtension implements GridDeckExtension {
         });
 
         // ---- JSON RPC Handlers (ext.recipe.*) ----
-        ctx.registerHandler("meta", (sid, user, op, payload) -> indexService.getMeta());
+        ctx.registerHandler("meta", AccessMode.READ_ONLY, (sid, user, op, payload) -> indexService.getMeta());
 
-        ctx.registerHandler("rebuild", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            int maxRecipes = intVal(obj, "maxRecipes", 0);
-            boolean force = boolVal(obj, "force", true);
-            boolean async = boolVal(obj, "async", false);
+        ctx.registerHandler("rebuild", AccessMode.ADMIN_OP, (sid, user, op, payload) -> {
+            if (!op) {
+                throw new SecurityException("需要 OP 权限以重建服务端配方索引");
+            }
+            JsonObject obj = JsonParams.asObj(payload);
+            int maxRecipes = JsonParams.intVal(obj, "maxRecipes", 0);
+            boolean force = JsonParams.boolVal(obj, "force", true);
+            // Default async=true so Netty event-loop/worker threads are never blocked for 50s
+            boolean async = JsonParams.boolVal(obj, "async", true);
             if (!force) {
                 Map<String, Object> existing = indexService.getMeta();
                 if ("ready".equals(existing.get("status"))) {
@@ -172,53 +175,53 @@ public final class RecipeExtension implements GridDeckExtension {
             return indexService.rebuildIndex(maxRecipes, async);
         });
 
-        ctx.registerHandler("clear", (sid, user, op, payload) -> {
+        ctx.registerHandler("clear", AccessMode.ADMIN_OP, (sid, user, op, payload) -> {
             if (!op) {
                 throw new SecurityException("需要 OP 权限以清空服务端配方缓存");
             }
             return indexService.clearCache();
         });
 
-        ctx.registerHandler("chunk", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            Integer idx = optInt(obj, "index");
-            if (idx == null) idx = optInt(obj, "chunk");
-            if (idx == null) idx = optInt(obj, "chunkIndex");
+        ctx.registerHandler("chunk", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            Integer idx = JsonParams.optInt(obj, "index");
+            if (idx == null) idx = JsonParams.optInt(obj, "chunk");
+            if (idx == null) idx = JsonParams.optInt(obj, "chunkIndex");
             if (idx == null) {
                 throw new IllegalArgumentException("ext.recipe.chunk 必须提供 index 参数");
             }
             return indexService.getChunk(idx.intValue());
         });
 
-        ctx.registerHandler("search", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String query = str(obj, "query");
-            if (query == null) query = str(obj, "q");
-            List<String> categories = strList(obj, "categories");
-            String singleCat = str(obj, "category");
-            if (singleCat == null) singleCat = str(obj, "cat");
+        ctx.registerHandler("search", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            String query = JsonParams.str(obj, "query");
+            if (query == null) query = JsonParams.str(obj, "q");
+            List<String> categories = JsonParams.strList(obj, "categories");
+            String singleCat = JsonParams.str(obj, "category");
+            if (singleCat == null) singleCat = JsonParams.str(obj, "cat");
             if (categories.isEmpty() && singleCat != null && !singleCat.trim().isEmpty()) {
                 categories = Collections.singletonList(singleCat.trim());
             }
-            String mode = str(obj, "mode");
-            if (mode == null) mode = str(obj, "matchMode");
-            int limit = intVal(obj, "limit", RecipeIndexService.DEFAULT_SEARCH_LIMIT);
-            int offset = intVal(obj, "offset", 0);
+            String mode = JsonParams.str(obj, "mode");
+            if (mode == null) mode = JsonParams.str(obj, "matchMode");
+            int limit = JsonParams.intVal(obj, "limit", RecipeIndexService.DEFAULT_SEARCH_LIMIT);
+            int offset = JsonParams.intVal(obj, "offset", 0);
             return indexService.searchServerFallback(query, categories, limit, offset, mode);
         });
 
-        ctx.registerHandler("lookup", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String itemKey = str(obj, "itemKey");
-            if (itemKey == null) itemKey = str(obj, "key");
-            String query = str(obj, "query");
-            if (query == null) query = str(obj, "q");
-            String mode = str(obj, "mode");
-            if (mode == null) mode = str(obj, "matchMode");
-            String category = str(obj, "category");
-            if (category == null) category = str(obj, "cat");
-            int limit = intVal(obj, "limit", RecipeIndexService.DEFAULT_SEARCH_LIMIT);
-            int offset = intVal(obj, "offset", 0);
+        ctx.registerHandler("lookup", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            String itemKey = JsonParams.str(obj, "itemKey");
+            if (itemKey == null) itemKey = JsonParams.str(obj, "key");
+            String query = JsonParams.str(obj, "query");
+            if (query == null) query = JsonParams.str(obj, "q");
+            String mode = JsonParams.str(obj, "mode");
+            if (mode == null) mode = JsonParams.str(obj, "matchMode");
+            String category = JsonParams.str(obj, "category");
+            if (category == null) category = JsonParams.str(obj, "cat");
+            int limit = JsonParams.intVal(obj, "limit", RecipeIndexService.DEFAULT_SEARCH_LIMIT);
+            int offset = JsonParams.intVal(obj, "offset", 0);
             return indexService.lookupByItem(itemKey, query, mode, category, limit, offset);
         });
     }
@@ -254,59 +257,5 @@ public final class RecipeExtension implements GridDeckExtension {
             + ", vanilla=" + avail
             + ", status=" + indexStatus;
         ctx.reportBridgeHealth("gt_recipes", status, version, detail);
-    }
-
-    // ---- JSON helpers ----
-
-    private static JsonObject asObj(JsonElement el) {
-        return (el != null && el.isJsonObject()) ? el.getAsJsonObject() : new JsonObject();
-    }
-
-    private static String str(JsonObject obj, String key) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) return null;
-        return obj.get(key).getAsString();
-    }
-
-    private static List<String> strList(JsonObject obj, String key) {
-        if (!obj.has(key) || !obj.get(key).isJsonArray()) return Collections.emptyList();
-        JsonArray arr = obj.getAsJsonArray(key);
-        List<String> out = new ArrayList<String>(arr.size());
-        for (int i = 0; i < arr.size(); i++) {
-            JsonElement el = arr.get(i);
-            if (el != null && !el.isJsonNull()) {
-                String s = el.getAsString();
-                if (s != null && !s.trim().isEmpty()) {
-                    out.add(s.trim());
-                }
-            }
-        }
-        return out;
-    }
-
-    private static int intVal(JsonObject obj, String key, int def) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) return def;
-        try {
-            return obj.get(key).getAsInt();
-        } catch (Exception e) {
-            return def;
-        }
-    }
-
-    private static boolean boolVal(JsonObject obj, String key, boolean def) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) return def;
-        try {
-            return obj.get(key).getAsBoolean();
-        } catch (Exception e) {
-            return def;
-        }
-    }
-
-    private static Integer optInt(JsonObject obj, String key) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) return null;
-        try {
-            return Integer.valueOf(obj.get(key).getAsInt());
-        } catch (Exception e) {
-            return null;
-        }
     }
 }

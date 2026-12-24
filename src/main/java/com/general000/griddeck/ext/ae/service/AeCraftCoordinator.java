@@ -44,6 +44,7 @@ public final class AeCraftCoordinator {
     private static final class CachedSimulation {
         final String simId;
         final String bridgeId;
+        final String ownerPlayer;
         final String targetKey;
         final String displayName;
         final String enName;
@@ -57,9 +58,10 @@ public final class AeCraftCoordinator {
         final Object jobHandle;
         final long createdAt;
 
-        CachedSimulation(String simId, AeCraftSimResult res, Object jobHandle, long createdAt) {
+        CachedSimulation(String simId, String ownerPlayer, AeCraftSimResult res, Object jobHandle, long createdAt) {
             this.simId = simId;
             this.bridgeId = res.bridgeId;
+            this.ownerPlayer = ownerPlayer != null ? ownerPlayer.trim() : "";
             this.targetKey = res.targetKey;
             this.displayName = res.displayName;
             this.enName = res.enName;
@@ -163,6 +165,11 @@ public final class AeCraftCoordinator {
 
     public CompletableFuture<AeCraftSimResult> simulateAsync(final String bridgeId, final String key, final long amount,
         final boolean ignoreMissing, final boolean liteMode) {
+        return simulateAsync(bridgeId, key, amount, ignoreMissing, liteMode, "");
+    }
+
+    public CompletableFuture<AeCraftSimResult> simulateAsync(final String bridgeId, final String key, final long amount,
+        final boolean ignoreMissing, final boolean liteMode, final String ownerPlayer) {
         if (!bridge.isAvailable()) {
             return CompletableFuture.completedFuture(errorSim("AE2 合成桥接不可用"));
         }
@@ -179,6 +186,7 @@ public final class AeCraftCoordinator {
         final CompletableFuture<AeCraftSimResult> out = new CompletableFuture<AeCraftSimResult>();
         final String cleanBridge = bridgeId.trim();
         final String cleanKey = key.trim();
+        final String cleanOwner = ownerPlayer != null ? ownerPlayer.trim() : "";
 
         ctx.runOnMainThread(() -> bridge.beginSimulationOnMainThread(
             cleanBridge, cleanKey, amount, ignoreMissing, liteMode, ctx.assets()))
@@ -223,7 +231,7 @@ public final class AeCraftCoordinator {
                             if (simRes.canSubmit) {
                                 String simId = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
                                 simRes.simId = simId;
-                                putCache(new CachedSimulation(simId, simRes, jobHandle, System.currentTimeMillis()));
+                                putCache(new CachedSimulation(simId, cleanOwner, simRes, jobHandle, System.currentTimeMillis()));
                             }
                             out.complete(simRes);
                         });
@@ -238,8 +246,13 @@ public final class AeCraftCoordinator {
      */
     public AeCraftSimResult simulateBlocking(String bridgeId, String key, long amount, boolean ignoreMissing,
         boolean liteMode) {
+        return simulateBlocking(bridgeId, key, amount, ignoreMissing, liteMode, "");
+    }
+
+    public AeCraftSimResult simulateBlocking(String bridgeId, String key, long amount, boolean ignoreMissing,
+        boolean liteMode, String ownerPlayer) {
         try {
-            return simulateAsync(bridgeId, key, amount, ignoreMissing, liteMode)
+            return simulateAsync(bridgeId, key, amount, ignoreMissing, liteMode, ownerPlayer)
                 .get(simTimeoutMs + 2000L, TimeUnit.MILLISECONDS);
         } catch (Exception e) {
             return errorSim("AE2 合成计算超时或中断: " + rootMessage(e));
@@ -248,16 +261,16 @@ public final class AeCraftCoordinator {
 
     public Map<String, Object> submitBlocking(String bridgeId, String simId, int cpuIndex, String playerName,
         String requester) throws Exception {
+        return submitBlocking(null, bridgeId, simId, cpuIndex, playerName, false, requester);
+    }
+
+    public Map<String, Object> submitBlocking(String sessionId, String bridgeId, String simId, int cpuIndex,
+        String playerName, boolean isOp, String requester) throws Exception {
         if (simId == null || simId.trim().isEmpty()) {
             throw new IllegalArgumentException("缺少 simId");
         }
-        CachedSimulation cached = consumeCache(simId.trim());
-        if (cached == null) {
-            throw new IllegalArgumentException("合成计划已过期、被淘汰或已提交，请重新计算");
-        }
-        if (bridgeId != null && !bridgeId.trim().isEmpty() && !cached.bridgeId.equals(bridgeId.trim())) {
-            throw new IllegalArgumentException("simId 与当前 AE 网络不匹配");
-        }
+        // Validate bridgeId, playerName, and session ACL BEFORE removing simId from simCache!
+        CachedSimulation cached = consumeCacheValidated(simId.trim(), bridgeId, playerName, isOp, sessionId);
 
         AeCraftBridge.SubmitOutcome outcome = ctx.runOnMainThread(
             () -> bridge.submitJobOnMainThread(cached.bridgeId, cached.jobHandle, cpuIndex, playerName))
@@ -374,15 +387,18 @@ public final class AeCraftCoordinator {
                     }
                     if (!matchedPatterns.isEmpty()) {
                         AeInterfaceGroup copy = new AeInterfaceGroup();
+                        copy.interfaceId = g.interfaceId;
                         copy.name = g.name;
                         copy.rawName = g.rawName;
                         copy.dim = g.dim;
                         copy.x = g.x;
                         copy.y = g.y;
                         copy.z = g.z;
+                        copy.side = g.side;
                         copy.rows = g.rows;
                         copy.rowSize = g.rowSize;
                         copy.priority = g.priority;
+                        copy.freeSlots = g.freeSlots;
                         copy.patterns = matchedPatterns;
                         filtered.add(copy);
                         totalPatterns += matchedPatterns.size();
@@ -434,7 +450,14 @@ public final class AeCraftCoordinator {
         final long maxBytes = longOrDefault(map.get("maxBytes"), 0L);
         final String requester = strOrDefault(map.get("requester"), "contract");
         final String rawBridgeId = strOrDefault(map.get("bridgeId"), "").trim();
+        final String actor = resolveContractActor(map, requester);
+        final boolean op = boolOrDefault(map.get("op"), false);
+        final String role = strOrDefault(map.get("role"), op ? "OP" : "OWNER").trim();
+        final String guestOwner = strOrDefault(map.get("guestOwner"), "").trim();
 
+        if (!op && actor.isEmpty()) {
+            return CompletableFuture.completedFuture(ContractResult.error("FORBIDDEN", "缺少有效操作身份 (actor/op)"));
+        }
         if (key.isEmpty()) {
             return CompletableFuture.completedFuture(ContractResult.error("invalid_payload", "缺少目标物品 key"));
         }
@@ -445,19 +468,49 @@ public final class AeCraftCoordinator {
             return CompletableFuture.completedFuture(ContractResult.error("invalid_payload", "未知 action: " + action));
         }
 
+        if (!rawBridgeId.isEmpty()) {
+            if (!ctx.canAccessNetworkByActor(actor, op, role, guestOwner, rawBridgeId, true)) {
+                return CompletableFuture.completedFuture(
+                    ContractResult.error("FORBIDDEN", "无权操作 AE 网络: " + rawBridgeId));
+            }
+        }
+
         CompletableFuture<String> bridgeIdFuture;
+        final boolean[] sawUnauthorizedBridge = new boolean[] { false };
         if (!rawBridgeId.isEmpty()) {
             bridgeIdFuture = CompletableFuture.completedFuture(rawBridgeId);
         } else {
-            bridgeIdFuture = ctx.runOnMainThread(() -> bridge.findFirstBridgeWithPatternOnMainThread(key));
+            bridgeIdFuture = ctx.runOnMainThread(() -> {
+                List<String> candidates = bridge.findBridgesWithPatternOnMainThread(key);
+                if (candidates == null || candidates.isEmpty()) {
+                    return null;
+                }
+                for (String cand : candidates) {
+                    if (cand == null || cand.trim().isEmpty()) continue;
+                    String cid = cand.trim();
+                    if (ctx.canAccessNetworkByActor(actor, op, role, guestOwner, cid, true)) {
+                        return cid;
+                    }
+                    sawUnauthorizedBridge[0] = true;
+                }
+                return null;
+            });
         }
 
         return bridgeIdFuture.thenCompose(resolvedBridge -> {
             if (resolvedBridge == null || resolvedBridge.isEmpty()) {
+                if (sawUnauthorizedBridge[0]) {
+                    return CompletableFuture.completedFuture(
+                        ContractResult.error("FORBIDDEN", "无权在包含该样板的 AE 网络中执行合成"));
+                }
                 return CompletableFuture.completedFuture(
                     ContractResult.error("not_found", "未找到包含该样板的在线 AE 网络: " + key));
             }
-            return simulateAsync(resolvedBridge, key, amount, ignoreMissing, liteMode).thenCompose(sim -> {
+            if (!ctx.canAccessNetworkByActor(actor, op, role, guestOwner, resolvedBridge, true)) {
+                return CompletableFuture.completedFuture(
+                    ContractResult.error("FORBIDDEN", "无权操作 AE 网络: " + resolvedBridge));
+            }
+            return simulateAsync(resolvedBridge, key, amount, ignoreMissing, liteMode, actor).thenCompose(sim -> {
                 if (sim == null) {
                     return CompletableFuture.completedFuture(ContractResult.error("internal_error", "模拟结果为空"));
                 }
@@ -574,6 +627,33 @@ public final class AeCraftCoordinator {
         ensureReaperRunning();
     }
 
+    private CachedSimulation consumeCacheValidated(String simId, String expectedBridgeId, String playerName,
+        boolean isOp, String sessionId) {
+        synchronized (simCache) {
+            long now = System.currentTimeMillis();
+            pruneExpiredLocked(now);
+            CachedSimulation c = simCache.get(simId);
+            if (c == null || (now - c.createdAt) > simTtlMs) {
+                simCache.remove(simId);
+                throw new IllegalArgumentException("合成计划已过期、被淘汰或已提交，请重新计算");
+            }
+            if (expectedBridgeId != null && !expectedBridgeId.trim().isEmpty()
+                && !c.bridgeId.equals(expectedBridgeId.trim())) {
+                throw new IllegalArgumentException("simId 与当前 AE 网络不匹配");
+            }
+            if (!isOp && c.ownerPlayer != null && !c.ownerPlayer.isEmpty()) {
+                if (playerName == null || !c.ownerPlayer.equalsIgnoreCase(playerName.trim())) {
+                    throw new SecurityException("无权提交他人发起的合成计划");
+                }
+            }
+            if (sessionId != null && !ctx.canAccessNetwork(sessionId, c.bridgeId, true)) {
+                throw new SecurityException("无权操作 AE 网络: " + c.bridgeId);
+            }
+            simCache.remove(simId);
+            return c;
+        }
+    }
+
     private CachedSimulation consumeCache(String simId) {
         synchronized (simCache) {
             long now = System.currentTimeMillis();
@@ -638,6 +718,9 @@ public final class AeCraftCoordinator {
     private void pollActiveCpus() {
         if (activeCpuBridgeIds.isEmpty() || !bridge.isAvailable()) {
             stopCpuPollerIfIdle(false);
+            return;
+        }
+        if (ctx.isScanningPaused()) {
             return;
         }
         for (String bridgeId : new ArrayList<String>(activeCpuBridgeIds)) {
@@ -722,6 +805,23 @@ public final class AeCraftCoordinator {
             cur = cur.getCause();
         }
         return cur.getMessage() != null ? cur.getMessage() : cur.getClass().getSimpleName();
+    }
+
+    private static String resolveContractActor(Map<?, ?> map, String fallbackRequester) {
+        Object a = map.get("actor");
+        if (a == null) a = map.get("player");
+        if (a == null) a = map.get("username");
+        if (a != null) {
+            String s = String.valueOf(a).trim();
+            if (!s.isEmpty()) return s;
+        }
+        if (fallbackRequester != null) {
+            String s = fallbackRequester.trim();
+            if (!s.isEmpty() && !"contract".equalsIgnoreCase(s)) {
+                return s;
+            }
+        }
+        return "";
     }
 
     private static String strOrDefault(Object v, String def) {

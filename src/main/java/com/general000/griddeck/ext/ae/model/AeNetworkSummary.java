@@ -6,6 +6,7 @@ package com.general000.griddeck.ext.ae.model;
 public final class AeNetworkSummary {
     public String bridgeId;
     public String name;
+    public String owner = "";
     public int dim;
     public int x;
     public int y;

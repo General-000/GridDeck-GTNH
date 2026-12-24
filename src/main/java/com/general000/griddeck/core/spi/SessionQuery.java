@@ -15,5 +15,17 @@ public interface SessionQuery {
 
     boolean isOp(String sessionId);
 
+    default boolean isGuest(String sessionId) {
+        return false;
+    }
+
+    default String getRole(String sessionId) {
+        return "OWNER";
+    }
+
+    default String getGuestOwner(String sessionId) {
+        return "";
+    }
+
     Collection<String> getSubscribers(String subTopic);
 }

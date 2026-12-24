@@ -1,16 +1,12 @@
 package com.general000.griddeck.ext.ai.service;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.io.Reader;
-import java.io.Writer;
-import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Deque;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -23,6 +19,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongSupplier;
 
 import com.general000.griddeck.core.spi.GridDeckContext;
+import com.general000.griddeck.core.util.AtomicJsonStore;
+import com.general000.griddeck.core.util.OutboundUrlGuard;
 import com.general000.griddeck.ext.ai.bridge.AiPlayerInventoryBridge;
 import com.general000.griddeck.ext.ai.model.AiChatMessage;
 import com.general000.griddeck.ext.ai.model.AiConfig;
@@ -37,13 +35,14 @@ import com.google.gson.JsonObject;
 /**
  * Core service for {@code ext.ai} — Multi-model AI Industrial Commander:
  * <ul>
- *   <li>Persists non-secret configuration in {@code config.json} under {@code ctx.dataDir()} while storing
- *       all API keys strictly encrypted in Core's AES-256-GCM {@code SecretVault} ({@code profile_<id>}).</li>
- *   <li>Enforces OP-only writes for shared LLM profile management and profile connectivity probing.</li>
- *   <li>Executes priority-ordered multi-profile failover across OpenAI/Gemini/Anthropic with seamless
- *       fallback to the built-in Offline Local Industrial Lexicon.</li>
+ *   <li>Persists non-secret configuration atomically via {@link AtomicJsonStore} while storing
+ *       all server-shared API keys strictly encrypted in Core's AES-256-GCM {@code SecretVault}.</li>
+ *   <li>Supports Option-A ephemeral {@code personal_proxy} chat &amp; {@code personal.test} connectivity
+ *       probing with DNS-resolved {@link OutboundUrlGuard} SSRF validation and ZERO persistence of user keys.</li>
+ *   <li>Enforces OP-only writes for shared LLM profile management, per-user sliding-window rate limits,
+ *       non-OP {@code toolTrace}/error redaction, and strict multiplayer isolation.</li>
  *   <li>Enforces single-use, user-bound, 5-minute TTL {@link PendingConfirmation} gating on all write tools.</li>
- *   <li>Maintains per-user bounded chat history ({@code maxHistoryTurns * 2}).</li>
+ *   <li>Maintains bounded LRU/TTL per-user chat history (max 256 users, 24h TTL).</li>
  * </ul>
  */
 public final class AiAssistantService {
@@ -53,33 +52,76 @@ public final class AiAssistantService {
     public static final String LOCAL_PROVIDER = "local-lexicon";
     public static final String LOCAL_MODEL = "offline-industrial-lexicon";
 
+    public static final int CHAT_RATE_LIMIT = 15;
+    public static final int PERSONAL_TEST_RATE_LIMIT = 5;
+    public static final long RATE_WINDOW_MS = 60_000L;
+    public static final int MAX_HISTORY_USERS = 256;
+    public static final long HISTORY_TTL_MS = 24L * 3600L * 1000L;
+
     private static final int MAX_MESSAGE_LEN = 4000;
     private static final int MAX_SYSTEM_PROMPT_EXTRA = 2000;
     private static final int MAX_PENDING_PER_USER = 16;
+    private static final int MAX_RATE_BUCKETS = 512;
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+
+    private static final class HistoryEntry {
+        final List<AiChatMessage> messages = new ArrayList<AiChatMessage>();
+        long lastAccessMs;
+
+        HistoryEntry(long nowMs) {
+            this.lastAccessMs = nowMs;
+        }
+    }
+
+    private static final class EphemeralTarget {
+        final AiProfile profile;
+        final String apiKey;
+
+        EphemeralTarget(AiProfile profile, String apiKey) {
+            this.profile = profile;
+            this.apiKey = apiKey;
+        }
+    }
 
     private final GridDeckContext ctx;
     private final LlmProviderClient llmClient;
     private final AiToolOrchestrator orchestrator;
     private final LongSupplier clockMs;
+    private final OutboundUrlGuard.DnsResolver dnsResolver;
     private final File configFile;
 
     private AiConfig config = new AiConfig();
-    private final Map<String, List<AiChatMessage>> histories =
-        new ConcurrentHashMap<String, List<AiChatMessage>>();
+    private final Object historyLock = new Object();
+    private final LinkedHashMap<String, HistoryEntry> histories =
+        new LinkedHashMap<String, HistoryEntry>(32, 0.75f, true);
     private final Map<String, PendingConfirmation> pendingConfirmations =
         new ConcurrentHashMap<String, PendingConfirmation>();
+    private final Object rateLock = new Object();
+    private final Map<String, Deque<Long>> chatRateBuckets = new LinkedHashMap<String, Deque<Long>>();
+    private final Map<String, Deque<Long>> personalTestRateBuckets = new LinkedHashMap<String, Deque<Long>>();
 
     public AiAssistantService(GridDeckContext ctx, AiPlayerInventoryBridge invBridge) {
-        this(ctx, invBridge, LlmProviderClient.defaultHttp(), System::currentTimeMillis);
+        this(ctx, invBridge, LlmProviderClient.defaultHttp(), System::currentTimeMillis, null, 4000L);
     }
 
     public AiAssistantService(GridDeckContext ctx, AiPlayerInventoryBridge invBridge,
         LlmProviderClient llmClient, LongSupplier clockMs) {
+        this(ctx, invBridge, llmClient, clockMs, null, 4000L);
+    }
+
+    public AiAssistantService(GridDeckContext ctx, AiPlayerInventoryBridge invBridge,
+        LlmProviderClient llmClient, LongSupplier clockMs, OutboundUrlGuard.DnsResolver dnsResolver) {
+        this(ctx, invBridge, llmClient, clockMs, dnsResolver, 4000L);
+    }
+
+    public AiAssistantService(GridDeckContext ctx, AiPlayerInventoryBridge invBridge,
+        LlmProviderClient llmClient, LongSupplier clockMs, OutboundUrlGuard.DnsResolver dnsResolver,
+        long mainThreadTimeoutMs) {
         this.ctx = ctx;
         this.llmClient = llmClient != null ? llmClient : LlmProviderClient.defaultHttp();
         this.clockMs = clockMs != null ? clockMs : System::currentTimeMillis;
-        this.orchestrator = new AiToolOrchestrator(ctx, invBridge, this.clockMs);
+        this.dnsResolver = dnsResolver;
+        this.orchestrator = new AiToolOrchestrator(ctx, invBridge, this.clockMs, mainThreadTimeoutMs);
         File dir = ctx != null ? ctx.dataDir() : null;
         this.configFile = dir != null ? new File(dir, CONFIG_FILE_NAME) : null;
         synchronized (this) {
@@ -132,6 +174,8 @@ public final class AiAssistantService {
             throw new SecurityException("仅服务器 OP 可修改服务端共享 AI 配置");
         }
         JsonObject obj = payload != null ? payload : new JsonObject();
+        Collection<String> allowedHosts = allowedHosts();
+        int serverPort = serverPort();
 
         // Prepare secret mutations separately so validation errors never partially mutate secrets
         Map<String, String> secretsToPut = new LinkedHashMap<String, String>();
@@ -192,7 +236,7 @@ public final class AiAssistantService {
 
                     String rawUrl = optStr(po, "baseUrl");
                     String baseUrl = notBlank(rawUrl)
-                        ? LlmProviderClient.validateBaseUrl(rawUrl)
+                        ? LlmProviderClient.validateBaseUrl(rawUrl, allowedHosts, serverPort, dnsResolver)
                         : LlmProviderClient.defaultBaseUrlForProtocol(protocol);
 
                     String name = optStr(po, "name");
@@ -269,6 +313,13 @@ public final class AiAssistantService {
             throw new IllegalArgumentException("未找到指定的 AI 配置: " + targetId);
         }
 
+        Collection<String> allowedHosts = allowedHosts();
+        int serverPort = serverPort();
+        String rawUrl = notBlank(found.baseUrl)
+            ? found.baseUrl
+            : LlmProviderClient.defaultBaseUrlForProtocol(found.protocol);
+        found.baseUrl = LlmProviderClient.validateBaseUrl(rawUrl, allowedHosts, serverPort, dnsResolver);
+
         String apiKey = getProfileSecret(found.id);
         if (!notBlank(apiKey)) {
             Map<String, Object> miss = new LinkedHashMap<String, Object>();
@@ -285,7 +336,9 @@ public final class AiAssistantService {
             found,
             apiKey,
             "You are a connectivity test probe. Reply concisely with OK.",
-            Collections.singletonList(new LlmProviderClient.LlmMessage("user", "Reply OK")));
+            Collections.singletonList(new LlmProviderClient.LlmMessage("user", "Reply OK")),
+            allowedHosts,
+            serverPort);
 
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("ok", Boolean.valueOf(res.ok));
@@ -296,17 +349,79 @@ public final class AiAssistantService {
         out.put("statusCode", Integer.valueOf(res.statusCode));
         out.put("message", res.ok
             ? ("连通成功 (" + res.latencyMs + " ms): " + truncate(res.content, 120))
-            : ("连通失败: " + res.errorMessage));
+            : ("连通失败: " + scrubSecret(res.errorMessage, apiKey)));
+        return out;
+    }
+
+    /**
+     * Option-A ephemeral personal proxy connectivity probe ({@code ext.ai.personal.test}).
+     * Validates URL through {@link OutboundUrlGuard}, enforces per-user rate limiting (5 req / 60s),
+     * executes strictly in memory, and NEVER persists {@code apiKey} to disk, vault, history, or logs.
+     */
+    public Map<String, Object> testPersonalProxy(String username, boolean isOp, boolean isGuest,
+        JsonObject ephemeralConfig) {
+        String cleanUser = notBlank(username) ? username.trim() : "";
+        if (isGuest || (!isOp && isGuestUsername(cleanUser))) {
+            throw new SecurityException("访客只读会话不允许测试个人 AI 代理");
+        }
+        if (cleanUser.isEmpty()) {
+            throw new IllegalArgumentException("缺少用户名");
+        }
+        long now = clockMs.getAsLong();
+        checkRateLimit(personalTestRateBuckets, normalizeUserKey(cleanUser), PERSONAL_TEST_RATE_LIMIT, now,
+            "个人模型连通性测试过于频繁（每分钟最多 " + PERSONAL_TEST_RATE_LIMIT + " 次），请稍后再试");
+
+        Collection<String> allowedHosts = allowedHosts();
+        int serverPort = serverPort();
+        EphemeralTarget target = parseAndValidateEphemeralConfig(ephemeralConfig, allowedHosts, serverPort);
+
+        LlmProviderClient.LlmResult res = llmClient.complete(
+            target.profile,
+            target.apiKey,
+            "You are a connectivity test probe. Reply concisely with OK.",
+            Collections.singletonList(new LlmProviderClient.LlmMessage("user", "Reply OK")),
+            allowedHosts,
+            serverPort);
+
+        boolean ok = res != null && res.ok;
+        long latency = res != null ? res.latencyMs : 0L;
+        int status = res != null ? res.statusCode : 0;
+        String safeMessage;
+        if (ok) {
+            safeMessage = "连通成功 (" + latency + " ms): " + truncate(scrubSecret(res.content, target.apiKey), 120);
+        } else if (isOp) {
+            String err = res != null ? scrubSecret(res.errorMessage, target.apiKey) : "null response";
+            safeMessage = "连通失败: " + err;
+        } else {
+            safeMessage = status > 0
+                ? ("连通失败：上游服务返回错误 (HTTP " + status + ")")
+                : "连通失败：无法连接到目标 AI 接口";
+        }
+
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        out.put("ok", Boolean.valueOf(ok));
+        out.put("protocol", target.profile.protocol);
+        out.put("model", target.profile.model);
+        out.put("latencyMs", Long.valueOf(latency));
+        out.put("statusCode", Integer.valueOf(status));
+        out.put("message", safeMessage);
         return out;
     }
 
     // =========================================================================
-    // 2. Base Ops Briefing & Multi-Profile Failover Chat
+    // 2. Base Ops Briefing & Multi-Profile / Ephemeral Personal Proxy Chat
     // =========================================================================
 
     public Map<String, Object> buildBaseBriefing(String username, boolean isOp, String lang) {
+        return buildBaseBriefing("", username, isOp, isOp ? "OP" : "OWNER", "", lang);
+    }
+
+    public Map<String, Object> buildBaseBriefing(String sid, String username, boolean isOp,
+        String role, String guestOwner, String lang) {
         long t0 = System.nanoTime();
-        Map<String, Object> res = orchestrator.buildBaseBriefing(username, isOp, lang);
+        AiToolOrchestrator.CallerIdentity caller = new AiToolOrchestrator.CallerIdentity(
+            sid, username, isOp, role, guestOwner);
+        Map<String, Object> res = orchestrator.buildBaseBriefing(caller, lang);
         if (ctx != null) {
             ctx.recordStageTiming("snapshot", "ai.briefing", System.nanoTime() - t0);
         }
@@ -315,15 +430,38 @@ public final class AiAssistantService {
 
     public Map<String, Object> chat(String username, boolean isOp, boolean isGuest, String message,
         String mode, String lang, String bridgeId, String contextNote) {
+        return chat("", username, isOp, isGuest, isOp ? "OP" : (isGuest ? "GUEST" : "OWNER"), "",
+            message, mode, lang, bridgeId, contextNote, null);
+    }
+
+    public Map<String, Object> chat(String sid, String username, boolean isOp, boolean isGuest,
+        String role, String guestOwner, String message, String mode, String lang,
+        String bridgeId, String contextNote, JsonObject ephemeralConfig) {
+        String cleanUser = notBlank(username) ? username.trim() : "Player";
+        boolean effectiveGuest = isGuest || (!isOp && isGuestUsername(cleanUser));
+        if (effectiveGuest) {
+            throw new SecurityException("访客只读会话不允许调用 AI 对话或写操作");
+        }
         if (!notBlank(message)) {
             throw new IllegalArgumentException("消息内容不能为空");
         }
-        String cleanUser = notBlank(username) ? username.trim() : "Player";
+
         String userKey = normalizeUserKey(cleanUser);
+        long now = clockMs.getAsLong();
+        checkRateLimit(chatRateBuckets, userKey, CHAT_RATE_LIMIT, now,
+            "AI 对话请求过于频繁（每分钟最多 " + CHAT_RATE_LIMIT + " 次），请稍后再试");
+
         String cleanMsg = truncate(message.trim(), MAX_MESSAGE_LEN);
         String cleanMode = normalizeMode(mode);
         String cleanLang = normalizeLang(lang);
-        long now = clockMs.getAsLong();
+        Collection<String> allowedHosts = allowedHosts();
+        int serverPort = serverPort();
+
+        // Validate ephemeral personal_proxy config BEFORE recording history or calling tools
+        EphemeralTarget ephemeralTarget = null;
+        if ("personal_proxy".equals(cleanMode)) {
+            ephemeralTarget = parseAndValidateEphemeralConfig(ephemeralConfig, allowedHosts, serverPort);
+        }
 
         AiConfig cfgSnap;
         synchronized (this) {
@@ -331,31 +469,71 @@ public final class AiAssistantService {
         }
         int maxTurns = Math.max(AiConfig.MIN_HISTORY_TURNS, cfgSnap.maxHistoryTurns);
 
-        // Snapshot prior conversation history BEFORE appending current user message
-        List<LlmProviderClient.LlmMessage> priorHistory = snapshotLlmHistory(userKey, maxTurns);
+        // Analyze intent, enforce network access checks, gather read-only live telemetry, draft confirmation
+        AiToolOrchestrator.CallerIdentity caller = new AiToolOrchestrator.CallerIdentity(
+            sid, cleanUser, isOp, role, guestOwner);
+        AiToolOrchestrator.TurnAnalysis analysis = orchestrator.analyzeAndGather(
+            caller, false, cleanMsg, cleanLang, bridgeId, contextNote);
 
-        // Record user turn
+        // Snapshot prior conversation history BEFORE appending current user message
+        List<LlmProviderClient.LlmMessage> priorHistory = snapshotLlmHistory(userKey, maxTurns, now);
+
+        // Record user turn (never stores ephemeralConfig or apiKey!)
         AiChatMessage userMsg = new AiChatMessage();
         userMsg.id = newMsgId("u");
         userMsg.ts = now;
         userMsg.role = "user";
         userMsg.text = cleanMsg;
-        appendHistory(userKey, userMsg, maxTurns);
-
-        // Analyze intent, gather read-only live telemetry via ContractBus, and draft confirmation if write intent
-        boolean effectiveGuest = isGuest || (!isOp && isGuestUsername(cleanUser));
-        AiToolOrchestrator.TurnAnalysis analysis = orchestrator.analyzeAndGather(
-            cleanUser, isOp, effectiveGuest, cleanMsg, cleanLang, bridgeId, contextNote);
+        appendHistory(userKey, userMsg, maxTurns, now);
 
         Map<String, Object> confirmationClientMap = null;
-        if (analysis.pendingDraft != null && !effectiveGuest) {
+        if (analysis.pendingDraft != null) {
             PendingConfirmation pending = createPendingConfirmation(cleanUser, analysis.pendingDraft, now);
             confirmationClientMap = pending.toClientMap(now);
         }
 
-        // Select LLM failover candidates (only when mode="server" and sharedEnabled)
-        List<AiProfile> candidates = new ArrayList<AiProfile>();
-        if ("server".equals(cleanMode) && cfgSnap.sharedEnabled) {
+        String finalText = null;
+        String providerUsed = LOCAL_PROVIDER;
+        String modelUsed = LOCAL_MODEL;
+        boolean usedFallback = false;
+
+        if ("personal_proxy".equals(cleanMode) && ephemeralTarget != null) {
+            String systemPrompt = buildSystemPrompt(cleanLang, cfgSnap.systemPromptExtra, confirmationClientMap != null);
+            List<LlmProviderClient.LlmMessage> llmMessages = new ArrayList<LlmProviderClient.LlmMessage>(priorHistory.size() + 1);
+            llmMessages.addAll(priorHistory);
+            llmMessages.add(new LlmProviderClient.LlmMessage("user", buildGroundedUserPrompt(cleanMsg, analysis)));
+
+            LlmProviderClient.LlmResult res = llmClient.complete(
+                ephemeralTarget.profile,
+                ephemeralTarget.apiKey,
+                systemPrompt,
+                llmMessages,
+                allowedHosts,
+                serverPort);
+
+            if (res != null && res.ok && notBlank(res.content)) {
+                finalText = scrubSecret(res.content.trim(), ephemeralTarget.apiKey);
+                providerUsed = ephemeralTarget.profile.protocol;
+                modelUsed = ephemeralTarget.profile.model;
+                usedFallback = false;
+                analysis.toolTrace.add("llm:personal_proxy -> ok (" + res.latencyMs + "ms)");
+            } else {
+                usedFallback = true;
+                providerUsed = LOCAL_PROVIDER;
+                modelUsed = LOCAL_MODEL;
+                if (isOp) {
+                    String err = res != null ? scrubSecret(res.errorMessage, ephemeralTarget.apiKey) : "null response";
+                    analysis.toolTrace.add("llm:personal_proxy -> failed (" + err + ")");
+                } else {
+                    analysis.toolTrace.add("llm:personal_proxy -> failed");
+                }
+                String failNote = isEnglish(cleanLang)
+                    ? "\n\n> *[Failover Notice]* Personal proxy LLM endpoint failed; answered via built-in Offline Industrial Lexicon."
+                    : "\n\n> *[故障切换提示]* 个人代理模型调用暂不可用，已自动回退至内置离线工业词典与本地工具引擎。";
+                finalText = analysis.localReply + failNote;
+            }
+        } else if ("server".equals(cleanMode) && cfgSnap.sharedEnabled) {
+            List<AiProfile> candidates = new ArrayList<AiProfile>();
             for (int i = 0; i < cfgSnap.profiles.size(); i++) {
                 AiProfile p = cfgSnap.profiles.get(i);
                 if (p != null && p.enabled && notBlank(p.id) && notBlank(p.model) && hasProfileSecret(p.id)) {
@@ -369,53 +547,62 @@ public final class AiAssistantService {
                     return c != 0 ? c : safeStr(a.id).compareTo(safeStr(b.id));
                 }
             });
-        }
 
-        String finalText = null;
-        String providerUsed = LOCAL_PROVIDER;
-        String modelUsed = LOCAL_MODEL;
-        boolean usedFallback = false;
+            if (!candidates.isEmpty()) {
+                String systemPrompt = buildSystemPrompt(cleanLang, cfgSnap.systemPromptExtra, confirmationClientMap != null);
+                List<LlmProviderClient.LlmMessage> llmMessages = new ArrayList<LlmProviderClient.LlmMessage>(priorHistory.size() + 1);
+                llmMessages.addAll(priorHistory);
+                llmMessages.add(new LlmProviderClient.LlmMessage("user", buildGroundedUserPrompt(cleanMsg, analysis)));
 
-        if (!candidates.isEmpty()) {
-            String systemPrompt = buildSystemPrompt(cleanLang, cfgSnap.systemPromptExtra, confirmationClientMap != null);
-            List<LlmProviderClient.LlmMessage> llmMessages = new ArrayList<LlmProviderClient.LlmMessage>(priorHistory.size() + 1);
-            llmMessages.addAll(priorHistory);
-            llmMessages.add(new LlmProviderClient.LlmMessage("user", buildGroundedUserPrompt(cleanMsg, analysis)));
-
-            List<String> failures = new ArrayList<String>();
-            for (int i = 0; i < candidates.size(); i++) {
-                AiProfile p = candidates.get(i);
-                String apiKey = getProfileSecret(p.id);
-                if (!notBlank(apiKey)) continue;
-                LlmProviderClient.LlmResult res = llmClient.complete(p, apiKey, systemPrompt, llmMessages);
-                if (res != null && res.ok && notBlank(res.content)) {
-                    finalText = res.content.trim();
-                    providerUsed = p.protocol;
-                    modelUsed = p.model;
-                    usedFallback = false;
-                    analysis.toolTrace.add("llm:" + p.id + "(" + p.protocol + "/" + p.model + ") -> ok (" + res.latencyMs + "ms)");
-                    break;
-                } else {
-                    String err = res != null ? res.errorMessage : "null response";
-                    failures.add(p.name + ": " + err);
-                    analysis.toolTrace.add("llm:" + p.id + "(" + p.protocol + "/" + p.model + ") -> failed (" + err + ")");
+                int triedCount = 0;
+                for (int i = 0; i < candidates.size(); i++) {
+                    AiProfile p = candidates.get(i);
+                    String apiKey = getProfileSecret(p.id);
+                    if (!notBlank(apiKey)) continue;
+                    triedCount++;
+                    LlmProviderClient.LlmResult res = llmClient.complete(
+                        p, apiKey, systemPrompt, llmMessages, allowedHosts, serverPort);
+                    if (res != null && res.ok && notBlank(res.content)) {
+                        finalText = scrubSecret(res.content.trim(), apiKey);
+                        providerUsed = p.protocol;
+                        modelUsed = p.model;
+                        usedFallback = false;
+                        if (isOp) {
+                            analysis.toolTrace.add("llm:" + p.id + "(" + p.protocol + "/" + p.model + ") -> ok (" + res.latencyMs + "ms)");
+                        } else {
+                            analysis.toolTrace.add("llm:server -> ok (" + res.latencyMs + "ms)");
+                        }
+                        break;
+                    } else {
+                        if (isOp) {
+                            String err = res != null ? scrubSecret(res.errorMessage, apiKey) : "null response";
+                            analysis.toolTrace.add("llm:" + p.id + "(" + p.protocol + "/" + p.model + ") -> failed (" + err + ")");
+                        } else {
+                            analysis.toolTrace.add("llm:server -> failed");
+                        }
+                    }
                 }
-            }
 
-            if (finalText == null) {
-                // All configured server profiles failed -> graceful failover to Offline Local Industrial Lexicon
-                usedFallback = true;
+                if (finalText == null) {
+                    usedFallback = true;
+                    providerUsed = LOCAL_PROVIDER;
+                    modelUsed = LOCAL_MODEL;
+                    String failNote = isEnglish(cleanLang)
+                        ? ("\n\n> *[Failover Notice]* All server LLM profiles were unavailable ("
+                            + triedCount + " tried); answered via built-in Offline Industrial Lexicon.")
+                        : ("\n\n> *[故障切换提示]* 服务端云端模型均暂不可用（已尝试 "
+                            + triedCount + " 个配置），已自动回退至内置离线工业词典与本地工具引擎。");
+                    finalText = analysis.localReply + failNote;
+                }
+            } else {
+                finalText = analysis.localReply;
                 providerUsed = LOCAL_PROVIDER;
                 modelUsed = LOCAL_MODEL;
-                String failNote = isEnglish(cleanLang)
-                    ? ("\n\n> *[Failover Notice]* All server LLM profiles were unavailable ("
-                        + failures.size() + " tried); answered via built-in Offline Industrial Lexicon.")
-                    : ("\n\n> *[故障切换提示]* 服务端云端模型均暂不可用（已尝试 "
-                        + failures.size() + " 个配置），已自动回退至内置离线工业词典与本地工具引擎。");
-                finalText = analysis.localReply + failNote;
+                usedFallback = true;
+                analysis.toolTrace.add("llm:local-lexicon");
             }
         } else {
-            // Mode is "local" OR no server profile configured/enabled
+            // Mode is "local" OR sharedEnabled == false
             finalText = analysis.localReply;
             providerUsed = LOCAL_PROVIDER;
             modelUsed = LOCAL_MODEL;
@@ -423,9 +610,10 @@ public final class AiAssistantService {
             analysis.toolTrace.add("llm:local-lexicon");
         }
 
+        long replyTs = clockMs.getAsLong();
         AiChatMessage assistantMsg = new AiChatMessage();
         assistantMsg.id = newMsgId("a");
-        assistantMsg.ts = clockMs.getAsLong();
+        assistantMsg.ts = replyTs;
         assistantMsg.role = "assistant";
         assistantMsg.text = finalText;
         assistantMsg.providerUsed = providerUsed;
@@ -434,7 +622,7 @@ public final class AiAssistantService {
         assistantMsg.toolTrace = new ArrayList<String>(analysis.toolTrace);
         assistantMsg.focusTargets = new ArrayList<Map<String, Object>>(analysis.focusTargets);
         assistantMsg.confirmation = confirmationClientMap;
-        appendHistory(userKey, assistantMsg, maxTurns);
+        appendHistory(userKey, assistantMsg, maxTurns, replyTs);
 
         recordCacheCounts();
 
@@ -462,6 +650,11 @@ public final class AiAssistantService {
     // =========================================================================
 
     public Map<String, Object> confirmAction(String username, boolean isOp, String confirmToken) {
+        return confirmAction("", username, isOp, isOp ? "OP" : "OWNER", "", confirmToken);
+    }
+
+    public Map<String, Object> confirmAction(String sid, String username, boolean isOp,
+        String role, String guestOwner, String confirmToken) {
         String cleanUser = notBlank(username) ? username.trim() : "";
         if (!isOp && isGuestUsername(cleanUser)) {
             throw new SecurityException("访客只读会话不允许确认执行写操作");
@@ -495,6 +688,22 @@ public final class AiAssistantService {
             exp.put("details", Collections.singletonMap("reason", "expired"));
             return exp;
         }
+        // Re-verify network access for AE actions BEFORE consuming token so denied callers don't fail silently
+        AiToolOrchestrator.CallerIdentity caller = new AiToolOrchestrator.CallerIdentity(
+            sid, cleanUser, isOp, role, guestOwner);
+        if (PendingConfirmation.ACTION_AE_CRAFT.equals(pending.actionType)
+            || PendingConfirmation.ACTION_AE_WITHDRAW.equals(pending.actionType)) {
+            Object rawBridge = pending.params != null ? pending.params.get("bridgeId") : null;
+            String bridgeId = rawBridge != null ? String.valueOf(rawBridge).trim() : "";
+            if (notBlank(bridgeId) && ctx != null) {
+                boolean allowed = notBlank(sid)
+                    ? ctx.canAccessNetwork(sid, bridgeId, true)
+                    : ctx.canAccessNetworkByActor(cleanUser, isOp, caller.role, caller.guestOwner, bridgeId, true);
+                if (!allowed) {
+                    throw new SecurityException("无权操作目标 AE 网络: " + bridgeId);
+                }
+            }
+        }
         // Atomic single-use consumption
         if (!pendingConfirmations.remove(token, pending)) {
             Map<String, Object> race = new LinkedHashMap<String, Object>();
@@ -505,7 +714,7 @@ public final class AiAssistantService {
             return race;
         }
 
-        Map<String, Object> res = orchestrator.executeConfirmation(pending, isOp);
+        Map<String, Object> res = orchestrator.executeConfirmation(pending, caller);
 
         if (ctx != null) {
             String toolName = notBlank(pending.actionType) ? pending.actionType.trim() : "unknown";
@@ -526,9 +735,10 @@ public final class AiAssistantService {
         synchronized (this) {
             maxTurns = config.maxHistoryTurns;
         }
+        long doneTs = clockMs.getAsLong();
         AiChatMessage outcomeMsg = new AiChatMessage();
         outcomeMsg.id = newMsgId("e");
-        outcomeMsg.ts = clockMs.getAsLong();
+        outcomeMsg.ts = doneTs;
         outcomeMsg.role = "assistant";
         outcomeMsg.text = (Boolean.TRUE.equals(res.get("ok")) ? "[已执行] " : "[执行未完成] ")
             + String.valueOf(res.get("resultMessage"));
@@ -536,7 +746,7 @@ public final class AiAssistantService {
         outcomeMsg.modelUsed = pending.actionType;
         outcomeMsg.usedFallback = false;
         outcomeMsg.toolTrace.add("confirm:" + pending.actionType);
-        appendHistory(normalizeUserKey(cleanUser), outcomeMsg, maxTurns);
+        appendHistory(normalizeUserKey(cleanUser), outcomeMsg, maxTurns, doneTs);
         recordCacheCounts();
         return res;
     }
@@ -561,17 +771,20 @@ public final class AiAssistantService {
     }
 
     // =========================================================================
-    // 4. Per-User Bounded History & Ops Refresh
+    // 4. Per-User Bounded LRU/TTL History & Ops Refresh
     // =========================================================================
 
     public Map<String, Object> listHistory(String username) {
         String userKey = normalizeUserKey(username);
-        List<AiChatMessage> list = histories.get(userKey);
+        long now = clockMs.getAsLong();
         List<Map<String, Object>> rows = new ArrayList<Map<String, Object>>();
-        if (list != null) {
-            synchronized (list) {
-                for (int i = 0; i < list.size(); i++) {
-                    rows.add(list.get(i).toMap());
+        synchronized (historyLock) {
+            pruneHistoriesLocked(now);
+            HistoryEntry entry = histories.get(userKey);
+            if (entry != null) {
+                entry.lastAccessMs = now;
+                for (int i = 0; i < entry.messages.size(); i++) {
+                    rows.add(entry.messages.get(i).toMap());
                 }
             }
         }
@@ -580,7 +793,6 @@ public final class AiAssistantService {
             maxTurns = config.maxHistoryTurns;
         }
         List<Map<String, Object>> pendingRows = new ArrayList<Map<String, Object>>();
-        long now = clockMs.getAsLong();
         pruneExpiredConfirmations(now);
         for (PendingConfirmation pc : pendingConfirmations.values()) {
             if (pc != null && pc.username != null && pc.username.equalsIgnoreCase(username)) {
@@ -599,8 +811,11 @@ public final class AiAssistantService {
 
     public Map<String, Object> clearHistory(String username) {
         String userKey = normalizeUserKey(username);
-        List<AiChatMessage> removed = histories.remove(userKey);
-        int cleared = removed != null ? removed.size() : 0;
+        int cleared;
+        synchronized (historyLock) {
+            HistoryEntry removed = histories.remove(userKey);
+            cleared = removed != null ? removed.messages.size() : 0;
+        }
         recordCacheCounts();
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("ok", Boolean.TRUE);
@@ -611,6 +826,11 @@ public final class AiAssistantService {
     public Map<String, Object> buildRefreshSummary() {
         long now = clockMs.getAsLong();
         pruneExpiredConfirmations(now);
+        int historyUsers;
+        synchronized (historyLock) {
+            pruneHistoriesLocked(now);
+            historyUsers = histories.size();
+        }
         AiConfig snap;
         synchronized (this) {
             if (configFile != null && configFile.isFile()) {
@@ -632,7 +852,7 @@ public final class AiAssistantService {
         out.put("profilesCount", Integer.valueOf(snap.profiles.size()));
         out.put("sharedConfiguredCount", Integer.valueOf(configured));
         out.put("pendingConfirmations", Integer.valueOf(pendingConfirmations.size()));
-        out.put("activeHistoryUsers", Integer.valueOf(histories.size()));
+        out.put("activeHistoryUsers", Integer.valueOf(historyUsers));
         return out;
     }
 
@@ -643,6 +863,76 @@ public final class AiAssistantService {
     // =========================================================================
     // 5. Internal Helpers
     // =========================================================================
+
+    private EphemeralTarget parseAndValidateEphemeralConfig(JsonObject cfg,
+        Collection<String> allowedHosts, int serverPort) {
+        if (cfg == null) {
+            throw new IllegalArgumentException("personal_proxy 模式缺少 ephemeralConfig 配置");
+        }
+        String protocol = LlmProviderClient.validateProtocol(optStr(cfg, "protocol"));
+        String model = optStr(cfg, "model");
+        if (!notBlank(model)) {
+            throw new IllegalArgumentException("ephemeralConfig 缺少模型名称 model");
+        }
+        model = truncate(model.trim(), 120);
+
+        String rawUrl = optStr(cfg, "baseUrl");
+        String targetUrl = notBlank(rawUrl)
+            ? rawUrl.trim()
+            : LlmProviderClient.defaultBaseUrlForProtocol(protocol);
+        String validBaseUrl = LlmProviderClient.validateBaseUrl(targetUrl, allowedHosts, serverPort, dnsResolver);
+
+        String rawKey = optStr(cfg, "apiKey");
+        String apiKey = rawKey != null ? rawKey.trim() : "";
+
+        int timeoutSec = cfg.has("timeoutSec") && !cfg.get("timeoutSec").isJsonNull()
+            ? Math.max(5, Math.min(90, cfg.get("timeoutSec").getAsInt()))
+            : 35;
+
+        AiProfile ephemeralProfile = new AiProfile(
+            "__ephemeral__", "Personal Proxy", protocol, validBaseUrl, model, true, 1, timeoutSec);
+        return new EphemeralTarget(ephemeralProfile, apiKey);
+    }
+
+    private void checkRateLimit(Map<String, Deque<Long>> buckets, String userKey, int maxRequests, long nowMs,
+        String errMsg) {
+        synchronized (rateLock) {
+            if (buckets.size() > MAX_RATE_BUCKETS) {
+                Iterator<Map.Entry<String, Deque<Long>>> it = buckets.entrySet().iterator();
+                while (it.hasNext()) {
+                    Deque<Long> dq = it.next().getValue();
+                    while (!dq.isEmpty() && nowMs - dq.peekFirst().longValue() >= RATE_WINDOW_MS) {
+                        dq.removeFirst();
+                    }
+                    if (dq.isEmpty()) {
+                        it.remove();
+                    }
+                }
+            }
+            Deque<Long> dq = buckets.get(userKey);
+            if (dq == null) {
+                dq = new ArrayDeque<Long>();
+                buckets.put(userKey, dq);
+            }
+            while (!dq.isEmpty() && nowMs - dq.peekFirst().longValue() >= RATE_WINDOW_MS) {
+                dq.removeFirst();
+            }
+            if (dq.size() >= maxRequests) {
+                throw new IllegalStateException(errMsg);
+            }
+            dq.addLast(Long.valueOf(nowMs));
+        }
+    }
+
+    private Collection<String> allowedHosts() {
+        return ctx != null && ctx.outboundAllowedHosts() != null
+            ? ctx.outboundAllowedHosts()
+            : Collections.<String>emptyList();
+    }
+
+    private int serverPort() {
+        return ctx != null ? ctx.serverPort() : 8090;
+    }
 
     private PendingConfirmation createPendingConfirmation(String username, AiToolOrchestrator.PendingDraft draft,
         long nowMs) {
@@ -695,33 +985,64 @@ public final class AiAssistantService {
         }
     }
 
-    private void appendHistory(String userKey, AiChatMessage msg, int maxTurns) {
+    private void appendHistory(String userKey, AiChatMessage msg, int maxTurns, long nowMs) {
         int maxMessages = Math.max(2, maxTurns * 2);
-        List<AiChatMessage> list = histories.computeIfAbsent(userKey,
-            k -> new ArrayList<AiChatMessage>());
-        synchronized (list) {
-            list.add(msg);
-            while (list.size() > maxMessages) {
-                list.remove(0);
+        synchronized (historyLock) {
+            pruneHistoriesLocked(nowMs);
+            HistoryEntry entry = histories.get(userKey);
+            if (entry == null) {
+                entry = new HistoryEntry(nowMs);
+                histories.put(userKey, entry);
             }
+            entry.lastAccessMs = nowMs;
+            entry.messages.add(msg);
+            while (entry.messages.size() > maxMessages) {
+                entry.messages.remove(0);
+            }
+            evictExcessHistoriesLocked();
         }
     }
 
-    private List<LlmProviderClient.LlmMessage> snapshotLlmHistory(String userKey, int maxTurns) {
-        List<AiChatMessage> list = histories.get(userKey);
-        if (list == null) return Collections.emptyList();
+    private List<LlmProviderClient.LlmMessage> snapshotLlmHistory(String userKey, int maxTurns, long nowMs) {
         int maxPrior = Math.max(2, Math.min(20, maxTurns * 2));
         List<LlmProviderClient.LlmMessage> out = new ArrayList<LlmProviderClient.LlmMessage>();
-        synchronized (list) {
-            int start = Math.max(0, list.size() - maxPrior);
-            for (int i = start; i < list.size(); i++) {
-                AiChatMessage m = list.get(i);
+        synchronized (historyLock) {
+            pruneHistoriesLocked(nowMs);
+            HistoryEntry entry = histories.get(userKey);
+            if (entry == null) return Collections.emptyList();
+            entry.lastAccessMs = nowMs;
+            int start = Math.max(0, entry.messages.size() - maxPrior);
+            for (int i = start; i < entry.messages.size(); i++) {
+                AiChatMessage m = entry.messages.get(i);
                 if (m == null || !notBlank(m.text)) continue;
                 String role = "user".equalsIgnoreCase(m.role) ? "user" : "assistant";
                 out.add(new LlmProviderClient.LlmMessage(role, truncate(m.text, 1500)));
             }
         }
         return out;
+    }
+
+    private void pruneHistoriesLocked(long nowMs) {
+        Iterator<Map.Entry<String, HistoryEntry>> it = histories.entrySet().iterator();
+        while (it.hasNext()) {
+            HistoryEntry entry = it.next().getValue();
+            if (entry == null || (nowMs - entry.lastAccessMs) > HISTORY_TTL_MS) {
+                it.remove();
+            }
+        }
+        evictExcessHistoriesLocked();
+    }
+
+    private void evictExcessHistoriesLocked() {
+        while (histories.size() > MAX_HISTORY_USERS) {
+            Iterator<Map.Entry<String, HistoryEntry>> it = histories.entrySet().iterator();
+            if (it.hasNext()) {
+                it.next();
+                it.remove();
+            } else {
+                break;
+            }
+        }
     }
 
     private static String buildSystemPrompt(String lang, String extra, boolean hasConfirmationCard) {
@@ -753,9 +1074,9 @@ public final class AiAssistantService {
 
     private void loadConfigLocked() {
         AiConfig loaded = null;
-        if (configFile != null && configFile.isFile()) {
-            try (Reader r = new InputStreamReader(new FileInputStream(configFile), StandardCharsets.UTF_8)) {
-                loaded = GSON.fromJson(r, AiConfig.class);
+        if (configFile != null) {
+            try {
+                loaded = AtomicJsonStore.readJsonWithFallback(configFile, AiConfig.class, GSON);
             } catch (Exception e) {
                 if (ctx != null && ctx.logger() != null) {
                     ctx.logger().warn("[ext.ai] Failed to load config.json from {}: {}",
@@ -773,6 +1094,8 @@ public final class AiAssistantService {
         if (loaded.systemPromptExtra == null) {
             loaded.systemPromptExtra = "";
         }
+        Collection<String> allowedHosts = allowedHosts();
+        int serverPort = serverPort();
         List<AiProfile> cleanProfiles = new ArrayList<AiProfile>();
         if (loaded.profiles != null) {
             for (int i = 0; i < loaded.profiles.size() && cleanProfiles.size() < AiConfig.MAX_PROFILES; i++) {
@@ -781,13 +1104,13 @@ public final class AiAssistantService {
                 try {
                     p.protocol = LlmProviderClient.validateProtocol(p.protocol);
                     p.baseUrl = notBlank(p.baseUrl)
-                        ? LlmProviderClient.validateBaseUrl(p.baseUrl)
+                        ? LlmProviderClient.validateBaseUrl(p.baseUrl, allowedHosts, serverPort, dnsResolver)
                         : LlmProviderClient.defaultBaseUrlForProtocol(p.protocol);
                     p.timeoutSec = Math.max(5, Math.min(120, p.timeoutSec > 0 ? p.timeoutSec : 35));
                     p.priority = Math.max(1, Math.min(100, p.priority > 0 ? p.priority : (i + 1)));
                     cleanProfiles.add(p);
-                } catch (IllegalArgumentException ignored) {
-                    // skip corrupted profile entries
+                } catch (RuntimeException ignored) {
+                    // skip corrupted or policy-blocked profile entries
                 }
             }
         }
@@ -797,37 +1120,11 @@ public final class AiAssistantService {
 
     private void saveConfigLocked() {
         if (configFile == null) return;
-        File parent = configFile.getParentFile();
-        if (parent != null && !parent.exists()) {
-            parent.mkdirs();
-        }
-        AiConfig toWrite = config.copy();
-        File tmp = new File(parent, configFile.getName() + ".tmp");
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(tmp), StandardCharsets.UTF_8)) {
-            GSON.toJson(toWrite, w);
+        try {
+            AtomicJsonStore.writeJsonAtomic(configFile, config.copy(), GSON);
         } catch (Exception e) {
             if (ctx != null && ctx.logger() != null) {
-                ctx.logger().warn("[ext.ai] Failed to write config.json.tmp: {}", e.getMessage());
-            }
-            return;
-        }
-        if (configFile.exists() && !configFile.delete()) {
-            writeDirect(toWrite);
-            tmp.delete();
-            return;
-        }
-        if (!tmp.renameTo(configFile)) {
-            writeDirect(toWrite);
-            tmp.delete();
-        }
-    }
-
-    private void writeDirect(AiConfig toWrite) {
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(configFile), StandardCharsets.UTF_8)) {
-            GSON.toJson(toWrite, w);
-        } catch (Exception e) {
-            if (ctx != null && ctx.logger() != null) {
-                ctx.logger().warn("[ext.ai] Failed to write config.json: {}", e.getMessage());
+                ctx.logger().warn("[ext.ai] Failed to write config.json atomically: {}", e.getMessage());
             }
         }
     }
@@ -860,6 +1157,9 @@ public final class AiAssistantService {
         if (ctx != null) {
             ctx.recordCacheCount("profiles", config.profiles.size());
             ctx.recordCacheCount("pending", pendingConfirmations.size());
+            synchronized (historyLock) {
+                ctx.recordCacheCount("historyUsers", histories.size());
+            }
         }
     }
 
@@ -867,6 +1167,14 @@ public final class AiAssistantService {
         if (!notBlank(username)) return false;
         String lower = username.trim().toLowerCase(Locale.ROOT);
         return "guest".equals(lower) || lower.startsWith("guest@") || lower.startsWith("guest:");
+    }
+
+    private static String scrubSecret(String text, String apiKey) {
+        if (text == null) return "";
+        if (!notBlank(apiKey)) return text;
+        String clean = apiKey.trim();
+        if (clean.length() < 4) return text;
+        return text.replace(clean, "[REDACTED]");
     }
 
     private static String sanitizeProfileId(String raw) {
@@ -896,8 +1204,10 @@ public final class AiAssistantService {
     }
 
     private static String normalizeMode(String mode) {
-        if (notBlank(mode) && "local".equalsIgnoreCase(mode.trim())) {
-            return "local";
+        if (notBlank(mode)) {
+            String m = mode.trim().toLowerCase(Locale.ROOT);
+            if ("local".equals(m)) return "local";
+            if ("personal_proxy".equals(m)) return "personal_proxy";
         }
         return "server";
     }

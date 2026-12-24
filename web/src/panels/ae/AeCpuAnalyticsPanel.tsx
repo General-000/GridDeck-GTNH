@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { socket } from '../../core/GridDeckSocket';
+import { formatBytes, formatDateTime, formatTime } from '../../core/format';
 import { PanelProps } from '../../core/panelRegistry';
+import { asArr, asNum, asRec, asStr } from '../../core/parse';
+import { usePolling } from '../../core/usePolling';
 import { Icon } from '../../shell/icons';
 import { AeCpuInfo } from './AeCraftModal';
 import { formatExactCount } from './format';
@@ -60,31 +63,6 @@ const WINDOWS: Array<{ hours: WindowHours; en: string; zh: string }> = [
   { hours: 336, en: '14d', zh: '14 天' }
 ];
 
-function asRec(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
-}
-
-function asArr(v: unknown): unknown[] {
-  return Array.isArray(v) ? v : [];
-}
-
-function asStr(v: unknown, def = ''): string {
-  return v === null || v === undefined ? def : String(v);
-}
-
-function asNum(v: unknown, def = 0): number {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : def;
-}
-
-function formatBytes(b: number): string {
-  if (!Number.isFinite(b) || b <= 0) return '0 B';
-  if (b >= 1_048_576) return `${(b / 1_048_576).toFixed(2)} MB`;
-  if (b >= 1024) return `${(b / 1024).toFixed(1)} KB`;
-  return `${Math.round(b)} B`;
-}
-
 function formatDur(sec: number, isEn = true): string {
   if (!Number.isFinite(sec) || sec <= 0) return isEn ? '0s' : '0 秒';
   if (isEn) {
@@ -103,16 +81,11 @@ function formatTs(ts: number, windowHours: number): string {
   if (windowHours > 24) {
     return `${d.getMonth() + 1}/${d.getDate()} ${d.toTimeString().slice(0, 5)}`;
   }
-  return d.toTimeString().slice(0, 8);
+  return formatTime(ts);
 }
 
 function formatFullTime(ts: number): string {
-  if (!ts) return '—';
-  try {
-    return new Date(ts).toLocaleString('zh-CN', { hour12: false });
-  } catch {
-    return String(ts);
-  }
+  return formatDateTime(ts);
 }
 
 function parseAnalytics(payload: unknown, fallbackBridge: string, fallbackHours: number): CpuAnalyticsData {
@@ -243,24 +216,35 @@ export default function AeCpuAnalyticsPanel({ hello, lang, browsingMode, selecte
     }
   }
 
+  // Decoupled live CPU topic subscription: only changes when bridgeId changes (not windowHours/statusFilter!)
   useEffect(() => {
     if (!bridgeId) return;
-    refreshAll(bridgeId, windowHours, statusFilter, false);
     const topic = `ext.ae:network:${bridgeId}:cpus`;
-    socket.request('subscribe', { topic }).catch(() => {});
-    const off = socket.onText((msg) => {
+    const offTopic = socket.subscribeTopic(topic);
+    const offText = socket.onText((msg) => {
       if (msg.type === 'ext.ae.cpu.update' && msg.topic === topic) {
         const p = asRec(msg.payload);
         if (Array.isArray(p.cpus)) setCpus(p.cpus as AeCpuInfo[]);
       }
     });
-    const timer = window.setInterval(() => refreshAll(bridgeId, windowHours, statusFilter, true), 5000);
     return () => {
-      off();
-      socket.request('unsubscribe', { topic }).catch(() => {});
-      window.clearInterval(timer);
+      offText();
+      offTopic();
     };
+  }, [bridgeId]);
+
+  // Immediate refresh whenever bridgeId / windowHours / statusFilter changes
+  useEffect(() => {
+    if (!bridgeId) return;
+    void refreshAll(bridgeId, windowHours, statusFilter, false);
   }, [bridgeId, windowHours, statusFilter]);
+
+  // Visibility- & socket-aware 5s polling loop
+  usePolling(
+    () => refreshAll(bridgeId, windowHours, statusFilter, true),
+    5000,
+    { enabled: Boolean(bridgeId), immediate: false, socket }
+  );
 
   async function handleSuspend(cpu: AeCpuInfo) {
     if (!canControl || !bridgeId) return;
@@ -584,42 +568,42 @@ export default function AeCpuAnalyticsPanel({ hello, lang, browsingMode, selecte
         )}
 
         {!chartGeom ? (
-          <div class="muted" style="text-align:center;padding:34px;background:#080e1a;border:1px solid var(--border);border-radius:8px">
+          <div class="muted" style="text-align:center;padding:34px;background:var(--slot-bg);border:1px solid var(--border);border-radius:8px">
             {isEn ? 'Collecting CPU utilization samples for selected window…' : '所选时间窗口内采样点不足（至少需 2 点）…'}
           </div>
         ) : (
           <svg
             ref={svgRef}
             viewBox={`0 0 ${W} ${H}`}
-            style="width:100%;height:auto;max-height:215px;display:block;background:#080e1a;border:1px solid var(--border);border-radius:8px;cursor:crosshair"
+            style="width:100%;height:auto;max-height:215px;display:block;background:var(--slot-bg);border:1px solid var(--border);border-radius:8px;cursor:crosshair"
             onMouseMove={handleChartMove}
             onMouseLeave={() => setHoverIdx(null)}
           >
             <defs>
               <linearGradient id="gdCpuBusyGrad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#18e0e8" stop-opacity="0.34" />
-                <stop offset="100%" stop-color="#18e0e8" stop-opacity="0.02" />
+                <stop offset="0%" stop-color="var(--cyan)" stop-opacity="0.34" />
+                <stop offset="100%" stop-color="var(--cyan)" stop-opacity="0.02" />
               </linearGradient>
             </defs>
             {chartGeom.yTicks.map((tk) => (
               <g key={tk.val}>
-                <line x1={PAD.l} y1={tk.y} x2={W - PAD.r} y2={tk.y} stroke="#193047" stroke-dasharray={tk.val === 0 ? undefined : '3 3'} />
-                <text x={PAD.l - 6} y={tk.y + 4} text-anchor="end" fill="#7f9bb8" font-size="10.5" font-family="ui-monospace, Consolas, monospace">
+                <line x1={PAD.l} y1={tk.y} x2={W - PAD.r} y2={tk.y} stroke="var(--border)" stroke-dasharray={tk.val === 0 ? undefined : '3 3'} />
+                <text x={PAD.l - 6} y={tk.y + 4} text-anchor="end" fill="var(--muted)" font-size="10.5" font-family="ui-monospace, Consolas, monospace">
                   {tk.val}%
                 </text>
               </g>
             ))}
             {chartGeom.xTickIndices.map((idx) => (
-              <text key={idx} x={chartGeom.xAt(idx)} y={H - 7} text-anchor="middle" fill="#7f9bb8" font-size="10.5" font-family="ui-monospace, Consolas, monospace">
+              <text key={idx} x={chartGeom.xAt(idx)} y={H - 7} text-anchor="middle" fill="var(--muted)" font-size="10.5" font-family="ui-monospace, Consolas, monospace">
                 {formatTs(series[idx]?.ts || 0, windowHours)}
               </text>
             ))}
             <polygon points={chartGeom.area} fill="url(#gdCpuBusyGrad)" />
-            <polyline fill="none" stroke="#18e0e8" stroke-width="2" stroke-linejoin="round" points={chartGeom.poly} />
+            <polyline fill="none" stroke="var(--cyan)" stroke-width="2" stroke-linejoin="round" points={chartGeom.poly} />
             {hoverIdx !== null && series[hoverIdx] && (
               <g>
-                <line x1={chartGeom.xAt(hoverIdx)} y1={PAD.t} x2={chartGeom.xAt(hoverIdx)} y2={PAD.t + plotH} stroke="#60a5fa" stroke-dasharray="4 3" />
-                <circle cx={chartGeom.xAt(hoverIdx)} cy={chartGeom.yAt(series[hoverIdx].busyPct)} r="4" fill="#18e0e8" stroke="#070d16" stroke-width="1.5" />
+                <line x1={chartGeom.xAt(hoverIdx)} y1={PAD.t} x2={chartGeom.xAt(hoverIdx)} y2={PAD.t + plotH} stroke="var(--indigo)" stroke-dasharray="4 3" />
+                <circle cx={chartGeom.xAt(hoverIdx)} cy={chartGeom.yAt(series[hoverIdx].busyPct)} r="4" fill="var(--cyan)" stroke="var(--panel)" stroke-width="1.5" />
               </g>
             )}
           </svg>

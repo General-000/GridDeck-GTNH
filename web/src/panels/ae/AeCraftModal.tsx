@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'preact/hooks';
 import { GameIcon } from '../../components/GameIcon';
 import { socket } from '../../core/GridDeckSocket';
+import { formatBytes } from '../../core/format';
+import { tr } from '../../core/i18n';
+import { UiLang } from '../../core/panelRegistry';
+import { asBool, asRec, asStr } from '../../core/parse';
 import { formatExactCount } from './format';
 
 export interface CraftTarget {
@@ -70,19 +74,14 @@ interface Props {
   bridgeId: string;
   target: CraftTarget;
   supportsIgnoreMissing: boolean;
+  lang?: UiLang;
   onClose: () => void;
   onSubmitted: (msg: string) => void;
 }
 
 const QUICK_AMOUNTS = [1, 16, 64, 256, 1000, 10000];
 
-function formatBytes(b: number): string {
-  if (b >= 1_048_576) return `${(b / 1_048_576).toFixed(2)} MB`;
-  if (b >= 1024) return `${(b / 1024).toFixed(1)} KB`;
-  return `${b} B`;
-}
-
-export function AeCraftModal({ bridgeId, target, supportsIgnoreMissing, onClose, onSubmitted }: Props) {
+export function AeCraftModal({ bridgeId, target, supportsIgnoreMissing, lang, onClose, onSubmitted }: Props) {
   const [amount, setAmount] = useState(Math.max(1, target.initialAmount || 1));
   const [ignoreMissing, setIgnoreMissing] = useState(false);
   const [liteMode, setLiteMode] = useState(false);
@@ -111,14 +110,14 @@ export function AeCraftModal({ bridgeId, target, supportsIgnoreMissing, onClose,
         },
         18000
       );
-      const data = (res.payload || {}) as AeCraftSimResult;
+      const data = asRec(res.payload) as unknown as AeCraftSimResult;
       setSim(data);
       setSelectedCpu(-1);
       if (data.error) {
         setErr(data.error);
       }
     } catch (e) {
-      setErr((e as Error).message);
+      setErr(e instanceof Error ? e.message : String(e));
       setSim(null);
     } finally {
       setCalculating(false);
@@ -141,41 +140,56 @@ export function AeCraftModal({ bridgeId, target, supportsIgnoreMissing, onClose,
         },
         8000
       );
-      const p = (res.payload || {}) as { submitted?: boolean; message?: string; cpuName?: string };
-      if (p.submitted) {
-        onSubmitted(`已下单合成 ${target.displayName} × ${sim.amount}（${p.cpuName || '自动 CPU'}）`);
+      const p = asRec(res.payload);
+      if (asBool(p.submitted)) {
+        const cpuLabel = asStr(p.cpuName, tr(lang, '自动 CPU', 'Auto CPU'));
+        onSubmitted(
+          tr(
+            lang,
+            `已下单合成 ${target.displayName} × ${sim.amount}（${cpuLabel}）`,
+            `Submitted craft order: ${target.displayName} × ${sim.amount} (${cpuLabel})`
+          )
+        );
         onClose();
       } else {
-        setErr(p.message || '下单未成功');
+        setErr(asStr(p.message, tr(lang, '下单未成功', 'Order submission failed')));
       }
     } catch (e) {
-      setErr((e as Error).message);
+      setErr(e instanceof Error ? e.message : String(e));
     } finally {
       setSubmitting(false);
     }
   }
 
   useEffect(() => {
-    runSimulate(Math.max(1, target.initialAmount || 1), false, false);
+    void runSimulate(Math.max(1, target.initialAmount || 1), false, false);
   }, [bridgeId, target.key]);
 
   const missingLines = (sim?.plan || []).filter((l) => l.missing > 0);
 
   return (
-    <div class="ae-modal-backdrop" onClick={onClose}>
+    <div
+      class="ae-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={tr(lang, `下单合成：${target.displayName}`, `Craft Order: ${target.displayName}`)}
+      onClick={onClose}
+    >
       <div class="ae-modal" onClick={(e) => e.stopPropagation()}>
         <div class="row" style="justify-content:space-between;margin-bottom:12px">
           <div class="row">
             <GameIcon iconKey={target.iconKey} label={target.displayName} size={36} isFluid={target.stackType === 'fluid'} />
             <div>
-              <h3 style="margin:0;color:var(--cyan)">下单合成：{target.displayName}</h3>
+              <h3 style="margin:0;color:var(--cyan)">
+                {tr(lang, '下单合成：', 'Craft Order: ')}{target.displayName}
+              </h3>
               <div class="muted" style="font-size:0.88rem">
                 {target.enName && target.enName !== target.displayName ? `${target.enName} · ` : ''}
                 <code>{target.key}</code>
               </div>
             </div>
           </div>
-          <button class="btn" onClick={onClose}>✕</button>
+          <button type="button" class="btn" aria-label={tr(lang, '关闭', 'Close')} onClick={onClose}>✕</button>
         </div>
 
         <div class="row" style="margin-bottom:8px">
@@ -186,17 +200,18 @@ export function AeCraftModal({ bridgeId, target, supportsIgnoreMissing, onClose,
             style="width:150px"
             value={amount}
             onInput={(e) => setAmount(Number((e.target as HTMLInputElement).value))}
-            onKeyDown={(e) => { if (e.key === 'Enter') runSimulate(); }}
+            onKeyDown={(e) => { if (e.key === 'Enter') void runSimulate(); }}
           />
-          <button class="btn primary" disabled={calculating} onClick={() => runSimulate()}>
-            {calculating ? '计算中…' : '计算合成计划'}
+          <button type="button" class="btn primary" disabled={calculating} onClick={() => void runSimulate()}>
+            {calculating ? tr(lang, '计算中…', 'Simulating…') : tr(lang, '计算合成计划', 'Simulate Plan')}
           </button>
           {QUICK_AMOUNTS.map((n) => (
             <button
               key={n}
+              type="button"
               class={`btn ${amount === n ? 'active' : ''}`}
               disabled={calculating}
-              onClick={() => runSimulate(n, ignoreMissing, liteMode)}
+              onClick={() => void runSimulate(n, ignoreMissing, liteMode)}
             >
               {n >= 1000 ? `${n / 1000}K` : n}
             </button>
@@ -212,10 +227,10 @@ export function AeCraftModal({ bridgeId, target, supportsIgnoreMissing, onClose,
                 onChange={(e) => {
                   const v = (e.target as HTMLInputElement).checked;
                   setIgnoreMissing(v);
-                  runSimulate(amount, v, liteMode);
+                  void runSimulate(amount, v, liteMode);
                 }}
               />
-              <span>忽略缺料下单</span>
+              <span>{tr(lang, '忽略缺料下单', 'Allow missing items')}</span>
             </label>
             <label class="row" style="gap:5px;cursor:pointer;margin-left:10px">
               <input
@@ -224,10 +239,10 @@ export function AeCraftModal({ bridgeId, target, supportsIgnoreMissing, onClose,
                 onChange={(e) => {
                   const v = (e.target as HTMLInputElement).checked;
                   setLiteMode(v);
-                  runSimulate(amount, ignoreMissing, v);
+                  void runSimulate(amount, ignoreMissing, v);
                 }}
               />
-              <span>轻量计算模式</span>
+              <span>{tr(lang, '轻量计算模式', 'Lite calculation mode')}</span>
             </label>
           </div>
         )}
@@ -242,27 +257,32 @@ export function AeCraftModal({ bridgeId, target, supportsIgnoreMissing, onClose,
           <>
             <div class="row" style="justify-content:space-between;margin-bottom:10px">
               <div class="row">
-                <span class="badge b-info">所需存储：{formatBytes(sim.byteTotal)}</span>
+                <span class="badge b-info">{tr(lang, '所需存储：', 'Bytes: ')}{formatBytes(sim.byteTotal)}</span>
                 {missingLines.length > 0 ? (
-                  <span class="badge b-err">缺料 {missingLines.length} 种</span>
+                  <span class="badge b-err">{tr(lang, `缺料 ${missingLines.length} 种`, `${missingLines.length} Missing`)}</span>
                 ) : (
-                  <span class="badge b-ok">材料充足</span>
+                  <span class="badge b-ok">{tr(lang, '材料充足', 'Materials Ready')}</span>
                 )}
                 {sim.simulation && !sim.ignoreMissing && (
-                  <span class="badge b-warn">仅模拟（不可直接提交）</span>
+                  <span class="badge b-warn">{tr(lang, '仅模拟（不可直接提交）', 'Simulation Only')}</span>
                 )}
               </div>
 
               <div class="row">
-                <span class="muted">分配 CPU：</span>
+                <span class="muted">{tr(lang, '分配 CPU：', 'CPU:')}</span>
                 <select
                   value={selectedCpu}
                   onChange={(e) => setSelectedCpu(Number((e.target as HTMLSelectElement).value))}
                 >
-                  <option value={-1}>自动选择最小空闲兼容 CPU</option>
+                  <option value={-1}>{tr(lang, '自动选择最小空闲兼容 CPU', 'Auto-select smallest idle CPU')}</option>
                   {(sim.compatibleCpus || []).map((c) => (
                     <option key={c.index} value={c.index} disabled={!c.fits}>
-                      {c.name} ({formatBytes(c.storageBytes)} · 并行×{c.coProcessors}){c.busy ? ' [忙碌]' : !c.fits ? ' [容量不足]' : ' [可用]'}
+                      {c.name} ({formatBytes(c.storageBytes)} · {tr(lang, '并行', 'Co-Proc')}×{c.coProcessors})
+                      {c.busy
+                        ? tr(lang, ' [忙碌]', ' [Busy]')
+                        : !c.fits
+                          ? tr(lang, ' [容量不足]', ' [Too Small]')
+                          : tr(lang, ' [可用]', ' [Ready]')}
                     </option>
                   ))}
                 </select>
@@ -273,10 +293,10 @@ export function AeCraftModal({ bridgeId, target, supportsIgnoreMissing, onClose,
               <table>
                 <thead>
                   <tr>
-                    <th>物品 / 流体</th>
-                    <th style="width:110px">现有使用</th>
-                    <th style="width:110px">待合成</th>
-                    <th style="width:110px">缺失</th>
+                    <th>{tr(lang, '物品 / 流体', 'Item / Fluid')}</th>
+                    <th style="width:110px">{tr(lang, '现有使用', 'Stored')}</th>
+                    <th style="width:110px">{tr(lang, '待合成', 'To Craft')}</th>
+                    <th style="width:110px">{tr(lang, '缺失', 'Missing')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -302,13 +322,14 @@ export function AeCraftModal({ bridgeId, target, supportsIgnoreMissing, onClose,
         )}
 
         <div class="row" style="justify-content:flex-end;margin-top:14px">
-          <button class="btn" onClick={onClose}>关闭</button>
+          <button type="button" class="btn" onClick={onClose}>{tr(lang, '关闭', 'Close')}</button>
           <button
+            type="button"
             class="btn primary"
             disabled={!sim || !sim.canSubmit || calculating || submitting}
             onClick={handleSubmit}
           >
-            {submitting ? '提交中…' : '确认下单'}
+            {submitting ? tr(lang, '提交中…', 'Submitting…') : tr(lang, '确认下单', 'Start Craft')}
           </button>
         </div>
       </div>

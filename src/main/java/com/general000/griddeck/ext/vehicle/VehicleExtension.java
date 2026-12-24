@@ -11,12 +11,14 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 import com.general000.griddeck.GridDeckMod;
+import com.general000.griddeck.core.spi.AccessMode;
 import com.general000.griddeck.core.spi.ContractResult;
 import com.general000.griddeck.core.spi.ExecutionMode;
 import com.general000.griddeck.core.spi.GridDeckContext;
 import com.general000.griddeck.core.spi.GridDeckExtension;
 import com.general000.griddeck.core.spi.ParamDescriptor;
 import com.general000.griddeck.core.spi.RegistrationContext;
+import com.general000.griddeck.core.util.JsonParams;
 import com.general000.griddeck.ext.vehicle.bridge.EntityGroundRover;
 import com.general000.griddeck.ext.vehicle.bridge.EntityScoutDrone;
 import com.general000.griddeck.ext.vehicle.bridge.ItemGroundRover;
@@ -34,7 +36,7 @@ import com.google.gson.JsonObject;
 import cpw.mods.fml.common.registry.EntityRegistry;
 
 /**
- * {@code ext.vehicle} — VEH-1 Flying/Hovering Scout Drone Extension.
+ * {@code ext.vehicle} — VEH-1/2 Flying Scout Drone &amp; Tracked Ground Rover Extension.
  * <p>
  * Completely decoupled from {@code ext.rts} (optional soft dependency on {@code rts.anchor.v1} /
  * {@code rts.marker.v1}, zero cross-extension Java imports). Runs standalone via {@code vehicle.hangar}
@@ -63,7 +65,7 @@ public final class VehicleExtension implements GridDeckExtension {
 
     @Override
     public String version() {
-        return "1.0.0-alpha.9";
+        return "2.6.0";
     }
 
     @Override
@@ -134,73 +136,73 @@ public final class VehicleExtension implements GridDeckExtension {
         ctx.contracts().provideWithContext("fleet", 1, ExecutionMode.MAIN_THREAD,
             (callCtx, payload) -> CompletableFuture.completedFuture(coordinator.handleFleetContract(callCtx, payload)));
 
-        ctx.contracts().provide("ops.refresh", 1, ExecutionMode.MAIN_THREAD, payload -> {
+        // ASYNC ops.refresh reading thread-safe snapshots only (kills main-thread AB-BA deadlock!)
+        ctx.contracts().provide("ops.refresh", 1, ExecutionMode.ASYNC, payload -> {
             long t0 = System.nanoTime();
-            java.util.Map<String, Object> fleet = coordinator.handleFleetList();
+            int count = coordinator.countAllVehiclesSnapshot();
             ctx.recordStageTiming("snapshot", "vehicle", System.nanoTime() - t0);
-            Object listObj = fleet != null ? fleet.get("vehicles") : null;
-            int count = (listObj instanceof java.util.Collection) ? ((java.util.Collection<?>) listObj).size() : 0;
             ctx.recordCacheCount("vehicles", count);
-            java.util.Map<String, Object> m = new java.util.LinkedHashMap<String, Object>();
+            Map<String, Object> m = new LinkedHashMap<String, Object>();
             m.put("vehicles", Integer.valueOf(count));
             return CompletableFuture.completedFuture(ContractResult.ok(m));
         });
 
-        // Text RPC Handlers
-        ctx.registerHandler("fleet.list", (sid, user, op, payload) -> coordinator.handleFleetList());
+        // Text RPC Handlers with explicit declarative AccessMode
+        ctx.registerHandler("fleet.list", AccessMode.READ_ONLY,
+            (sid, user, op, payload) -> coordinator.handleFleetList(sid, user, op));
 
-        ctx.registerHandler("drone.spawn", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            int dim = intVal(obj, "dim", 0);
-            double x = dblVal(obj, "x", 0.0D);
-            double y = dblVal(obj, "y", 65.0D);
-            double z = dblVal(obj, "z", 0.0D);
-            int tier = intVal(obj, "tier", 1);
-            String vehicleClass = str(obj, "vehicleClass");
-            String name = str(obj, "name");
+        ctx.registerHandler("drone.spawn", AccessMode.ADMIN_OP, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            int dim = JsonParams.intVal(obj, "dim", 0);
+            double x = JsonParams.doubleVal(obj, "x", 0.0D);
+            double y = JsonParams.doubleVal(obj, "y", 65.0D);
+            double z = JsonParams.doubleVal(obj, "z", 0.0D);
+            int tier = JsonParams.intVal(obj, "tier", 1);
+            String vehicleClass = JsonParams.str(obj, "vehicleClass");
+            String name = JsonParams.str(obj, "name");
             return coordinator.handleSpawnDrone(user, op, dim, x, y, z, tier, vehicleClass, name);
         });
 
-        ctx.registerHandler("vehicle.drive", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String droneId = str(obj, "droneId");
-            double throttle = dblVal(obj, "throttle", 0.0D);
-            double steer = dblVal(obj, "steer", 0.0D);
-            Boolean brk = optBool(obj, "brake");
-            return coordinator.handleDirectDrive(sid, user, op, droneId, throttle, steer, brk != null && brk.booleanValue());
+        ctx.registerHandler("vehicle.drive", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            String droneId = JsonParams.str(obj, "droneId");
+            double throttle = JsonParams.doubleVal(obj, "throttle", 0.0D);
+            double steer = JsonParams.doubleVal(obj, "steer", 0.0D);
+            boolean brk = JsonParams.boolVal(obj, "brake", false);
+            return coordinator.handleDirectDrive(sid, user, op, droneId, throttle, steer, brk);
         });
 
-        ctx.registerHandler("drone.command", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
+        ctx.registerHandler("drone.command", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
             List<String> ids = parseStringList(obj.get("droneIds"));
             if (ids.isEmpty()) {
-                String single = str(obj, "droneId");
-                if (single != null && !single.isEmpty()) ids.add(single);
+                String single = JsonParams.str(obj, "droneId");
+                if (single != null && !single.trim().isEmpty()) ids.add(single.trim());
             }
-            String action = str(obj, "action");
-            Double tx = optDbl(obj, "x");
-            Double ty = optDbl(obj, "y");
-            Double tz = optDbl(obj, "z");
+            String action = JsonParams.str(obj, "action");
+            Double tx = JsonParams.optDouble(obj, "x");
+            Double ty = JsonParams.optDouble(obj, "y");
+            Double tz = JsonParams.optDouble(obj, "z");
             List<DroneWaypoint> waypoints = parseWaypoints(obj.get("waypoints"));
             return coordinator.handleCommand(sid, user, op, ids, action, tx, ty, tz, waypoints);
         });
 
-        ctx.registerHandler("drone.rename", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            return coordinator.handleRename(user, op, str(obj, "droneId"), str(obj, "name"));
+        ctx.registerHandler("drone.rename", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            return coordinator.handleRename(sid, user, op, JsonParams.str(obj, "droneId"), JsonParams.str(obj, "name"));
         });
 
-        ctx.registerHandler("settings.get", (sid, user, op, payload) -> coordinator.handleSettingsGet());
+        ctx.registerHandler("settings.get", AccessMode.READ_ONLY, (sid, user, op, payload) -> coordinator.handleSettingsGet());
 
-        ctx.registerHandler("settings.set", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
+        ctx.registerHandler("settings.set", AccessMode.ADMIN_OP, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
             return coordinator.handleSettingsSet(
                 op,
-                optInt(obj, "maxDronesPerPlayer"),
-                optInt(obj, "maxDronesGlobal"),
-                optInt(obj, "maxMobileRadius"),
-                optInt(obj, "maxCommandDistance"),
-                optBool(obj, "infiniteEnergy"));
+                JsonParams.optInt(obj, "maxDronesPerPlayer"),
+                JsonParams.optInt(obj, "maxDronesGlobal"),
+                JsonParams.optInt(obj, "maxMobileRadius"),
+                JsonParams.optInt(obj, "maxCommandDistance"),
+                JsonParams.optBool(obj, "infiniteEnergy"));
         });
 
         coordinator.start();
@@ -226,7 +228,7 @@ public final class VehicleExtension implements GridDeckExtension {
                 "serverOnlyMode 已跳过自定义载具实体注册，无法调度实体载具"));
         });
 
-        ctx.contracts().provide("ops.refresh", 1, ExecutionMode.MAIN_THREAD, payload -> {
+        ctx.contracts().provide("ops.refresh", 1, ExecutionMode.ASYNC, payload -> {
             ctx.recordCacheCount("vehicles", 0);
             Map<String, Object> m = new LinkedHashMap<String, Object>();
             m.put("vehicles", Integer.valueOf(0));
@@ -234,18 +236,18 @@ public final class VehicleExtension implements GridDeckExtension {
             return CompletableFuture.completedFuture(ContractResult.ok(m));
         });
 
-        ctx.registerHandler("fleet.list", (sid, user, op, payload) -> emptyServerOnlyFleet());
-        ctx.registerHandler("drone.spawn", (sid, user, op, payload) -> serverOnlyWriteRejected());
-        ctx.registerHandler("vehicle.drive", (sid, user, op, payload) -> serverOnlyWriteRejected());
-        ctx.registerHandler("drone.command", (sid, user, op, payload) -> serverOnlyWriteRejected());
-        ctx.registerHandler("drone.rename", (sid, user, op, payload) -> serverOnlyWriteRejected());
-        ctx.registerHandler("settings.get", (sid, user, op, payload) -> {
+        ctx.registerHandler("fleet.list", AccessMode.READ_ONLY, (sid, user, op, payload) -> emptyServerOnlyFleet());
+        ctx.registerHandler("drone.spawn", AccessMode.ADMIN_OP, (sid, user, op, payload) -> serverOnlyWriteRejected());
+        ctx.registerHandler("vehicle.drive", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> serverOnlyWriteRejected());
+        ctx.registerHandler("drone.command", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> serverOnlyWriteRejected());
+        ctx.registerHandler("drone.rename", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> serverOnlyWriteRejected());
+        ctx.registerHandler("settings.get", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
             Map<String, Object> m = new LinkedHashMap<String, Object>();
             m.put("serverOnlyMode", Boolean.TRUE);
             m.put("degraded", Boolean.TRUE);
             return m;
         });
-        ctx.registerHandler("settings.set", (sid, user, op, payload) -> serverOnlyWriteRejected());
+        ctx.registerHandler("settings.set", AccessMode.ADMIN_OP, (sid, user, op, payload) -> serverOnlyWriteRejected());
     }
 
     private static Map<String, Object> emptyServerOnlyFleet() {
@@ -313,42 +315,6 @@ public final class VehicleExtension implements GridDeckExtension {
         return caps;
     }
 
-    // ---- JSON helpers ----
-
-    private static JsonObject asObj(JsonElement el) {
-        return (el != null && el.isJsonObject()) ? el.getAsJsonObject() : new JsonObject();
-    }
-
-    private static String str(JsonObject obj, String key) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) return null;
-        return obj.get(key).getAsString();
-    }
-
-    private static int intVal(JsonObject obj, String key, int def) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) return def;
-        try { return obj.get(key).getAsInt(); } catch (Exception e) { return def; }
-    }
-
-    private static double dblVal(JsonObject obj, String key, double def) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) return def;
-        try { return obj.get(key).getAsDouble(); } catch (Exception e) { return def; }
-    }
-
-    private static Integer optInt(JsonObject obj, String key) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) return null;
-        try { return Integer.valueOf(obj.get(key).getAsInt()); } catch (Exception e) { return null; }
-    }
-
-    private static Double optDbl(JsonObject obj, String key) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) return null;
-        try { return Double.valueOf(obj.get(key).getAsDouble()); } catch (Exception e) { return null; }
-    }
-
-    private static Boolean optBool(JsonObject obj, String key) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) return null;
-        try { return Boolean.valueOf(obj.get(key).getAsBoolean()); } catch (Exception e) { return null; }
-    }
-
     private static List<String> parseStringList(JsonElement el) {
         List<String> out = new ArrayList<String>();
         if (el == null || !el.isJsonArray()) return out;
@@ -369,14 +335,11 @@ public final class VehicleExtension implements GridDeckExtension {
         for (JsonElement item : arr) {
             if (item == null || !item.isJsonObject()) continue;
             JsonObject o = item.getAsJsonObject();
-            if (!o.has("x") || !o.has("y") || !o.has("z")) continue;
-            try {
-                out.add(new DroneWaypoint(
-                    o.get("x").getAsDouble(),
-                    o.get("y").getAsDouble(),
-                    o.get("z").getAsDouble(),
-                    str(o, "label")));
-            } catch (Exception ignored) {}
+            Double x = JsonParams.optDouble(o, "x");
+            Double y = JsonParams.optDouble(o, "y");
+            Double z = JsonParams.optDouble(o, "z");
+            if (x == null || y == null || z == null) continue;
+            out.add(new DroneWaypoint(x.doubleValue(), y.doubleValue(), z.doubleValue(), JsonParams.str(o, "label")));
         }
         return out;
     }

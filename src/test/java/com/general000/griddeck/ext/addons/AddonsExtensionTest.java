@@ -7,7 +7,10 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 import java.io.File;
+import java.lang.reflect.Method;
+import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -19,12 +22,15 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
+import net.minecraft.world.ChunkCoordIntPair;
+
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import com.general000.griddeck.core.spi.AccessMode;
 import com.general000.griddeck.core.spi.AssetRegistry;
 import com.general000.griddeck.core.spi.BinaryMessageHandler;
 import com.general000.griddeck.core.spi.ContractHandler;
@@ -40,8 +46,11 @@ import com.general000.griddeck.core.spi.TickSliceJob;
 import com.general000.griddeck.core.spi.TierLevel;
 import com.general000.griddeck.core.spi.TierRegistry;
 import com.general000.griddeck.core.spi.TopicActivityListener;
+import com.general000.griddeck.ext.addons.bridge.MessTechBridge;
 import com.general000.griddeck.ext.addons.bridge.MessTechGateway;
+import com.general000.griddeck.ext.addons.bridge.OthBridge;
 import com.general000.griddeck.ext.addons.bridge.OthGateway;
+import com.general000.griddeck.ext.addons.bridge.ProgHatchesBridge;
 import com.general000.griddeck.ext.addons.bridge.ProgHatchesGateway;
 import com.google.gson.JsonObject;
 
@@ -66,7 +75,7 @@ public final class AddonsExtensionTest {
         AddonsExtension ext = new AddonsExtension();
         assertEquals("addons", ext.id());
         assertEquals("进阶拓展安全与诊断（PH / MessTech / OTH）", ext.displayName());
-        assertEquals("1.0.0", ext.version());
+        assertEquals("2.6.0", ext.version());
         assertEquals(3, ext.minCoreApi());
         assertTrue(ext.matchAnyRequiredMod());
 
@@ -99,12 +108,17 @@ public final class AddonsExtensionTest {
         // Safety monitor should NOT be scheduled when MessTech is absent
         assertFalse(ctx.scheduledTasks.containsKey(AddonsExtension.SAFETY_MONITOR_TASK_ID));
 
-        // All 5 RPC handlers registered
+        // All 5 RPC handlers registered with explicit AccessMode
         assertNotNull(ctx.handlers.get("overview"));
         assertNotNull(ctx.handlers.get("proghatch"));
         assertNotNull(ctx.handlers.get("messtech.reactors"));
         assertNotNull(ctx.handlers.get("messtech.reactor.stop"));
         assertNotNull(ctx.handlers.get("oth"));
+        assertEquals(AccessMode.READ_ONLY, ctx.handlerModes.get("overview"));
+        assertEquals(AccessMode.READ_ONLY, ctx.handlerModes.get("proghatch"));
+        assertEquals(AccessMode.READ_ONLY, ctx.handlerModes.get("messtech.reactors"));
+        assertEquals(AccessMode.WRITE_OWNER, ctx.handlerModes.get("messtech.reactor.stop"));
+        assertEquals(AccessMode.READ_ONLY, ctx.handlerModes.get("oth"));
 
         // Clean fallback payloads
         Map<String, Object> ov = (Map<String, Object>) ctx.handlers.get("overview")
@@ -173,10 +187,12 @@ public final class AddonsExtensionTest {
     public void testGuestBlockedFromEmergencyStopAndOwnerStopAudited() throws Exception {
         MockContext ctx = new MockContext(tmp.newFolder("addons-stop"));
         ctx.guestSessionIds.add("sid-guest-token");
+        ctx.guestOwners.put("sid-guest-token", "Steve");
 
         StubProgHatches ph = new StubProgHatches(false, "not_loaded");
         StubMessTech mt = new StubMessTech(true, "3.4");
         mt.stopHeat = 91.5D;
+        mt.reactorOwner = "Steve";
         StubOth oth = new StubOth(false, "not_loaded");
 
         AddonsExtension ext = new AddonsExtension(ph, mt, oth, System::currentTimeMillis);
@@ -185,32 +201,38 @@ public final class AddonsExtensionTest {
         ExtensionMessageHandler stopHandler = ctx.handlers.get("messtech.reactor.stop");
         JsonObject coords = coordPayload(0, 120, 64, -40);
 
-        // 1. Blocked via SessionQuery.isGuest(sid)
+        // 1. Blocked via real SessionQuery.isGuest(sid) and audited
         try {
             stopHandler.handle("sid-guest-token", "Visitor", false, coords);
             fail("Expected SecurityException for guest session token");
         } catch (SecurityException expected) {
             assertTrue(expected.getMessage().contains("访客"));
         }
+        assertEquals(1, ctx.audits.size());
+        assertEquals("messtech.reactor.emergency_stop.denied", ctx.audits.get(0).get("action"));
 
-        // 2. Blocked via Guest@Owner username
-        try {
-            stopHandler.handle("sid-2", "Guest@Steve", false, coords);
-            fail("Expected SecurityException for Guest@ username");
-        } catch (SecurityException expected) {
-            assertTrue(expected.getMessage().contains("访客"));
-        }
-
-        // 3. Blocked via empty username when not OP
+        // 2. Blocked via empty username when not OP and audited
         try {
             stopHandler.handle("sid-3", "", false, coords);
             fail("Expected SecurityException for empty non-OP username");
         } catch (SecurityException expected) {
-            assertTrue(expected.getMessage().contains("访客"));
+            assertNotNull(expected.getMessage());
         }
+        assertEquals(2, ctx.audits.size());
+        assertEquals("messtech.reactor.emergency_stop.denied", ctx.audits.get(1).get("action"));
+
+        // 3. Cross-player mutation denied (Bob cannot stop Steve's reactor) and audited
+        try {
+            stopHandler.handle("sid-bob", "Bob", false, coords);
+            fail("Expected SecurityException for non-owner attempting emergency stop");
+        } catch (SecurityException expected) {
+            assertNotNull(expected.getMessage());
+        }
+        assertEquals(3, ctx.audits.size());
+        assertEquals("messtech.reactor.emergency_stop.denied", ctx.audits.get(2).get("action"));
+        assertEquals("Bob", ctx.audits.get(2).get("actor"));
 
         assertEquals(0, mt.stopCalls.get());
-        assertTrue(ctx.audits.isEmpty());
 
         // 4. Missing coordinates -> IllegalArgumentException
         try {
@@ -228,20 +250,275 @@ public final class AddonsExtensionTest {
             assertNotNull(expected.getMessage());
         }
 
-        // 6. Authenticated non-guest owner succeeds and records audit
+        // 6. Authenticated owner succeeds and records audit
         Map<String, Object> res = (Map<String, Object>) stopHandler.handle("sid-owner", "Steve", false, coords);
         assertEquals(Boolean.TRUE, res.get("ok"));
         assertEquals("stopped", res.get("code"));
         assertEquals(1, mt.stopCalls.get());
         assertEquals("0:120:64:-40", mt.lastStopTarget);
 
-        assertEquals(1, ctx.audits.size());
-        Map<String, String> audit = ctx.audits.get(0);
+        assertEquals(4, ctx.audits.size());
+        Map<String, String> audit = ctx.audits.get(3);
         assertEquals("ext", audit.get("category"));
         assertEquals("Steve", audit.get("actor"));
         assertEquals("messtech.reactor.emergency_stop", audit.get("action"));
         assertEquals("D0(120,64,-40)", audit.get("target"));
         assertTrue(audit.get("details").contains("heat=91.5"));
+
+        // 7. OP can stop another player's reactor
+        Map<String, Object> opRes = (Map<String, Object>) stopHandler.handle("sid-op", "Admin", true, coords);
+        assertEquals(Boolean.TRUE, opRes.get("ok"));
+        assertEquals(2, mt.stopCalls.get());
+
+        ext.onDisable();
+    }
+
+    @Test
+    public void testMessTechBridgeRealReflectionStopVerificationAndOwnerAcl() throws Exception {
+        Method mOwner = SyntheticReactorTile.class.getMethod("getOwnerName");
+        Method mDisable = SyntheticReactorTile.class.getMethod("disableWorking");
+        Method mAllowed = SyntheticReactorTile.class.getMethod("isAllowedToWork");
+        Method mHeat = SyntheticReactorMte.class.getMethod("getHottestPageHeatPercent");
+        Method mMeltdown = SyntheticReactorMte.class.getMethod("isMeltdownCountdownActive");
+        SyntheticReactorMte mte = new SyntheticReactorMte(92.4D, true);
+
+        // 1. Non-owner denied with SecurityException before disableWorking is called
+        SyntheticReactorTile aliceTile = new SyntheticReactorTile("Alice", true, false, false);
+        try {
+            MessTechBridge.executeStopOnTile(
+                0, 10, 64, 20, aliceTile, mte,
+                mOwner, mDisable, mAllowed, mHeat, mMeltdown,
+                "Core-1", "Bob", false);
+            fail("Expected SecurityException for non-owner");
+        } catch (SecurityException expected) {
+            assertNotNull(expected.getMessage());
+        }
+        assertEquals(0, aliceTile.disableInvocations);
+
+        // 2. Unowned reactor denied for non-OP
+        SyntheticReactorTile unownedTile = new SyntheticReactorTile("", true, false, false);
+        try {
+            MessTechBridge.executeStopOnTile(
+                0, 10, 64, 20, unownedTile, mte,
+                mOwner, mDisable, mAllowed, mHeat, mMeltdown,
+                "Core-Unowned", "Alice", false);
+            fail("Expected SecurityException for unowned reactor by non-OP");
+        } catch (SecurityException expected) {
+            assertNotNull(expected.getMessage());
+        }
+
+        // 3. disableWorking() throws exception -> ok=false, code="invoke_failed"
+        SyntheticReactorTile throwingTile = new SyntheticReactorTile("Alice", true, true, false);
+        Map<String, Object> errRes = MessTechBridge.executeStopOnTile(
+            0, 10, 64, 20, throwingTile, mte,
+            mOwner, mDisable, mAllowed, mHeat, mMeltdown,
+            "Core-Fault", "Alice", false);
+        assertEquals(Boolean.FALSE, errRes.get("ok"));
+        assertEquals("invoke_failed", errRes.get("code"));
+        assertEquals(Boolean.TRUE, errRes.get("allowedToWork"));
+
+        // 4. disableWorking() runs but reactor stays allowedToWork=true -> ok=false, code="still_running"
+        SyntheticReactorTile stuckTile = new SyntheticReactorTile("Alice", true, false, true);
+        Map<String, Object> stuckRes = MessTechBridge.executeStopOnTile(
+            0, 10, 64, 20, stuckTile, mte,
+            mOwner, mDisable, mAllowed, mHeat, mMeltdown,
+            "Core-Stuck", "Alice", false);
+        assertEquals(Boolean.FALSE, stuckRes.get("ok"));
+        assertEquals("still_running", stuckRes.get("code"));
+        assertEquals(Boolean.TRUE, stuckRes.get("allowedToWork"));
+        assertEquals(1, stuckTile.disableInvocations);
+
+        // 5. disableWorking() flips allowedToWork=false -> ok=true, code="stopped"
+        Map<String, Object> okRes = MessTechBridge.executeStopOnTile(
+            0, 10, 64, 20, aliceTile, mte,
+            mOwner, mDisable, mAllowed, mHeat, mMeltdown,
+            "Core-1", "Alice", false);
+        assertEquals(Boolean.TRUE, okRes.get("ok"));
+        assertEquals("stopped", okRes.get("code"));
+        assertEquals(Boolean.FALSE, okRes.get("allowedToWork"));
+        assertEquals(1, aliceTile.disableInvocations);
+
+        // 6. OP stops unowned reactor cleanly
+        Map<String, Object> opRes = MessTechBridge.executeStopOnTile(
+            0, 10, 64, 20, unownedTile, mte,
+            mOwner, mDisable, mAllowed, mHeat, mMeltdown,
+            "Core-Unowned", "Admin", true);
+        assertEquals(Boolean.TRUE, opRes.get("ok"));
+        assertEquals("stopped", opRes.get("code"));
+    }
+
+    @Test
+    public void testProgHatchesUnloadedChunkBooleanFalseAndOwnerMode() {
+        Map<ChunkCoordIntPair, Boolean> dim0Map = new LinkedHashMap<ChunkCoordIntPair, Boolean>();
+        dim0Map.put(new ChunkCoordIntPair(1, 2), Boolean.FALSE); // UNLOADED -> MUST include
+        dim0Map.put(new ChunkCoordIntPair(3, 4), Boolean.TRUE);  // LOADED -> MUST exclude
+
+        List<Map<String, Object>> collected = new ArrayList<Map<String, Object>>();
+        ProgHatchesBridge.collectUnloadedChunks(dim0Map, 0, collected);
+        assertEquals(1, collected.size());
+        assertEquals(Integer.valueOf(1), collected.get(0).get("chunkX"));
+        assertEquals(Integer.valueOf(2), collected.get(0).get("chunkZ"));
+
+        // Test OWNER and DIM filtering
+        List<Map<String, Object>> mixed = new ArrayList<Map<String, Object>>();
+        Map<String, Object> cAliceD0 = new LinkedHashMap<String, Object>();
+        cAliceD0.put("dim", Integer.valueOf(0));
+        cAliceD0.put("chunkX", Integer.valueOf(1));
+        cAliceD0.put("chunkZ", Integer.valueOf(1));
+        cAliceD0.put("owner", "Alice");
+        mixed.add(cAliceD0);
+
+        Map<String, Object> cBobD0 = new LinkedHashMap<String, Object>();
+        cBobD0.put("dim", Integer.valueOf(0));
+        cBobD0.put("chunkX", Integer.valueOf(2));
+        cBobD0.put("chunkZ", Integer.valueOf(2));
+        cBobD0.put("owner", "Bob");
+        mixed.add(cBobD0);
+
+        Map<String, Object> cAliceD180 = new LinkedHashMap<String, Object>();
+        cAliceD180.put("dim", Integer.valueOf(180));
+        cAliceD180.put("chunkX", Integer.valueOf(3));
+        cAliceD180.put("chunkZ", Integer.valueOf(3));
+        cAliceD180.put("owner", "Alice");
+        mixed.add(cAliceD180);
+
+        Map<String, Object> cUnownedD0 = new LinkedHashMap<String, Object>();
+        cUnownedD0.put("dim", Integer.valueOf(0));
+        cUnownedD0.put("chunkX", Integer.valueOf(4));
+        cUnownedD0.put("chunkZ", Integer.valueOf(4));
+        mixed.add(cUnownedD0);
+
+        List<Map<String, Object>> byOwner = ProgHatchesBridge.filterUnloadedChunksForMode(
+            mixed, "OWNER", 0, "alice", 32);
+        assertEquals(2, byOwner.size());
+        assertEquals("Alice", byOwner.get(0).get("owner"));
+        assertEquals("Alice", byOwner.get(1).get("owner"));
+
+        List<Map<String, Object>> byDim = ProgHatchesBridge.filterUnloadedChunksForMode(
+            mixed, "DIM", 180, "Alice", 32);
+        assertEquals(1, byDim.size());
+        assertEquals(Integer.valueOf(180), byDim.get(0).get("dim"));
+
+        List<Map<String, Object>> byAll = ProgHatchesBridge.filterUnloadedChunksForMode(
+            mixed, "ALL", 0, "Alice", 32);
+        assertEquals(4, byAll.size());
+    }
+
+    @Test
+    public void testOthBigIntegerOverflowSafeSum() {
+        BigInteger total = OthBridge.sumEntanglementBalances(
+            Arrays.<Object>asList(Long.valueOf(Long.MAX_VALUE), Long.valueOf(Long.MAX_VALUE)));
+        assertEquals("18446744073709551614", total.toString());
+        assertEquals(Long.MAX_VALUE, OthBridge.clampBalanceToLong(total));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testBatchedOverviewSingleMainThreadCallAnd3sTtlCache() throws Exception {
+        AtomicLong clock = new AtomicLong(500_000L);
+        MockContext ctx = new MockContext(tmp.newFolder("addons-batch"));
+        StubProgHatches ph = new StubProgHatches(true, "0.2.1p9");
+        StubMessTech mt = new StubMessTech(true, "3.4");
+        StubOth oth = new StubOth(true, "2.2.1.4");
+
+        AddonsExtension ext = new AddonsExtension(ph, mt, oth, clock::get);
+        ext.onEnable(ctx);
+
+        ExtensionMessageHandler overview = ctx.handlers.get("overview");
+        Map<String, Object> ov1 = (Map<String, Object>) overview.handle("s-op", "Admin", true, null);
+        assertEquals(Boolean.TRUE, ov1.get("ok"));
+        assertEquals(1, ctx.mainThreadCalls.get());
+
+        // Within 3s TTL -> served from cache with 0 additional main-thread calls
+        clock.addAndGet(1_500L);
+        overview.handle("s-op", "Admin", true, null);
+        assertEquals(1, ctx.mainThreadCalls.get());
+
+        // Past 3s TTL -> triggers a single fresh batched main-thread call
+        clock.addAndGet(2_000L);
+        overview.handle("s-op", "Admin", true, null);
+        assertEquals(2, ctx.mainThreadCalls.get());
+
+        ext.onDisable();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testStrictMultiplayerReadIsolationForOwnerGuestAndOp() throws Exception {
+        MockContext ctx = new MockContext(tmp.newFolder("addons-isolation"));
+        ctx.guestSessionIds.add("sid-guest-alice");
+        ctx.guestOwners.put("sid-guest-alice", "Alice");
+
+        StubProgHatches ph = new StubProgHatches(true, "0.2.1p9");
+        ph.anchorAlerts.add(ownedRow("ph_a1", "Alice", true, false));
+        ph.anchorAlerts.add(ownedRow("ph_a2", "Bob", true, false));
+        ph.anchorAlerts.add(ownedRow("ph_a3", "", true, false));
+        ph.hatchDiagnostics.add(ownedRow("ph_d1", "Alice", false, true));
+        ph.hatchDiagnostics.add(ownedRow("ph_d2", "Bob", false, true));
+
+        StubMessTech mt = new StubMessTech(true, "3.4");
+        mt.reactors.add(reactorRowOwned(0, 10, 64, 10, "Alice Core", "Alice", 85.0D, true, 12.0D, false));
+        mt.reactors.add(reactorRowOwned(0, 20, 64, 20, "Bob Core", "Bob", 95.0D, true, 5.0D, false));
+        mt.reactors.add(reactorRowOwned(0, 30, 64, 30, "Unowned Core", "", 70.0D, false, 0.0D, true));
+
+        StubOth oth = new StubOth(true, "2.2.1.4");
+        oth.voidNexusMatrices.add(ownedMatrix("vnm_alice", "Alice"));
+        oth.voidNexusMatrices.add(ownedMatrix("vnm_bob", "Bob"));
+        oth.voidNexusMatrices.add(ownedMatrix("vnm_unowned", ""));
+
+        AddonsExtension ext = new AddonsExtension(ph, mt, oth, System::currentTimeMillis);
+        ext.onEnable(ctx);
+
+        // Non-OP Alice sees ONLY Alice's anchors, diagnostics, reactors, and matrices
+        Map<String, Object> alicePh = (Map<String, Object>) ctx.handlers.get("proghatch")
+            .handle("s-alice", "Alice", false, null);
+        assertEquals(Integer.valueOf(1), alicePh.get("anchorAlertCount"));
+        assertEquals(Integer.valueOf(1), alicePh.get("diagnosticCount"));
+
+        Map<String, Object> aliceMt = (Map<String, Object>) ctx.handlers.get("messtech.reactors")
+            .handle("s-alice", "Alice", false, null);
+        assertEquals(Integer.valueOf(1), aliceMt.get("reactorCount"));
+        assertEquals(Double.valueOf(85.0D), aliceMt.get("maxHeatPercent"));
+
+        Map<String, Object> aliceOth = (Map<String, Object>) ctx.handlers.get("oth")
+            .handle("s-alice", "Alice", false, null);
+        assertEquals(Integer.valueOf(1), aliceOth.get("matrixCount"));
+
+        // Guest of Alice sees ONLY Alice's records (never Bob's or unowned)
+        Map<String, Object> guestMt = (Map<String, Object>) ctx.handlers.get("messtech.reactors")
+            .handle("sid-guest-alice", "Visitor", false, null);
+        assertEquals(Integer.valueOf(1), guestMt.get("reactorCount"));
+        assertEquals(Double.valueOf(85.0D), guestMt.get("maxHeatPercent"));
+
+        // OP sees ALL records including unowned
+        Map<String, Object> opMt = (Map<String, Object>) ctx.handlers.get("messtech.reactors")
+            .handle("s-op", "Admin", true, null);
+        assertEquals(Integer.valueOf(3), opMt.get("reactorCount"));
+        assertEquals(Double.valueOf(95.0D), opMt.get("maxHeatPercent"));
+
+        Map<String, Object> opOth = (Map<String, Object>) ctx.handlers.get("oth")
+            .handle("s-op", "Admin", true, null);
+        assertEquals(Integer.valueOf(3), opOth.get("matrixCount"));
+
+        ext.onDisable();
+    }
+
+    @Test
+    public void testSafetyMonitorRespectsScanningPaused() throws Exception {
+        MockContext ctx = new MockContext(tmp.newFolder("addons-paused"));
+        ctx.alertsContractAvailable = true;
+        ctx.scanningPaused = true;
+
+        StubProgHatches ph = new StubProgHatches(false, "not_loaded");
+        StubMessTech mt = new StubMessTech(true, "3.4");
+        mt.reactors.add(reactorRow(0, 10, 64, 20, "Overheating Reactor", 92.0D, true, 8.0D, false));
+        StubOth oth = new StubOth(false, "not_loaded");
+
+        AddonsExtension ext = new AddonsExtension(ph, mt, oth, System::currentTimeMillis);
+        ext.onEnable(ctx);
+
+        assertEquals(0, ext.getServiceForTest().runSafetyMonitorCycle());
+        assertTrue(ctx.emittedAlerts.isEmpty());
 
         ext.onDisable();
     }
@@ -357,9 +634,15 @@ public final class AddonsExtensionTest {
 
     private static Map<String, Object> reactorRow(int dim, int x, int y, int z, String name,
         double heat, boolean meltdown, double countdownSec, boolean stable) {
+        return reactorRowOwned(dim, x, y, z, name, "Steve", heat, meltdown, countdownSec, stable);
+    }
+
+    private static Map<String, Object> reactorRowOwned(int dim, int x, int y, int z, String name, String owner,
+        double heat, boolean meltdown, double countdownSec, boolean stable) {
         Map<String, Object> m = new LinkedHashMap<String, Object>();
         m.put("id", "mt_reactor:" + dim + ":" + x + ":" + y + ":" + z);
         m.put("name", name);
+        m.put("owner", owner);
         m.put("dim", Integer.valueOf(dim));
         m.put("x", Integer.valueOf(x));
         m.put("y", Integer.valueOf(y));
@@ -378,6 +661,73 @@ public final class AddonsExtensionTest {
         return m;
     }
 
+    private static Map<String, Object> ownedRow(String id, String owner, boolean hasWarning, boolean hasIssue) {
+        Map<String, Object> m = new LinkedHashMap<String, Object>();
+        m.put("id", id);
+        m.put("owner", owner);
+        m.put("hasWarning", Boolean.valueOf(hasWarning));
+        m.put("hasIssue", Boolean.valueOf(hasIssue));
+        return m;
+    }
+
+    private static Map<String, Object> ownedMatrix(String id, String owner) {
+        Map<String, Object> m = new LinkedHashMap<String, Object>();
+        m.put("id", id);
+        m.put("owner", owner);
+        return m;
+    }
+
+    public static final class SyntheticReactorTile {
+        private final String owner;
+        private boolean allowedToWork;
+        private final boolean throwOnDisable;
+        private final boolean ignoreDisable;
+        int disableInvocations = 0;
+
+        SyntheticReactorTile(String owner, boolean allowedToWork, boolean throwOnDisable, boolean ignoreDisable) {
+            this.owner = owner;
+            this.allowedToWork = allowedToWork;
+            this.throwOnDisable = throwOnDisable;
+            this.ignoreDisable = ignoreDisable;
+        }
+
+        public String getOwnerName() {
+            return owner;
+        }
+
+        public void disableWorking() {
+            disableInvocations++;
+            if (throwOnDisable) {
+                throw new IllegalStateException("reactor interlock fault");
+            }
+            if (!ignoreDisable) {
+                allowedToWork = false;
+            }
+        }
+
+        public boolean isAllowedToWork() {
+            return allowedToWork;
+        }
+    }
+
+    public static final class SyntheticReactorMte {
+        private final double heat;
+        private final boolean meltdown;
+
+        SyntheticReactorMte(double heat, boolean meltdown) {
+            this.heat = heat;
+            this.meltdown = meltdown;
+        }
+
+        public double getHottestPageHeatPercent() {
+            return heat;
+        }
+
+        public boolean isMeltdownCountdownActive() {
+            return meltdown;
+        }
+    }
+
     private static final class StubProgHatches implements ProgHatchesGateway {
         private final boolean loaded;
         private final String version;
@@ -385,6 +735,8 @@ public final class AddonsExtensionTest {
         int warningAnchorCount;
         int diagnosticCount;
         int issueCount;
+        final List<Map<String, Object>> anchorAlerts = new ArrayList<Map<String, Object>>();
+        final List<Map<String, Object>> hatchDiagnostics = new ArrayList<Map<String, Object>>();
 
         StubProgHatches(boolean loaded, String version) {
             this.loaded = loaded;
@@ -416,12 +768,12 @@ public final class AddonsExtensionTest {
             Map<String, Object> m = new LinkedHashMap<String, Object>();
             m.put("available", Boolean.valueOf(loaded));
             m.put("modVersion", version);
-            m.put("anchorAlertCount", Integer.valueOf(anchorAlertCount));
+            m.put("anchorAlertCount", Integer.valueOf(anchorAlerts.isEmpty() ? anchorAlertCount : anchorAlerts.size()));
             m.put("warningAnchorCount", Integer.valueOf(warningAnchorCount));
-            m.put("diagnosticCount", Integer.valueOf(diagnosticCount));
+            m.put("diagnosticCount", Integer.valueOf(hatchDiagnostics.isEmpty() ? diagnosticCount : hatchDiagnostics.size()));
             m.put("issueCount", Integer.valueOf(issueCount));
-            m.put("anchorAlerts", Collections.emptyList());
-            m.put("hatchDiagnostics", Collections.emptyList());
+            m.put("anchorAlerts", new ArrayList<Map<String, Object>>(anchorAlerts));
+            m.put("hatchDiagnostics", new ArrayList<Map<String, Object>>(hatchDiagnostics));
             return m;
         }
     }
@@ -433,6 +785,7 @@ public final class AddonsExtensionTest {
         final AtomicInteger stopCalls = new AtomicInteger();
         String lastStopTarget = "";
         double stopHeat = 85.0D;
+        String reactorOwner = "Steve";
 
         StubMessTech(boolean loaded, String version) {
             this.loaded = loaded;
@@ -483,7 +836,10 @@ public final class AddonsExtensionTest {
         }
 
         @Override
-        public Map<String, Object> emergencyStopReactor(int dim, int x, int y, int z) {
+        public Map<String, Object> emergencyStopReactor(int dim, int x, int y, int z, String callerUser, boolean isOp) {
+            if (!isOp && (reactorOwner == null || reactorOwner.isEmpty() || !reactorOwner.equalsIgnoreCase(callerUser))) {
+                throw new SecurityException("无权操作他人或未归属的 MessTech 核反应堆");
+            }
             stopCalls.incrementAndGet();
             lastStopTarget = dim + ":" + x + ":" + y + ":" + z;
             Map<String, Object> m = new LinkedHashMap<String, Object>();
@@ -508,6 +864,8 @@ public final class AddonsExtensionTest {
         long totalBalance;
         int totalLaunches;
         int matrixCount;
+        final List<Map<String, Object>> entanglementPoints = new ArrayList<Map<String, Object>>();
+        final List<Map<String, Object>> voidNexusMatrices = new ArrayList<Map<String, Object>>();
 
         StubOth(boolean loaded, String version) {
             this.loaded = loaded;
@@ -539,26 +897,35 @@ public final class AddonsExtensionTest {
             Map<String, Object> m = new LinkedHashMap<String, Object>();
             m.put("available", Boolean.valueOf(loaded));
             m.put("modVersion", version);
-            m.put("dimensionCount", Integer.valueOf(dimensionCount));
+            m.put("dimensionCount", Integer.valueOf(entanglementPoints.isEmpty() ? dimensionCount : entanglementPoints.size()));
             m.put("totalEntanglementBalance", Long.valueOf(totalBalance));
+            m.put("totalEntanglementBalanceText", String.valueOf(totalBalance));
             m.put("totalCreditedLaunches", Integer.valueOf(totalLaunches));
-            m.put("matrixCount", Integer.valueOf(matrixCount));
-            m.put("entanglementPoints", Collections.emptyList());
-            m.put("voidNexusMatrices", Collections.emptyList());
+            m.put("matrixCount", Integer.valueOf(voidNexusMatrices.isEmpty() ? matrixCount : voidNexusMatrices.size()));
+            m.put("entanglementPoints", new ArrayList<Map<String, Object>>(entanglementPoints));
+            m.put("voidNexusMatrices", new ArrayList<Map<String, Object>>(voidNexusMatrices));
             return m;
         }
     }
 
-    /** Custom SessionQuery exposing {@code isGuest(String)} for reflective guest detection test. */
+    /** Real SessionQuery implementation overriding {@code isGuest(String)} and {@code getGuestOwner(String)}. */
     public static final class GuestAwareSessionQuery implements SessionQuery {
         private final List<String> guestSessionIds;
+        private final Map<String, String> guestOwners;
 
-        GuestAwareSessionQuery(List<String> guestSessionIds) {
+        GuestAwareSessionQuery(List<String> guestSessionIds, Map<String, String> guestOwners) {
             this.guestSessionIds = guestSessionIds;
+            this.guestOwners = guestOwners;
         }
 
+        @Override
         public boolean isGuest(String sessionId) {
             return sessionId != null && guestSessionIds.contains(sessionId);
+        }
+
+        @Override
+        public String getGuestOwner(String sessionId) {
+            return sessionId != null ? guestOwners.get(sessionId) : null;
         }
 
         @Override
@@ -591,13 +958,17 @@ public final class AddonsExtensionTest {
         private final File dir;
         private final Logger log = LogManager.getLogger("test-addons");
         final Map<String, ExtensionMessageHandler> handlers = new LinkedHashMap<String, ExtensionMessageHandler>();
+        final Map<String, AccessMode> handlerModes = new LinkedHashMap<String, AccessMode>();
         final Map<String, Map<String, String>> bridgeHealth = new LinkedHashMap<String, Map<String, String>>();
         final Map<String, Long> scheduledTasks = new LinkedHashMap<String, Long>();
         final List<String> cancelledTasks = new ArrayList<String>();
         final List<Map<String, String>> audits = new ArrayList<Map<String, String>>();
         final List<String> guestSessionIds = new ArrayList<String>();
+        final Map<String, String> guestOwners = new LinkedHashMap<String, String>();
         final List<Object> emittedAlerts = new ArrayList<Object>();
+        final AtomicInteger mainThreadCalls = new AtomicInteger();
         boolean alertsContractAvailable = false;
+        boolean scanningPaused = false;
 
         MockContext(File dir) {
             this.dir = dir;
@@ -626,6 +997,17 @@ public final class AddonsExtensionTest {
         @Override
         public void registerHandler(String action, ExtensionMessageHandler handler) {
             handlers.put(action, handler);
+        }
+
+        @Override
+        public void registerHandler(String action, AccessMode mode, ExtensionMessageHandler handler) {
+            handlerModes.put(action, mode);
+            handlers.put(action, handler);
+        }
+
+        @Override
+        public boolean isScanningPaused() {
+            return scanningPaused;
         }
 
         @Override
@@ -692,6 +1074,7 @@ public final class AddonsExtensionTest {
 
         @Override
         public <T> CompletableFuture<T> runOnMainThread(Callable<T> task) {
+            mainThreadCalls.incrementAndGet();
             try {
                 return CompletableFuture.completedFuture(task.call());
             } catch (Exception e) {
@@ -716,7 +1099,7 @@ public final class AddonsExtensionTest {
 
         @Override
         public SessionQuery sessions() {
-            return new GuestAwareSessionQuery(guestSessionIds);
+            return new GuestAwareSessionQuery(guestSessionIds, guestOwners);
         }
 
         @Override

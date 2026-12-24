@@ -1,6 +1,9 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { formatCompact } from '../../core/format';
 import { socket } from '../../core/GridDeckSocket';
 import { PanelProps } from '../../core/panelRegistry';
+import { asArr, asNum, asRec, asStr } from '../../core/parse';
+import { usePolling } from '../../core/usePolling';
 import { Icon } from '../../shell/icons';
 import { matchesSearch } from '../ae/pinyin';
 import { formatCompactCount } from '../ae/format';
@@ -59,27 +62,6 @@ const MAINT_TOOLS: Array<{ key: string; aliases: string[]; zh: string; en: strin
   { key: 'soldering', aliases: ['soldering', 'soldering_iron', 'msolderingtool'], zh: '电烙铁', en: 'Soldering', icon: '⚡' },
   { key: 'crowbar', aliases: ['crowbar', 'mcrowbar'], zh: '撬棍', en: 'Crowbar', icon: '🪝' }
 ];
-
-function asRec(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
-}
-
-function asArr(v: unknown): unknown[] {
-  return Array.isArray(v) ? v : [];
-}
-
-function asStr(v: unknown, def = ''): string {
-  return v === null || v === undefined ? def : String(v);
-}
-
-function asNum(v: unknown, def = 0): number {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (typeof v === 'string' && v.trim() !== '') {
-    const n = Number(v);
-    if (Number.isFinite(n)) return n;
-  }
-  return def;
-}
 
 function parseStacks(raw: unknown, defaultUnit = ''): MachineStack[] {
   return asArr(raw).map((item) => {
@@ -216,11 +198,7 @@ function parseMachines(payload: unknown): { rows: GtMachineRow[]; summary: Machi
 function formatEut(v: number): string {
   if (!v) return '0 EU/t';
   const sign = v > 0 ? '+' : '-';
-  const abs = Math.abs(v);
-  if (abs >= 1e9) return `${sign}${(abs / 1e9).toFixed(2)}G EU/t`;
-  if (abs >= 1e6) return `${sign}${(abs / 1e6).toFixed(2)}M EU/t`;
-  if (abs >= 1e3) return `${sign}${(abs / 1e3).toFixed(1)}K EU/t`;
-  return `${sign}${Math.round(abs)} EU/t`;
+  return `${sign}${formatCompact(Math.abs(v))} EU/t`;
 }
 
 type StatusFilter = 'all' | 'running' | 'idle' | 'maintenance' | 'disabled';
@@ -252,8 +230,10 @@ export default function GtMachinesPanel({ hello, lang, browsingMode, onFocusInRt
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState('');
   const [err, setErr] = useState('');
+  const reqSeqRef = useRef(0);
 
   async function refresh(silent = false) {
+    const seq = ++reqSeqRef.current;
     if (!silent) setLoading(true);
     try {
       const backendStatus =
@@ -275,25 +255,29 @@ export default function GtMachinesPanel({ hello, lang, browsingMode, onFocusInRt
         },
         7000
       );
+      if (seq !== reqSeqRef.current) return;
       const parsed = parseMachines(res.payload);
       setMachines(parsed.rows);
       setSummary(parsed.summary);
       setErr('');
     } catch (e) {
-      setErr((e as Error).message);
+      if (seq === reqSeqRef.current) {
+        setErr((e as Error).message);
+      }
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && seq === reqSeqRef.current) setLoading(false);
     }
   }
 
   useEffect(() => {
-    const t = window.setTimeout(() => refresh(false), 120);
-    const interval = window.setInterval(() => refresh(true), 4000);
-    return () => {
-      window.clearTimeout(t);
-      window.clearInterval(interval);
-    };
+    const t = window.setTimeout(() => void refresh(false), 180);
+    return () => window.clearTimeout(t);
   }, [query, statusFilter, onlyMulti]);
+
+  usePolling(() => refresh(true), 4000, {
+    immediate: false,
+    socket
+  });
 
   const displayed = useMemo(() => {
     const filtered = machines.filter((m) => {
@@ -602,7 +586,7 @@ export default function GtMachinesPanel({ hello, lang, browsingMode, onFocusInRt
 
                       {isOpen && (
                         <tr key={`${m.id}-detail`}>
-                          <td colSpan={7} style="background:#08101e;padding:12px 16px">
+                          <td colSpan={7} style="background:var(--slot-bg);padding:12px 16px">
                             <div class="row" style="gap:16px;margin-bottom:10px;font-size:0.92rem">
                               <span>
                                 <span class="muted">{isEn ? 'Buffer EU: ' : '内部缓存: '}</span>

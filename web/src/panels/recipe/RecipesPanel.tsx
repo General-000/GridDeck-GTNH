@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { GameIcon } from '../../components/GameIcon';
+import { formatBytes, formatDateTime } from '../../core/format';
 import { socket } from '../../core/GridDeckSocket';
 import { PanelProps } from '../../core/panelRegistry';
+import { asArr, asBool, asNum, asRec, asStr } from '../../core/parse';
+import { usePolling } from '../../core/usePolling';
 import { Icon } from '../../shell/icons';
 import { formatCompactCount, formatExactCount } from '../ae/format';
 import { matchesSearch } from '../ae/pinyin';
@@ -140,31 +143,6 @@ const CORE_CAT_ORDER: Array<{ match: string; zh: string; en: string }> = [
   { match: 'polarizer', zh: '磁化机', en: 'Polarizer' }
 ];
 
-function asRec(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
-}
-
-function asArr(v: unknown): unknown[] {
-  return Array.isArray(v) ? v : [];
-}
-
-function asStr(v: unknown, def = ''): string {
-  return v === null || v === undefined ? def : String(v);
-}
-
-function asNum(v: unknown, def = 0): number {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (typeof v === 'string' && v.trim() !== '') {
-    const n = Number(v);
-    if (Number.isFinite(n)) return n;
-  }
-  return def;
-}
-
-function asBool(v: unknown, def = false): boolean {
-  return typeof v === 'boolean' ? v : def;
-}
-
 function hasCjk(s: string): boolean {
   return /[\u4e00-\u9fff]/.test(s);
 }
@@ -237,22 +215,6 @@ function formatDuration(ticks: number, isEn: boolean): string {
   const min = Math.floor(sec / 60);
   const rem = Math.round(sec % 60);
   return `${min}m${rem}s`;
-}
-
-function formatBytes(b: number): string {
-  if (!b || b <= 0) return '0 B';
-  if (b >= 1_048_576) return `${(b / 1_048_576).toFixed(2)} MB`;
-  if (b >= 1024) return `${(b / 1024).toFixed(1)} KB`;
-  return `${b} B`;
-}
-
-function formatTime(ts: number): string {
-  if (!ts) return '—';
-  try {
-    return new Date(ts).toLocaleString('zh-CN', { hour12: false });
-  } catch {
-    return String(ts);
-  }
 }
 
 function getCatalystBadge(stack: RecipeStack): string | null {
@@ -702,13 +664,11 @@ export default function RecipesPanel({
   }, []);
 
   // Poll server meta automatically while server is rebuilding index
-  useEffect(() => {
-    if (!serverMeta?.building) return;
-    const t = window.setInterval(() => {
-      refreshMeta();
-    }, 3000);
-    return () => window.clearInterval(t);
-  }, [serverMeta?.building]);
+  usePolling(refreshMeta, 3000, {
+    enabled: Boolean(serverMeta?.building),
+    immediate: false,
+    socket
+  });
 
   // Fetch AE stock hint for the currently focused NEI item when an AE bridge is connected
   useEffect(() => {
@@ -1640,7 +1600,7 @@ export default function RecipesPanel({
             )}
           </div>
           <div class="muted mono-sm" style="font-size:0.85rem;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
-            {localMeta?.syncedAt ? `${formatTime(localMeta.syncedAt)}` : isEn ? 'Not synced yet' : '尚未同步到本地'}
+            {localMeta?.syncedAt ? `${formatDateTime(localMeta.syncedAt)}` : isEn ? 'Not synced yet' : '尚未同步到本地'}
           </div>
         </div>
 
@@ -2411,7 +2371,13 @@ export default function RecipesPanel({
 
       {/* OP Confirm Server Cache Clear Modal */}
       {confirmClearServer && (
-        <div class="ae-modal-backdrop" onClick={() => setConfirmClearServer(false)}>
+        <div
+          class="ae-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={isEn ? 'Confirm Clear Server Recipe Cache' : '确认清空服务端配方缓存'}
+          onClick={() => setConfirmClearServer(false)}
+        >
           <div class="ae-modal" style="max-width:440px" onClick={(e) => e.stopPropagation()}>
             <h3 style="margin-top:0;color:var(--red)">{isEn ? 'Confirm Clear Server Recipe Cache' : '确认清空服务端配方缓存'}</h3>
             <p class="muted" style="line-height:1.6">

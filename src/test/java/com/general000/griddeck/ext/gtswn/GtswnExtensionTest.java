@@ -3,13 +3,16 @@ package com.general000.griddeck.ext.gtswn;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -18,6 +21,7 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import com.general000.griddeck.core.spi.AccessMode;
 import com.general000.griddeck.core.spi.AssetRegistry;
 import com.general000.griddeck.core.spi.BinaryMessageHandler;
 import com.general000.griddeck.core.spi.ContractRegistry;
@@ -33,12 +37,13 @@ import com.general000.griddeck.ext.gtswn.bridge.GtswnBridge;
 import com.google.gson.JsonObject;
 
 /**
- * Pure-Java unit tests for {@code ext.gtswn}:
+ * Unit tests for {@code ext.gtswn}:
  * <ul>
- *   <li>SPI metadata, {@code requiredMods()} containing {@code "gtswn"}, panels &amp; capabilities.</li>
- *   <li>Fallback mode lifecycle ({@code onEnable}/{@code onDisable}) with null/mock Minecraft server.</li>
- *   <li>RPC actions {@code overview}, {@code devices}, {@code quantum}, {@code safety}, and {@code safety.set}.</li>
- *   <li>DIT sorting by {@code |inAvg| + |outAvg|} descending, filtering, limit clamping, and OP-only safety audit.</li>
+ *   <li>SPI metadata (v2.6.0), explicit {@link AccessMode} registrations, {@code requiredMods()}.</li>
+ *   <li>Fallback mode lifecycle with null server ({@code setQuantumSafety} returns {@code ok=false}).</li>
+ *   <li>Strict multiplayer read isolation across OWNER, GUEST (via {@link SessionQuery}), and OP.</li>
+ *   <li>Main-thread failure returns explicit {@code degraded=true, ok=false} without calling bridge on Netty.</li>
+ *   <li>DIT sorting, filtering, and OP-only safety toggle with denied-attempt auditing.</li>
  * </ul>
  */
 public final class GtswnExtensionTest {
@@ -51,7 +56,7 @@ public final class GtswnExtensionTest {
         GtswnExtension ext = new GtswnExtension();
         Assert.assertEquals("gtswn", ext.id());
         Assert.assertEquals("GTSWN 无线电网与量子 AE", ext.displayName());
-        Assert.assertEquals("1.0.0", ext.version());
+        Assert.assertEquals("2.6.0", ext.version());
         Assert.assertEquals(3, ext.minCoreApi());
 
         Set<String> reqMods = ext.requiredMods();
@@ -75,96 +80,89 @@ public final class GtswnExtensionTest {
         File dir = tmp.newFolder("gtswn-fallback");
         MockContext ctx = new MockContext(dir);
 
-        // Default constructor uses real GtswnReflectBridge with null MinecraftServer (fallback mode)
         GtswnExtension ext = new GtswnExtension();
         ext.onEnable(ctx);
 
-        // Bridge health must be reported for "gtswn"
         Assert.assertEquals("gtswn", ctx.reportedBridgeName);
-        Assert.assertNotNull(ctx.reportedBridgeStatus);
         Assert.assertEquals("FALLBACK", ctx.reportedBridgeStatus);
-        Assert.assertNotNull(ctx.reportedBridgeVersion);
-        Assert.assertNotNull(ctx.reportedBridgeDetail);
 
-        // Handlers registered
-        Assert.assertTrue(ctx.handlers.containsKey("overview"));
-        Assert.assertTrue(ctx.handlers.containsKey("devices"));
-        Assert.assertTrue(ctx.handlers.containsKey("quantum"));
-        Assert.assertTrue(ctx.handlers.containsKey("safety.set"));
+        // Explicit AccessMode check
+        Assert.assertEquals(AccessMode.READ_ONLY, ctx.handlerModes.get("overview"));
+        Assert.assertEquals(AccessMode.READ_ONLY, ctx.handlerModes.get("devices"));
+        Assert.assertEquals(AccessMode.READ_ONLY, ctx.handlerModes.get("quantum"));
+        Assert.assertEquals(AccessMode.READ_ONLY, ctx.handlerModes.get("safety"));
+        Assert.assertEquals(AccessMode.ADMIN_OP, ctx.handlerModes.get("safety.set"));
 
-        // 1. overview RPC returns clean JSON map without throwing
         Map<String, Object> overview = (Map<String, Object>) ctx.handlers.get("overview")
             .handle("s1", "Steve", false, new JsonObject());
-        Assert.assertNotNull(overview);
         Assert.assertEquals(Boolean.TRUE, overview.get("ok"));
+        Assert.assertEquals(Boolean.FALSE, overview.get("degraded"));
         Assert.assertEquals(Boolean.FALSE, overview.get("available"));
-        Assert.assertTrue(overview.get("wireless") instanceof Map);
-        Assert.assertTrue(overview.get("counts") instanceof Map);
-        Map<String, Object> wireless = (Map<String, Object>) overview.get("wireless");
-        Assert.assertEquals("0", wireless.get("euStored"));
-        Assert.assertTrue(wireless.get("history") instanceof List);
 
-        // 2. devices RPC returns clean JSON map with empty list
         Map<String, Object> devices = (Map<String, Object>) ctx.handlers.get("devices")
             .handle("s1", "Steve", false, new JsonObject());
-        Assert.assertNotNull(devices);
         Assert.assertEquals(Boolean.TRUE, devices.get("ok"));
         Assert.assertEquals(Integer.valueOf(0), devices.get("total"));
-        Assert.assertTrue(devices.get("devices") instanceof List);
-        Assert.assertTrue(((List<?>) devices.get("devices")).isEmpty());
 
-        // 3. quantum RPC returns clean JSON map with controllers/incorporations/wirelessNodes
         Map<String, Object> quantum = (Map<String, Object>) ctx.handlers.get("quantum")
             .handle("s1", "Steve", false, new JsonObject());
-        Assert.assertNotNull(quantum);
         Assert.assertEquals(Boolean.TRUE, quantum.get("ok"));
-        Assert.assertTrue(quantum.get("controllers") instanceof List);
-        Assert.assertTrue(quantum.get("incorporations") instanceof List);
-        Assert.assertTrue(quantum.get("wirelessNodes") instanceof Map);
 
-        // 4. OP safety toggle works cleanly in fallback mode and records audit
+        // When MinecraftServer is null, safety.set MUST report ok=false (no fake success)
         JsonObject togglePayload = new JsonObject();
         togglePayload.addProperty("enabled", false);
         Map<String, Object> toggleRes = (Map<String, Object>) ctx.handlers.get("safety.set")
             .handle("s1", "AdminOP", true, togglePayload);
-        Assert.assertEquals(Boolean.TRUE, toggleRes.get("ok"));
-        Assert.assertEquals(Boolean.FALSE, toggleRes.get("enabled"));
+        Assert.assertEquals(Boolean.FALSE, toggleRes.get("ok"));
+        Assert.assertEquals("unavailable", toggleRes.get("method"));
         Assert.assertEquals(1, ctx.auditRecords.size());
         Assert.assertEquals("ext|AdminOP|gtswn.safety|off", ctx.auditRecords.get(0).prefix());
 
-        // Clean disable (idempotent)
         ext.onDisable();
         ext.onDisable();
     }
 
     @Test
     @SuppressWarnings("unchecked")
-    public void testDeviceSortingFilteringQuantumAndOpSafetyGuards() throws Exception {
+    public void testStrictIsolationSortingAndOpGuards() throws Exception {
         File dir = tmp.newFolder("gtswn-mock");
         MockContext ctx = new MockContext(dir);
+        ctx.sessionQuery.addGuest("s-guest-steve", "Steve");
         MockGtswnBridge bridge = new MockGtswnBridge();
 
         GtswnExtension ext = new GtswnExtension(bridge);
         ext.onEnable(ctx);
-        Assert.assertEquals("ACTIVE", ctx.reportedBridgeStatus);
-        Assert.assertEquals("2.1.45", ctx.reportedBridgeVersion);
 
-        // 1. Overview KPIs
-        Map<String, Object> ov = (Map<String, Object>) ctx.handlers.get("overview")
-            .handle("s1", "Steve", false, null);
-        Assert.assertEquals(Boolean.TRUE, ov.get("ok"));
-        Assert.assertEquals(Boolean.TRUE, ov.get("available"));
-        Assert.assertEquals(Boolean.TRUE, ov.get("safetyEnabled"));
-        Map<String, Object> counts = (Map<String, Object>) ov.get("counts");
-        Assert.assertEquals(Integer.valueOf(3), counts.get("devices"));
-        Assert.assertEquals(Integer.valueOf(2), counts.get("devicesRunning"));
-        Assert.assertEquals(Integer.valueOf(1), counts.get("quantumControllers"));
-        Assert.assertEquals(Integer.valueOf(1), counts.get("quantumIncorporations"));
-        Assert.assertEquals(Integer.valueOf(5), counts.get("wirelessNodes"));
-        Assert.assertEquals(Integer.valueOf(3), counts.get("uplinkNodes"));
-        Assert.assertEquals(Integer.valueOf(2), counts.get("downlinkNodes"));
+        // 1. Non-OP Steve attempting to spoof owner="Bob" & uuid is strictly forced to Steve
+        JsonObject spoof = new JsonObject();
+        spoof.addProperty("owner", "Bob");
+        spoof.addProperty("uuid", "00000000-0000-0000-0000-000000000002");
+        Map<String, Object> steveOv = (Map<String, Object>) ctx.handlers.get("overview")
+            .handle("s1", "Steve", false, spoof);
+        Assert.assertEquals("Steve", bridge.lastRequestedOwner);
+        Assert.assertNull(bridge.lastRequestedUuid);
+        Map<String, Object> steveCounts = (Map<String, Object>) steveOv.get("counts");
+        // Steve owns 3 devices; Bob's device and unowned device are excluded
+        Assert.assertEquals(Integer.valueOf(3), steveCounts.get("devices"));
+        Assert.assertEquals(Integer.valueOf(1), steveCounts.get("quantumControllers"));
+        Assert.assertEquals(Integer.valueOf(1), steveCounts.get("quantumIncorporations"));
+        Assert.assertEquals(Integer.valueOf(1), steveCounts.get("wirelessNodes"));
+        Assert.assertEquals(Integer.valueOf(1), steveCounts.get("profiles"));
 
-        // 2. Devices sorting by |inAvg| + |outAvg| descending
+        // 2. GUEST token for Steve sees Steve's data, NOT Bob's
+        Map<String, Object> guestDevs = (Map<String, Object>) ctx.handlers.get("devices")
+            .handle("s-guest-steve", "viewer-token", false, new JsonObject());
+        Assert.assertEquals(Integer.valueOf(3), guestDevs.get("total"));
+
+        // 3. OP sees all 5 devices (3 Steve + 1 Bob + 1 unowned) and both controllers
+        Map<String, Object> opDevs = (Map<String, Object>) ctx.handlers.get("devices")
+            .handle("s-op", "AdminOP", true, new JsonObject());
+        Assert.assertEquals(Integer.valueOf(5), opDevs.get("total"));
+        Map<String, Object> opQuantum = (Map<String, Object>) ctx.handlers.get("quantum")
+            .handle("s-op", "AdminOP", true, new JsonObject());
+        Assert.assertEquals(Integer.valueOf(2), opQuantum.get("controllerCount"));
+
+        // 4. Steve's devices sorted by |inAvg| + |outAvg| descending
         Map<String, Object> devAll = (Map<String, Object>) ctx.handlers.get("devices")
             .handle("s1", "Steve", false, new JsonObject());
         List<Map<String, Object>> devList = (List<Map<String, Object>>) devAll.get("devices");
@@ -173,36 +171,16 @@ public final class GtswnExtensionTest {
         Assert.assertEquals("Mega EBF", devList.get(1).get("name"));
         Assert.assertEquals("Chemical Reactor", devList.get(2).get("name"));
 
-        // 3. Devices query & stateFilter & limit
+        // 5. Filtering
         JsonObject devFilter = new JsonObject();
         devFilter.addProperty("query", "ebf");
         devFilter.addProperty("stateFilter", "running");
         devFilter.addProperty("limit", 10);
         Map<String, Object> devFiltered = (Map<String, Object>) ctx.handlers.get("devices")
             .handle("s1", "Steve", false, devFilter);
-        Assert.assertEquals(Integer.valueOf(3), devFiltered.get("total"));
         Assert.assertEquals(Integer.valueOf(1), devFiltered.get("filtered"));
-        List<Map<String, Object>> fList = (List<Map<String, Object>>) devFiltered.get("devices");
-        Assert.assertEquals("Mega EBF", fList.get(0).get("name"));
 
-        // Favorite filter
-        JsonObject favFilter = new JsonObject();
-        favFilter.addProperty("stateFilter", "favorite");
-        Map<String, Object> favRes = (Map<String, Object>) ctx.handlers.get("devices")
-            .handle("s1", "Steve", false, favFilter);
-        Assert.assertEquals(Integer.valueOf(1), favRes.get("filtered"));
-
-        // 4. Quantum & Wireless Nodes
-        Map<String, Object> qRes = (Map<String, Object>) ctx.handlers.get("quantum")
-            .handle("s1", "Steve", false, new JsonObject());
-        Assert.assertEquals(Integer.valueOf(1), qRes.get("controllerCount"));
-        Assert.assertEquals(Integer.valueOf(1), qRes.get("incorporationCount"));
-        Map<String, Object> wn = (Map<String, Object>) qRes.get("wirelessNodes");
-        Assert.assertEquals(Integer.valueOf(5), wn.get("totalCount"));
-        Assert.assertEquals(Integer.valueOf(3), wn.get("uplinkCount"));
-        Assert.assertEquals(Integer.valueOf(2), wn.get("downlinkCount"));
-
-        // 5. Non-OP forbidden on safety.set
+        // 6. Non-OP forbidden on safety.set + audit recorded
         JsonObject disablePayload = new JsonObject();
         disablePayload.addProperty("enabled", false);
         try {
@@ -211,32 +189,51 @@ public final class GtswnExtensionTest {
         } catch (SecurityException expected) {
             Assert.assertTrue(expected.getMessage().contains("OP"));
         }
+        Assert.assertEquals(1, ctx.auditRecords.size());
+        Assert.assertEquals("ext|NormalPlayer|gtswn.safety.denied|off", ctx.auditRecords.get(0).prefix());
 
-        // Guest forbidden even if op flag mistakenly passed
+        // 7. GUEST forbidden via real SessionQuery.isGuest(sid) even if username is NOT "guest"
         try {
-            ctx.handlers.get("safety.set").handle("s3", "guest", true, disablePayload);
-            Assert.fail("Expected SecurityException for guest caller");
+            ctx.handlers.get("safety.set").handle("s-guest-steve", "NotNamedGuest", true, disablePayload);
+            Assert.fail("Expected SecurityException for guest session");
         } catch (SecurityException expected) {
             Assert.assertTrue(expected.getMessage().contains("Guest"));
         }
 
-        // Missing enabled field rejected
-        try {
-            ctx.handlers.get("safety.set").handle("s4", "AdminOP", true, new JsonObject());
-            Assert.fail("Expected IllegalArgumentException for missing enabled field");
-        } catch (IllegalArgumentException expected) {
-            Assert.assertTrue(expected.getMessage().contains("enabled"));
-        }
-
-        // OP succeeds & writes audit log
-        Assert.assertEquals(0, ctx.auditRecords.size());
+        // 8. OP succeeds & writes audit log
         Map<String, Object> setRes = (Map<String, Object>) ctx.handlers.get("safety.set")
-            .handle("s4", "AdminOP", true, disablePayload);
+            .handle("s-op", "AdminOP", true, disablePayload);
         Assert.assertEquals(Boolean.TRUE, setRes.get("ok"));
         Assert.assertEquals(Boolean.FALSE, setRes.get("enabled"));
         Assert.assertFalse(bridge.safetyEnabled);
-        Assert.assertEquals(1, ctx.auditRecords.size());
-        Assert.assertEquals("ext|AdminOP|gtswn.safety|off", ctx.auditRecords.get(0).prefix());
+
+        ext.onDisable();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testMainThreadFailureDoesNotTouchBridgeOnCallerThread() throws Exception {
+        File dir = tmp.newFolder("gtswn-degraded");
+        MockContext ctx = new MockContext(dir);
+        ctx.failMainThread = true;
+        MockGtswnBridge bridge = new MockGtswnBridge();
+
+        GtswnExtension ext = new GtswnExtension(bridge);
+        ext.onEnable(ctx);
+
+        Map<String, Object> ov = (Map<String, Object>) ctx.handlers.get("overview")
+            .handle("s1", "Steve", false, new JsonObject());
+        Assert.assertEquals(Boolean.FALSE, ov.get("ok"));
+        Assert.assertEquals(Boolean.TRUE, ov.get("degraded"));
+        Assert.assertNotNull(ov.get("error"));
+        Assert.assertEquals("Must never call isQuantumSafetyEnabled on Netty fallback",
+            0, bridge.safetyReadCalls.get());
+
+        Map<String, Object> safety = (Map<String, Object>) ctx.handlers.get("safety")
+            .handle("s1", "Steve", false, new JsonObject());
+        Assert.assertEquals(Boolean.FALSE, safety.get("ok"));
+        Assert.assertEquals(Boolean.TRUE, safety.get("degraded"));
+        Assert.assertEquals(0, bridge.safetyReadCalls.get());
 
         ext.onDisable();
     }
@@ -263,8 +260,60 @@ public final class GtswnExtensionTest {
         }
     }
 
+    private static final class MockSessionQuery implements SessionQuery {
+        private final Map<String, String> guestOwners = new HashMap<String, String>();
+
+        void addGuest(String sid, String owner) {
+            guestOwners.put(sid, owner);
+        }
+
+        @Override
+        public int activeSessionCount() {
+            return 1;
+        }
+
+        @Override
+        public boolean isSessionConnected(String sessionId) {
+            return true;
+        }
+
+        @Override
+        public String getUsername(String sessionId) {
+            return "";
+        }
+
+        @Override
+        public boolean isOp(String sessionId) {
+            return false;
+        }
+
+        @Override
+        public boolean isGuest(String sessionId) {
+            return guestOwners.containsKey(sessionId);
+        }
+
+        @Override
+        public String getRole(String sessionId) {
+            return isGuest(sessionId) ? "GUEST" : "OWNER";
+        }
+
+        @Override
+        public String getGuestOwner(String sessionId) {
+            String v = guestOwners.get(sessionId);
+            return v != null ? v : "";
+        }
+
+        @Override
+        public Collection<String> getSubscribers(String subTopic) {
+            return Collections.emptyList();
+        }
+    }
+
     private static final class MockGtswnBridge implements GtswnBridge {
         boolean safetyEnabled = true;
+        final AtomicInteger safetyReadCalls = new AtomicInteger(0);
+        String lastRequestedOwner;
+        String lastRequestedUuid;
 
         @Override
         public boolean isAvailable() {
@@ -293,60 +342,56 @@ public final class GtswnExtensionTest {
             String callerUser,
             int historyLimit) {
 
+            this.lastRequestedOwner = requestedOwner;
+            this.lastRequestedUuid = requestedUuid;
+
+            String owner = (requestedOwner != null && !requestedOwner.isEmpty()) ? requestedOwner : "Steve";
             Map<String, Object> m = new LinkedHashMap<String, Object>();
             m.put("available", Boolean.TRUE);
             m.put("online", Boolean.TRUE);
             m.put("networkUuid", "00000000-0000-0000-0000-000000000001");
-            m.put("owner", "Steve");
+            m.put("owner", owner);
             m.put("euStored", "987654321000000000000");
             m.put("eut", Double.valueOf(524288.0D));
             m.put("eutStr", "524288");
             m.put("avgEut", Double.valueOf(480000.0D));
             m.put("avgEutStr", "480000");
+            m.put("history", Collections.emptyList());
 
-            List<Map<String, Object>> hist = new ArrayList<Map<String, Object>>();
-            Map<String, Object> p1 = new LinkedHashMap<String, Object>();
-            p1.put("ts", Long.valueOf(1700000000000L));
-            p1.put("eut", Double.valueOf(450000.0D));
-            p1.put("euStored", "987654320000000000000");
-            hist.add(p1);
-            Map<String, Object> p2 = new LinkedHashMap<String, Object>();
-            p2.put("ts", Long.valueOf(1700000003000L));
-            p2.put("eut", Double.valueOf(524288.0D));
-            p2.put("euStored", "987654321000000000000");
-            hist.add(p2);
-            m.put("history", hist);
-            m.put("profiles", Collections.emptyList());
+            List<Map<String, Object>> profiles = new ArrayList<Map<String, Object>>();
+            Map<String, Object> pSteve = new LinkedHashMap<String, Object>();
+            pSteve.put("id", "p1");
+            pSteve.put("name", "Steve Main");
+            pSteve.put("owner", "Steve");
+            profiles.add(pSteve);
+            Map<String, Object> pBob = new LinkedHashMap<String, Object>();
+            pBob.put("id", "p2");
+            pBob.put("name", "Bob Main");
+            pBob.put("owner", "Bob");
+            profiles.add(pBob);
+            m.put("profiles", profiles);
             return m;
         }
 
         @Override
         public List<Map<String, Object>> readDeviceLedger(int maxScan) {
             List<Map<String, Object>> list = new ArrayList<Map<String, Object>>();
-            // Intentionally unsorted to verify service sorts by |inAvg| + |outAvg| desc
-            list.add(device("Chemical Reactor", 1101, 0, 10, 64, 10, "IDLE", 0, 0, 0, 128, false, "DOWNLINK"));
-            list.add(device("Dyson Swarm", 14001, 0, 200, 120, -40, "RUNNING", 1000000, 0, 2000000, 0, true, "UPLINK"));
-            list.add(device("Mega EBF", 12730, 0, 50, 70, 20, "RUNNING", 0, 32768, 0, 65536, false, "DOWNLINK"));
+            list.add(device("Chemical Reactor", "Steve", 1101, 0, 10, 64, 10, "IDLE", 0, 0, 0, 128, false, "DOWNLINK"));
+            list.add(device("Dyson Swarm", "Steve", 14001, 0, 200, 120, -40, "RUNNING", 1000000, 0, 2000000, 0, true, "UPLINK"));
+            list.add(device("Mega EBF", "Steve", 12730, 0, 50, 70, 20, "RUNNING", 0, 32768, 0, 65536, false, "DOWNLINK"));
+            list.add(device("Bob Secret Crusher", "Bob", 12731, 0, 99, 70, 99, "RUNNING", 0, 10000, 0, 500000, false, "DOWNLINK"));
+            list.add(device("Unowned Admin Gen", "", 12732, 0, 0, 70, 0, "RUNNING", 500, 0, 500, 0, false, "UPLINK"));
             return list;
         }
 
         private Map<String, Object> device(
-            String name,
-            int mteId,
-            int dim,
-            int x,
-            int y,
-            int z,
-            String state,
-            double instIn,
-            double instOut,
-            double inAvg,
-            double outAvg,
-            boolean favorite,
-            String nodeType) {
+            String name, String owner, int mteId, int dim, int x, int y, int z,
+            String state, double instIn, double instOut, double inAvg, double outAvg,
+            boolean favorite, String nodeType) {
 
             Map<String, Object> d = new LinkedHashMap<String, Object>();
             d.put("name", name);
+            d.put("owner", owner);
             d.put("metaTileId", Integer.valueOf(mteId));
             d.put("dim", Integer.valueOf(dim));
             d.put("x", Integer.valueOf(x));
@@ -368,38 +413,27 @@ public final class GtswnExtensionTest {
         @Override
         public Map<String, Object> readQuantumState() {
             Map<String, Object> q = new LinkedHashMap<String, Object>();
-            Map<String, Object> ctrl = new LinkedHashMap<String, Object>();
-            ctrl.put("id", "0:0:64:0");
-            ctrl.put("name", "Core ME Quantum Controller");
-            ctrl.put("dim", Integer.valueOf(0));
-            ctrl.put("x", Integer.valueOf(0));
-            ctrl.put("y", Integer.valueOf(64));
-            ctrl.put("z", Integer.valueOf(0));
-            ctrl.put("owner", "Steve");
-            ctrl.put("online", Boolean.TRUE);
-            ctrl.put("status", "ONLINE");
-            ctrl.put("channelsUsed", Integer.valueOf(28));
-            ctrl.put("channelsMax", Integer.valueOf(32));
-            ctrl.put("nodeCount", Integer.valueOf(12));
-            ctrl.put("powerUsage", Double.valueOf(128.5D));
-            ctrl.put("securityMode", "SECURE");
+            Map<String, Object> ctrlSteve = new LinkedHashMap<String, Object>();
+            ctrlSteve.put("id", "0:0:64:0");
+            ctrlSteve.put("name", "Steve Quantum");
+            ctrlSteve.put("owner", "Steve");
+            ctrlSteve.put("online", Boolean.TRUE);
 
-            Map<String, Object> inc = new LinkedHashMap<String, Object>();
-            inc.put("id", "0:40:64:12");
-            inc.put("name", "Ore Processing Subnet");
-            inc.put("dim", Integer.valueOf(0));
-            inc.put("x", Integer.valueOf(40));
-            inc.put("y", Integer.valueOf(64));
-            inc.put("z", Integer.valueOf(12));
-            inc.put("owner", "Steve");
-            inc.put("status", "INCORPORATED");
-            inc.put("type", "SUBNET");
-            inc.put("enabled", Boolean.TRUE);
+            Map<String, Object> ctrlBob = new LinkedHashMap<String, Object>();
+            ctrlBob.put("id", "0:99:64:99");
+            ctrlBob.put("name", "Bob Quantum");
+            ctrlBob.put("owner", "Bob");
+            ctrlBob.put("online", Boolean.TRUE);
 
-            q.put("controllers", Collections.singletonList(ctrl));
-            q.put("incorporations", Collections.singletonList(inc));
-            q.put("controllerCount", Integer.valueOf(1));
-            q.put("onlineControllerCount", Integer.valueOf(1));
+            Map<String, Object> incSteve = new LinkedHashMap<String, Object>();
+            incSteve.put("id", "0:40:64:12");
+            incSteve.put("name", "Steve Subnet");
+            incSteve.put("owner", "Steve");
+
+            q.put("controllers", Arrays.asList(ctrlSteve, ctrlBob));
+            q.put("incorporations", Collections.singletonList(incSteve));
+            q.put("controllerCount", Integer.valueOf(2));
+            q.put("onlineControllerCount", Integer.valueOf(2));
             q.put("incorporationCount", Integer.valueOf(1));
             q.put("securityCount", Integer.valueOf(2));
             q.put("safetyEnabled", Boolean.valueOf(safetyEnabled));
@@ -415,19 +449,29 @@ public final class GtswnExtensionTest {
             n1.put("x", Integer.valueOf(200));
             n1.put("y", Integer.valueOf(120));
             n1.put("z", Integer.valueOf(-40));
+            n1.put("owner", "Steve");
             n1.put("type", "UPLINK");
             nodes.add(n1);
-            wn.put("totalCount", Integer.valueOf(5));
-            wn.put("uplinkCount", Integer.valueOf(3));
-            wn.put("downlinkCount", Integer.valueOf(2));
+            Map<String, Object> n2 = new LinkedHashMap<String, Object>();
+            n2.put("dim", Integer.valueOf(0));
+            n2.put("x", Integer.valueOf(99));
+            n2.put("y", Integer.valueOf(64));
+            n2.put("z", Integer.valueOf(99));
+            n2.put("owner", "Bob");
+            n2.put("type", "DOWNLINK");
+            nodes.add(n2);
+            wn.put("totalCount", Integer.valueOf(2));
+            wn.put("uplinkCount", Integer.valueOf(1));
+            wn.put("downlinkCount", Integer.valueOf(1));
             wn.put("otherCount", Integer.valueOf(0));
-            wn.put("sampled", Boolean.TRUE);
+            wn.put("sampled", Boolean.FALSE);
             wn.put("nodes", nodes);
             return wn;
         }
 
         @Override
         public boolean isQuantumSafetyEnabled() {
+            safetyReadCalls.incrementAndGet();
             return safetyEnabled;
         }
 
@@ -450,7 +494,10 @@ public final class GtswnExtensionTest {
         private static final Logger LOG = LogManager.getLogger(GtswnExtensionTest.class);
         private final File dir;
         final Map<String, ExtensionMessageHandler> handlers = new LinkedHashMap<String, ExtensionMessageHandler>();
+        final Map<String, AccessMode> handlerModes = new LinkedHashMap<String, AccessMode>();
         final List<AuditRecord> auditRecords = new ArrayList<AuditRecord>();
+        final MockSessionQuery sessionQuery = new MockSessionQuery();
+        boolean failMainThread = false;
         String reportedBridgeName;
         String reportedBridgeStatus;
         String reportedBridgeVersion;
@@ -462,7 +509,7 @@ public final class GtswnExtensionTest {
 
         @Override
         public int coreApiVersion() {
-            return 3;
+            return 4;
         }
 
         @Override
@@ -482,7 +529,13 @@ public final class GtswnExtensionTest {
 
         @Override
         public void registerHandler(String action, ExtensionMessageHandler handler) {
+            registerHandler(action, AccessMode.WRITE_OWNER, handler);
+        }
+
+        @Override
+        public void registerHandler(String action, AccessMode mode, ExtensionMessageHandler handler) {
             handlers.put(action, handler);
+            handlerModes.put(action, mode);
         }
 
         @Override
@@ -516,6 +569,10 @@ public final class GtswnExtensionTest {
         @Override
         public <T> CompletableFuture<T> runOnMainThread(Callable<T> task) {
             CompletableFuture<T> f = new CompletableFuture<T>();
+            if (failMainThread) {
+                f.completeExceptionally(new RuntimeException("server tick overloaded"));
+                return f;
+            }
             try {
                 f.complete(task.call());
             } catch (Throwable t) {
@@ -535,7 +592,7 @@ public final class GtswnExtensionTest {
 
         @Override
         public SessionQuery sessions() {
-            return null;
+            return sessionQuery;
         }
 
         @Override

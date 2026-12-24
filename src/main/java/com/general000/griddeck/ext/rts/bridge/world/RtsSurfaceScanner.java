@@ -123,102 +123,155 @@ public final class RtsSurfaceScanner {
         return (c != null && !c.isEmpty()) ? c : null;
     }
 
+    /**
+     * Resumable section-by-section chunk surface scan state preventing mid-chunk main-thread budget overruns.
+     */
+    public static final class PartialChunkScan {
+        public final int dim;
+        public final int cx;
+        public final int cz;
+        public final int centerX;
+        public final int centerZ;
+        public final int radius;
+        public final int prevRev;
+        public final long prevHash;
+
+        int nextSection = 0;
+        long hash = 0xcbf29ce484222325L; // FNV-1a 64-bit offset basis
+        final ByteArrayOutputStream voxelOut = new ByteArrayOutputStream(2048);
+        int voxelCount = 0;
+        final List<RtsMachineInfo> machines = new ArrayList<RtsMachineInfo>();
+
+        public PartialChunkScan(int dim, int cx, int cz, int centerX, int centerZ, int radius,
+            int prevRev, long prevHash) {
+            this.dim = dim;
+            this.cx = cx;
+            this.cz = cz;
+            this.centerX = centerX;
+            this.centerZ = centerZ;
+            this.radius = radius;
+            this.prevRev = prevRev;
+            this.prevHash = prevHash;
+        }
+
+        public boolean matches(int dim, int cx, int cz, int centerX, int centerZ, int radius) {
+            return this.dim == dim && this.cx == cx && this.cz == cz
+                && this.centerX == centerX && this.centerZ == centerZ && this.radius == radius;
+        }
+    }
+
     public RtsChunkSnapshot scanChunkSurface(WorldServer world, int dim, int cx, int cz,
         int centerX, int centerZ, int radius, int prevRev, long prevHash,
         RtsWorldBridge.PaletteResolver palette) {
+        PartialChunkScan state = new PartialChunkScan(dim, cx, cz, centerX, centerZ, radius, prevRev, prevHash);
+        RtsWorldBridge.SurfaceScanStep step = scanChunkSurfaceSliced(world, state, palette, 0L);
+        return step.snapshot;
+    }
 
-        Chunk chunk = getLoadedChunkOnly(world, cx, cz);
+    /**
+     * Cooperative time-budgeted surface scanner: processes vertical 16-block {@link ExtendedBlockStorage}
+     * sections incrementally and yields cleanly between sections once {@code System.nanoTime() >= deadlineNs}.
+     * Must run strictly on the server main thread.
+     */
+    public RtsWorldBridge.SurfaceScanStep scanChunkSurfaceSliced(WorldServer world, PartialChunkScan state,
+        RtsWorldBridge.PaletteResolver palette, long deadlineNs) {
+        if (world == null || state == null) {
+            return RtsWorldBridge.SurfaceScanStep.done(null);
+        }
+        Chunk chunk = getLoadedChunkOnly(world, state.cx, state.cz);
         if (chunk == null) {
-            return null;
+            return RtsWorldBridge.SurfaceScanStep.done(null);
         }
 
         // Pre-fetch 4 loaded cardinal neighbors (null = unloaded/unknown inside cylinder)
-        Chunk northChunk = getLoadedChunkOnly(world, cx, cz - 1);
-        Chunk southChunk = getLoadedChunkOnly(world, cx, cz + 1);
-        Chunk westChunk = getLoadedChunkOnly(world, cx - 1, cz);
-        Chunk eastChunk = getLoadedChunkOnly(world, cx + 1, cz);
+        Chunk northChunk = getLoadedChunkOnly(world, state.cx, state.cz - 1);
+        Chunk southChunk = getLoadedChunkOnly(world, state.cx, state.cz + 1);
+        Chunk westChunk = getLoadedChunkOnly(world, state.cx - 1, state.cz);
+        Chunk eastChunk = getLoadedChunkOnly(world, state.cx + 1, state.cz);
 
         Map<Integer, TileEntity> teByPos = indexLoadedTileEntities(chunk);
         ExtendedBlockStorage[] storage = chunk.getBlockStorageArray();
-        List<RtsMachineInfo> machines = new ArrayList<RtsMachineInfo>();
-        ByteArrayOutputStream voxelOut = new ByteArrayOutputStream(2048);
-        int voxelCount = 0;
 
-        long hash = 0xcbf29ce484222325L; // FNV-1a 64-bit offset basis
-        int baseX = cx << 4;
-        int baseZ = cz << 4;
+        int baseX = state.cx << 4;
+        int baseZ = state.cz << 4;
 
-        for (int sec = 0; sec < storage.length; sec++) {
+        for (int sec = state.nextSection; sec < storage.length; sec++) {
             ExtendedBlockStorage ebs = storage[sec];
-            if (ebs == null || ebs.isEmpty()) {
-                continue;
-            }
-            int baseY = sec << 4;
-            for (int ly = 0; ly < 16; ly++) {
-                int y = baseY + ly;
-                for (int lz = 0; lz < 16; lz++) {
-                    int wz = baseZ + lz;
-                    for (int lx = 0; lx < 16; lx++) {
-                        int wx = baseX + lx;
-                        if (!RtsGeometry.isBlockInsideCylinder(dim, centerX, centerZ, radius, dim, wx, y, wz)) {
-                            continue;
+            if (ebs != null && !ebs.isEmpty()) {
+                int baseY = sec << 4;
+                for (int ly = 0; ly < 16; ly++) {
+                    int y = baseY + ly;
+                    for (int lz = 0; lz < 16; lz++) {
+                        int wz = baseZ + lz;
+                        for (int lx = 0; lx < 16; lx++) {
+                            int wx = baseX + lx;
+                            if (!RtsGeometry.isBlockInsideCylinder(
+                                state.dim, state.centerX, state.centerZ, state.radius, state.dim, wx, y, wz)) {
+                                continue;
+                            }
+                            Block block = ebs.getBlockByExtId(lx, ly, lz);
+                            if (isAirBlock(block)) {
+                                continue;
+                            }
+                            int meta = ebs.getExtBlockMetadata(lx, ly, lz);
+                            TileEntity te = teByPos.isEmpty()
+                                ? null
+                                : teByPos.get(Integer.valueOf((y << 8) | (lz << 4) | lx));
+
+                            RtsMachineInfo machine = inspectMachineIfAny(te, block, wx, y, wz);
+                            boolean forceExpose = false;
+                            if (machine != null) {
+                                state.machines.add(machine);
+                                // D4-A: Preserve non-pipe GT/AE machines even when enclosed inside solid walls
+                                forceExpose = !"pipe".equals(machine.kind);
+                                state.hash = mixHash(state.hash, machine.metaTileId);
+                                state.hash = mixHash(state.hash, machine.statusCode);
+                                state.hash = mixHash(state.hash, machine.color + 2);
+                            } else if (block instanceof BlockRtsNode || te instanceof TileRtsNode) {
+                                forceExpose = true;
+                            }
+
+                            if (!forceExpose && !isExposedSurface(
+                                state.dim, state.centerX, state.centerZ, state.radius,
+                                chunk, northChunk, southChunk, westChunk, eastChunk,
+                                lx, y, lz, wx, wz)) {
+                                continue;
+                            }
+
+                            int paletteId = resolveBlockPalette(block, meta, machine, palette);
+                            int tint = (machine != null && machine.color >= 0 && machine.color <= 15) ? machine.color : 0xFF;
+
+                            state.voxelOut.write(lx & 0xFF);
+                            state.voxelOut.write(y & 0xFF);
+                            state.voxelOut.write(lz & 0xFF);
+                            state.voxelOut.write((paletteId >>> 8) & 0xFF);
+                            state.voxelOut.write(paletteId & 0xFF);
+                            state.voxelOut.write(tint & 0xFF);
+                            state.voxelCount++;
+
+                            state.hash = mixHash(state.hash, (y << 8) | (lz << 4) | lx);
+                            state.hash = mixHash(state.hash, (paletteId << 8) | (tint & 0xFF));
                         }
-                        Block block = ebs.getBlockByExtId(lx, ly, lz);
-                        if (isAirBlock(block)) {
-                            continue;
-                        }
-                        int meta = ebs.getExtBlockMetadata(lx, ly, lz);
-                        TileEntity te = teByPos.isEmpty() ? null : teByPos.get(Integer.valueOf((y << 8) | (lz << 4) | lx));
-
-                        RtsMachineInfo machine = inspectMachineIfAny(te, block, wx, y, wz);
-                        boolean forceExpose = false;
-                        if (machine != null) {
-                            machines.add(machine);
-                            // D4-A: Preserve non-pipe GT/AE machines even when enclosed inside solid walls
-                            forceExpose = !"pipe".equals(machine.kind);
-                            hash = mixHash(hash, machine.metaTileId);
-                            hash = mixHash(hash, machine.statusCode);
-                            hash = mixHash(hash, machine.color + 2);
-                        } else if (block instanceof BlockRtsNode || te instanceof TileRtsNode) {
-                            forceExpose = true;
-                        }
-
-                        if (!forceExpose && !isExposedSurface(
-                            dim, centerX, centerZ, radius,
-                            chunk, northChunk, southChunk, westChunk, eastChunk,
-                            lx, y, lz, wx, wz)) {
-                            continue;
-                        }
-
-                        int paletteId = resolveBlockPalette(block, meta, machine, palette);
-                        int tint = (machine != null && machine.color >= 0 && machine.color <= 15) ? machine.color : 0xFF;
-
-                        voxelOut.write(lx & 0xFF);
-                        voxelOut.write(y & 0xFF);
-                        voxelOut.write(lz & 0xFF);
-                        voxelOut.write((paletteId >>> 8) & 0xFF);
-                        voxelOut.write(paletteId & 0xFF);
-                        voxelOut.write(tint & 0xFF);
-                        voxelCount++;
-
-                        hash = mixHash(hash, (y << 8) | (lz << 4) | lx);
-                        hash = mixHash(hash, (paletteId << 8) | (tint & 0xFF));
                     }
                 }
             }
+            state.nextSection = sec + 1;
+            if (deadlineNs > 0L && state.nextSection < storage.length && System.nanoTime() >= deadlineNs) {
+                return RtsWorldBridge.SurfaceScanStep.inProgress();
+            }
         }
 
-        int rev = (prevRev > 0 && prevHash == hash) ? prevRev : (prevRev + 1);
-        return new RtsChunkSnapshot(
-            dim, cx, cz,
-            hash,
+        int rev = (state.prevRev > 0 && state.prevHash == state.hash) ? state.prevRev : (state.prevRev + 1);
+        return RtsWorldBridge.SurfaceScanStep.done(new RtsChunkSnapshot(
+            state.dim, state.cx, state.cz,
+            state.hash,
             rev,
             palette.currentRevision(),
-            voxelOut.toByteArray(),
-            voxelCount,
-            machines,
+            state.voxelOut.toByteArray(),
+            state.voxelCount,
+            state.machines,
             RtsChunkSnapshot.REASON_LOADED,
-            System.currentTimeMillis());
+            System.currentTimeMillis()));
     }
 
     /**
@@ -548,7 +601,9 @@ public final class RtsSurfaceScanner {
             }
             String loc = block.getLocalizedName();
             if (notBlank(loc)) return loc;
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
         return regName;
     }
 
@@ -619,7 +674,9 @@ public final class RtsSurfaceScanner {
             if (mc != null && mc.colorValue != 0) {
                 return mc.colorValue & 0xFFFFFF;
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
         return 0x8B949E;
     }
 

@@ -4,7 +4,10 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
 
 import net.minecraft.server.MinecraftServer;
 
@@ -15,8 +18,8 @@ import com.google.gson.JsonParser;
 
 /**
  * Resolves operator permissions reliably for offline-mode dedicated servers and singleplayer integrated servers.
- * Matches directly by case-insensitive player name against {@code ops.json} (never offline UUID) so players who
- * have never logged into the Minecraft client can still be evaluated accurately when logging into the Web UI.
+ * Matches directly by case-insensitive player name against live server ops list and an mtime/length-cached
+ * {@code ops.json} snapshot (eliminating per-request disk I/O while reflecting {@code /op}/{@code /deop} live).
  */
 public final class OpResolver {
 
@@ -34,6 +37,11 @@ public final class OpResolver {
     private final File serverRootDir;
     private final boolean dedicatedServer;
     private final String singleplayerOwner;
+
+    private final Object cacheLock = new Object();
+    private volatile long cachedOpsMtime = Long.MIN_VALUE;
+    private volatile long cachedOpsLen = -1L;
+    private volatile Set<String> cachedOpsNames = Collections.emptySet();
 
     public OpResolver(File serverRootDir, boolean dedicatedServer, String singleplayerOwner) {
         this.serverRootDir = serverRootDir;
@@ -57,6 +65,10 @@ public final class OpResolver {
             return new OpResult(false, "none");
         }
         String target = username.trim().toLowerCase(Locale.ROOT);
+        // Never allow canonical guest identities to resolve as OP
+        if (target.startsWith("guest:")) {
+            return new OpResult(false, "none");
+        }
 
         // 1. Check live server ops list by username (case-insensitive)
         MinecraftServer server = MinecraftServer.getServer();
@@ -72,7 +84,7 @@ public final class OpResolver {
             }
         }
 
-        // 2. Fallback: read ops.json directly (handles unit tests or freshly edited ops.json)
+        // 2. Fallback: mtime + length cached ops.json lookup
         if (matchesOpsJsonFile(target)) {
             return new OpResult(true, "ops.json");
         }
@@ -92,8 +104,35 @@ public final class OpResolver {
         }
         File opsFile = new File(serverRootDir, "ops.json");
         if (!opsFile.isFile()) {
+            if (cachedOpsLen != -1L) {
+                synchronized (cacheLock) {
+                    cachedOpsNames = Collections.emptySet();
+                    cachedOpsMtime = Long.MIN_VALUE;
+                    cachedOpsLen = -1L;
+                }
+            }
             return false;
         }
+        long mtime = opsFile.lastModified();
+        long len = opsFile.length();
+        Set<String> names = cachedOpsNames;
+        if (mtime != cachedOpsMtime || len != cachedOpsLen) {
+            synchronized (cacheLock) {
+                if (mtime != cachedOpsMtime || len != cachedOpsLen) {
+                    names = parseOpsJson(opsFile);
+                    cachedOpsNames = names;
+                    cachedOpsMtime = mtime;
+                    cachedOpsLen = len;
+                } else {
+                    names = cachedOpsNames;
+                }
+            }
+        }
+        return names.contains(normalizedTarget);
+    }
+
+    private static Set<String> parseOpsJson(File opsFile) {
+        Set<String> parsed = new HashSet<String>();
         try (InputStreamReader r = new InputStreamReader(new FileInputStream(opsFile), StandardCharsets.UTF_8)) {
             JsonElement root = new JsonParser().parse(r);
             if (root != null && root.isJsonArray()) {
@@ -102,14 +141,18 @@ public final class OpResolver {
                     if (el != null && el.isJsonObject()) {
                         JsonObject obj = el.getAsJsonObject();
                         JsonElement nameEl = obj.get("name");
-                        if (nameEl != null && nameEl.isJsonPrimitive()
-                            && nameEl.getAsString().trim().toLowerCase(Locale.ROOT).equals(normalizedTarget)) {
-                            return true;
+                        if (nameEl != null && nameEl.isJsonPrimitive()) {
+                            String name = nameEl.getAsString().trim().toLowerCase(Locale.ROOT);
+                            if (!name.isEmpty()) {
+                                parsed.add(name);
+                            }
                         }
                     }
                 }
             }
-        } catch (Exception ignored) {}
-        return false;
+        } catch (Exception ignored) {
+            // Return empty set on unreadable/malformed ops.json
+        }
+        return Collections.unmodifiableSet(parsed);
     }
 }

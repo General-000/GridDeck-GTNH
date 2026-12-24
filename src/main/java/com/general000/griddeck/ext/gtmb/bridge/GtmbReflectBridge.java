@@ -24,12 +24,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import net.minecraft.block.Block;
-import net.minecraft.command.ICommandSender;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.item.Item;
@@ -39,21 +37,20 @@ import net.minecraft.nbt.NBTBase;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.nbt.NBTTagList;
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.util.ChatComponentText;
-import net.minecraft.util.ChunkCoordinates;
-import net.minecraft.util.IChatComponent;
-import net.minecraft.world.World;
 import net.minecraftforge.common.DimensionManager;
 
 import org.apache.logging.log4j.Logger;
 
+import com.general000.griddeck.core.spi.AssetRegistry;
+import com.general000.griddeck.core.util.AtomicJsonStore;
+import com.general000.griddeck.core.util.ExtCommandUtil;
+import com.general000.griddeck.core.util.ExtReflectUtil;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 
 import cpw.mods.fml.common.Loader;
-import cpw.mods.fml.common.ModContainer;
 
 /**
  * 100% reflection-based bridge for GT-Miao-Blueprint ({@code gtmb-v0.3.62.jar}, modid {@code "gtmb"}).
@@ -66,7 +63,7 @@ public final class GtmbReflectBridge implements GtmbBridge {
     public static final int MAX_THUMBNAIL_BYTES = 256 * 1024;
     public static final int MAX_PREVIEW_VOXELS = 4000;
     private static final int MAX_SCAN_FILES = 500;
-    private static final int MAX_DETAIL_CACHE = 128;
+    private static final int MAX_SUMMARY_CACHE = 640;
     private static final long MAX_RECOVERY_FILE_BYTES = 32L * 1024L * 1024L;
     private static final String PUBLIC_NATIVE_SUBDIR = ".gtmb-public-native-v2";
     private static final String PUBLIC_SUFFIX = ".gtnb-public";
@@ -87,6 +84,7 @@ public final class GtmbReflectBridge implements GtmbBridge {
     private final Logger log;
     private final Path overrideLibraryDir;
     private final Path overrideConfigFile;
+    private final AssetRegistry assets;
 
     // Probed core GTMB classes
     private final Class<?> clsGtmbApi;
@@ -281,9 +279,18 @@ public final class GtmbReflectBridge implements GtmbBridge {
     private final String detectedVersion;
     private final String healthDetail;
 
-    // Bounded summary cache keyed by "id|revision|size|mtime"
-    private final ConcurrentHashMap<String, CachedSummary> summaryCache =
-        new ConcurrentHashMap<String, CachedSummary>();
+    // True LRU summary cache sized >= 600 (> MAX_SCAN_FILES = 500) to avoid thrashing
+    private final Map<String, CachedSummary> summaryCache = Collections.synchronizedMap(
+        new LinkedHashMap<String, CachedSummary>(128, 0.75F, true) {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, CachedSummary> eldest) {
+                return size() > MAX_SUMMARY_CACHE;
+            }
+        });
+
+    private volatile Map<String, Object> lastMainThreadLiveSnapshot;
 
     private static final class CachedSummary {
         final long sizeX;
@@ -365,16 +372,25 @@ public final class GtmbReflectBridge implements GtmbBridge {
     }
 
     public static GtmbReflectBridge create(Logger log) {
-        return new GtmbReflectBridge(log, null, null);
+        return new GtmbReflectBridge(log, null, null, null);
+    }
+
+    public static GtmbReflectBridge create(Logger log, AssetRegistry assets) {
+        return new GtmbReflectBridge(log, null, null, assets);
     }
 
     /**
-     * Package-private constructor allowing unit tests to supply explicit library and config paths.
+     * Constructor allowing unit tests to supply explicit library and config paths.
      */
     public GtmbReflectBridge(Logger log, Path overrideLibraryDir, Path overrideConfigFile) {
+        this(log, overrideLibraryDir, overrideConfigFile, null);
+    }
+
+    public GtmbReflectBridge(Logger log, Path overrideLibraryDir, Path overrideConfigFile, AssetRegistry assets) {
         this.log = log;
         this.overrideLibraryDir = overrideLibraryDir;
         this.overrideConfigFile = overrideConfigFile;
+        this.assets = assets;
 
         this.clsGtmbApi = loadClass("com.miaokatze.gtmb.api.GTMBApi");
         this.clsNativeDef = loadClass("com.miaokatze.gtmb.hologram.gtnb.NativeBlueprintDefinition");
@@ -612,19 +628,13 @@ public final class GtmbReflectBridge implements GtmbBridge {
     // ---- 1. Public Blueprint Library ----
 
     @Override
-    public Map<String, Object> scanPublicLibrary(String query) {
-        String q = query != null ? query.trim().toLowerCase(Locale.ROOT) : "";
+    public Map<String, Object> snapshotLiveLibraryOnMainThread() {
         Path libDir = resolveLibraryDirectory();
         Path publicNativeDir = libDir != null ? libDir.resolve(PUBLIC_NATIVE_SUBDIR) : null;
-
         Object liveLibrary = getLiveServerLibrary();
         Map<String, Object> configMap = readLibraryConfig(liveLibrary);
 
-        Map<String, Map<String, Object>> byId = new LinkedHashMap<String, Map<String, Object>>();
-        long totalDiskBytes = 0L;
-        long totalCells = 0L;
-
-        // Source A: Live HologramServerLibrary published map
+        Map<String, Map<String, Object>> liveCards = new LinkedHashMap<String, Map<String, Object>>();
         if (liveLibrary != null && fLibPublished != null) {
             Object rawMap = getField(fLibPublished, liveLibrary);
             Object nativePublicStore = getField(fLibNativePublic, liveLibrary);
@@ -639,10 +649,69 @@ public final class GtmbReflectBridge implements GtmbBridge {
                     if (card != null) {
                         String id = strVal(card.get("id"));
                         if (!id.isEmpty()) {
-                            byId.put(id, card);
+                            liveCards.put(id, card);
                             count++;
                         }
                     }
+                }
+            }
+        }
+
+        String unavailMsg = "";
+        if (liveLibrary != null && mLibAvailable != null && !invokeBool(mLibAvailable, liveLibrary, true)) {
+            unavailMsg = invokeStr(mLibUnavailableMessage, liveLibrary, "");
+        }
+        if (unavailMsg.isEmpty() && liveLibrary != null) {
+            unavailMsg = strVal(getField(fLibLoadFailure, liveLibrary));
+        }
+
+        Map<String, Object> snap = new LinkedHashMap<String, Object>();
+        snap.put("liveBackend", Boolean.valueOf(liveLibrary != null));
+        snap.put("libraryReady", Boolean.valueOf(liveLibrary != null
+            ? boolField(fLibReady, liveLibrary, true)
+            : (libDir != null && Files.isDirectory(libDir))));
+        snap.put("activeUploads", Integer.valueOf(liveLibrary != null ? intField(fLibActiveUploads, liveLibrary, 0) : 0));
+        snap.put("activeDownloads", Integer.valueOf(liveLibrary != null ? intField(fLibActiveDownloads, liveLibrary, 0) : 0));
+        snap.put("catalogRevision", Long.valueOf(liveLibrary != null ? longField(fLibCatalogRevision, liveLibrary, 0L) : 0L));
+        snap.put("storedBytes", Long.valueOf(liveLibrary != null ? longField(fLibStoredBytes, liveLibrary, 0L) : 0L));
+        snap.put("libraryDir", libDir != null ? libDir.toString() : "");
+        snap.put("unavailableMessage", unavailMsg);
+        snap.put("config", configMap);
+        snap.put("liveCards", liveCards);
+        this.lastMainThreadLiveSnapshot = snap;
+        return snap;
+    }
+
+    @Override
+    public Map<String, Object> scanPublicLibrary(String query) {
+        return scanPublicLibraryWithSnapshot(query, this.lastMainThreadLiveSnapshot);
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> scanPublicLibraryWithSnapshot(String query, Map<String, Object> liveSnapshot) {
+        String q = query != null ? query.trim().toLowerCase(Locale.ROOT) : "";
+        Path libDir = resolveLibraryDirectorySafe(liveSnapshot);
+        Path publicNativeDir = libDir != null ? libDir.resolve(PUBLIC_NATIVE_SUBDIR) : null;
+
+        Map<String, Object> configMap;
+        if (liveSnapshot != null && liveSnapshot.get("config") instanceof Map) {
+            configMap = new LinkedHashMap<String, Object>((Map<String, Object>) liveSnapshot.get("config"));
+        } else {
+            configMap = readLibraryConfig(null);
+        }
+
+        Map<String, Map<String, Object>> byId = new LinkedHashMap<String, Map<String, Object>>();
+        long totalDiskBytes = 0L;
+        long totalCells = 0L;
+
+        // Source A: Pre-captured main-thread HologramServerLibrary snapshot (never touch live map off main thread)
+        if (liveSnapshot != null && liveSnapshot.get("liveCards") instanceof Map) {
+            Map<?, ?> liveCards = (Map<?, ?>) liveSnapshot.get("liveCards");
+            for (Map.Entry<?, ?> e : liveCards.entrySet()) {
+                if (byId.size() >= MAX_SCAN_FILES) break;
+                if (e.getKey() != null && e.getValue() instanceof Map) {
+                    byId.put(String.valueOf(e.getKey()), new LinkedHashMap<String, Object>((Map<String, Object>) e.getValue()));
                 }
             }
         }
@@ -678,29 +747,27 @@ public final class GtmbReflectBridge implements GtmbBridge {
             }
         }
 
+        boolean liveBackend = liveSnapshot != null && Boolean.TRUE.equals(liveSnapshot.get("liveBackend"));
+        boolean libraryReady = liveSnapshot != null && liveSnapshot.containsKey("libraryReady")
+            ? Boolean.TRUE.equals(liveSnapshot.get("libraryReady"))
+            : (libDir != null && Files.isDirectory(libDir));
+        int activeUploads = liveSnapshot != null ? (int) longVal(liveSnapshot.get("activeUploads"), 0L) : 0;
+        int activeDownloads = liveSnapshot != null ? (int) longVal(liveSnapshot.get("activeDownloads"), 0L) : 0;
+        long catalogRevision = liveSnapshot != null ? longVal(liveSnapshot.get("catalogRevision"), 0L) : 0L;
+        long liveStoredBytes = liveSnapshot != null ? longVal(liveSnapshot.get("storedBytes"), 0L) : 0L;
+        String unavailMsg = liveSnapshot != null ? strVal(liveSnapshot.get("unavailableMessage")) : "";
+
         Map<String, Object> stats = new LinkedHashMap<String, Object>();
         stats.put("totalBlueprints", Integer.valueOf(allEntries.size()));
         stats.put("matchedBlueprints", Integer.valueOf(filtered.size()));
         stats.put("totalBytes", Long.valueOf(totalDiskBytes));
         stats.put("totalCells", Long.valueOf(totalCells));
-        stats.put("liveBackend", Boolean.valueOf(liveLibrary != null));
-        stats.put("libraryReady", Boolean.valueOf(liveLibrary != null
-            ? boolField(fLibReady, liveLibrary, true)
-            : (libDir != null && Files.isDirectory(libDir))));
-        stats.put("activeUploads", Integer.valueOf(liveLibrary != null ? intField(fLibActiveUploads, liveLibrary, 0) : 0));
-        stats.put("activeDownloads", Integer.valueOf(liveLibrary != null ? intField(fLibActiveDownloads, liveLibrary, 0) : 0));
-        stats.put("catalogRevision", Long.valueOf(liveLibrary != null ? longField(fLibCatalogRevision, liveLibrary, 0L) : 0L));
-        stats.put("storedBytes", Long.valueOf(liveLibrary != null
-            ? Math.max(totalDiskBytes, longField(fLibStoredBytes, liveLibrary, 0L))
-            : totalDiskBytes));
-
-        String unavailMsg = "";
-        if (liveLibrary != null && mLibAvailable != null && !invokeBool(mLibAvailable, liveLibrary, true)) {
-            unavailMsg = invokeStr(mLibUnavailableMessage, liveLibrary, "");
-        }
-        if (unavailMsg.isEmpty() && liveLibrary != null) {
-            unavailMsg = strVal(getField(fLibLoadFailure, liveLibrary));
-        }
+        stats.put("liveBackend", Boolean.valueOf(liveBackend));
+        stats.put("libraryReady", Boolean.valueOf(libraryReady));
+        stats.put("activeUploads", Integer.valueOf(activeUploads));
+        stats.put("activeDownloads", Integer.valueOf(activeDownloads));
+        stats.put("catalogRevision", Long.valueOf(catalogRevision));
+        stats.put("storedBytes", Long.valueOf(Math.max(totalDiskBytes, liveStoredBytes)));
 
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("ok", Boolean.TRUE);
@@ -714,6 +781,19 @@ public final class GtmbReflectBridge implements GtmbBridge {
         out.put("stats", stats);
         out.put("config", configMap);
         return out;
+    }
+
+    private Path resolveLibraryDirectorySafe(Map<String, Object> liveSnapshot) {
+        if (overrideLibraryDir != null) {
+            return overrideLibraryDir;
+        }
+        if (liveSnapshot != null) {
+            String dir = strVal(liveSnapshot.get("libraryDir"));
+            if (!dir.isEmpty()) {
+                return Paths.get(dir);
+            }
+        }
+        return resolveLibraryDirectory();
     }
 
     // ---- 2. Blueprint Detail, Layer Preview & BOM ----
@@ -996,53 +1076,20 @@ public final class GtmbReflectBridge implements GtmbBridge {
         boolean executed = false;
         String methodUsed = "none";
 
-        // Path A: Execute /gtmblibrary set <uploadKiB> <downloadKiB> <quota> via MinecraftServer command manager
+        // Path A: Execute /gtmblibrary set <uploadKiB> <downloadKiB> <quota> via ExtCommandUtil
         try {
             MinecraftServer server = MinecraftServer.getServer();
             if (server != null && server.getCommandManager() != null) {
                 final String senderName = "GridDeck:" + (actor != null && !actor.isEmpty() ? actor : "OP");
-                final World fallbackWorld = (server.worldServers != null && server.worldServers.length > 0)
-                    ? server.worldServers[0] : null;
-                ICommandSender virtualSender = new ICommandSender() {
-                    @Override
-                    public String getCommandSenderName() {
-                        return senderName;
-                    }
-
-                    @Override
-                    public IChatComponent func_145748_c_() {
-                        return new ChatComponentText(senderName);
-                    }
-
-                    @Override
-                    public void addChatMessage(IChatComponent component) {
-                        if (component != null && lines.size() < 20) {
-                            lines.add(component.getUnformattedText());
-                        }
-                    }
-
-                    @Override
-                    public boolean canCommandSenderUseCommand(int permLevel, String commandName) {
-                        return true;
-                    }
-
-                    @Override
-                    public ChunkCoordinates getPlayerCoordinates() {
-                        return new ChunkCoordinates(0, 64, 0);
-                    }
-
-                    @Override
-                    public World getEntityWorld() {
-                        return fallbackWorld;
-                    }
-                };
-                int resCount = server.getCommandManager().executeCommand(virtualSender, command);
-                if (resCount > 0 || !lines.isEmpty()) {
+                ExtCommandUtil.CommandExecResult exec = ExtCommandUtil.execute(server, senderName, command);
+                lines.addAll(exec.lines);
+                if (exec.ok) {
                     boolean looksFailed = false;
-                    for (int i = 0; i < lines.size(); i++) {
-                        String ln = lines.get(i).toLowerCase(Locale.ROOT);
-                        if (ln.contains("unknown command") || ln.contains("dedicated server required")
-                            || ln.contains("still loading") || ln.contains("operator level 4")) {
+                    for (int i = 0; i < exec.lines.size(); i++) {
+                        String ln = exec.lines.get(i).toLowerCase(Locale.ROOT);
+                        if (ln.contains("dedicated server required")
+                            || ln.contains("still loading")
+                            || ln.contains("operator level 4")) {
                             looksFailed = true;
                             break;
                         }
@@ -1051,9 +1098,12 @@ public final class GtmbReflectBridge implements GtmbBridge {
                         executed = true;
                         methodUsed = "command";
                     }
+                } else if (!exec.errorReason.isEmpty() && lines.isEmpty()) {
+                    lines.add(exec.errorReason);
                 }
             }
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             lines.add("command error: " + safeErrorMessage(t));
         }
 
@@ -1255,7 +1305,8 @@ public final class GtmbReflectBridge implements GtmbBridge {
         return cfg;
     }
 
-    private void writeLibraryConfigFile(Path cfgFile, int uploadKiB, int downloadKiB, int quota) throws IOException {
+    public synchronized void writeLibraryConfigFile(Path cfgFile, int uploadKiB, int downloadKiB, int quota)
+        throws IOException {
         Path parent = cfgFile.getParent();
         if (parent != null && !Files.exists(parent)) {
             Files.createDirectories(parent);
@@ -1263,51 +1314,107 @@ public final class GtmbReflectBridge implements GtmbBridge {
         if (Files.isSymbolicLink(cfgFile)) {
             throw new IOException("Refusing to write symlink config file");
         }
+        List<String> out;
         if (Files.isRegularFile(cfgFile)) {
             List<String> lines = Files.readAllLines(cfgFile, StandardCharsets.UTF_8);
-            List<String> out = new ArrayList<String>(lines.size() + 3);
+            out = new ArrayList<String>(lines.size() + 6);
             boolean setUp = false;
             boolean setDown = false;
             boolean setQuota = false;
+            boolean inSection = false;
+            boolean foundSection = false;
+            int sectionDepth = 0;
+            int targetCloseIdx = -1;
+
             for (int i = 0; i < lines.size(); i++) {
                 String ln = lines.get(i);
-                if (CFG_INT_UPLOAD.matcher(ln).matches()) {
-                    out.add("    I:uploadKiBPerSecond=" + uploadKiB);
-                    setUp = true;
-                } else if (CFG_INT_DOWNLOAD.matcher(ln).matches()) {
-                    out.add("    I:downloadKiBPerSecond=" + downloadKiB);
-                    setDown = true;
-                } else if (CFG_INT_QUOTA.matcher(ln).matches()) {
-                    out.add("    I:maxUploadsPerPlayer=" + quota);
-                    setQuota = true;
-                } else {
+                String trimmed = ln.trim();
+                int opens = countChar(ln, '{');
+                int closes = countChar(ln, '}');
+
+                if (!inSection) {
+                    String lower = trimmed.toLowerCase(Locale.ROOT);
+                    if (lower.startsWith("serverblueprintlibrary") && opens > 0) {
+                        inSection = true;
+                        foundSection = true;
+                        sectionDepth = opens - closes;
+                        out.add(ln);
+                        if (sectionDepth <= 0) {
+                            inSection = false;
+                            targetCloseIdx = out.size() - 1;
+                        }
+                        continue;
+                    }
                     out.add(ln);
-                }
-            }
-            if (!setUp || !setDown || !setQuota) {
-                int insertAt = out.size();
-                for (int i = out.size() - 1; i >= 0; i--) {
-                    if ("}".equals(out.get(i).trim())) {
-                        insertAt = i;
-                        break;
+                } else {
+                    int nextDepth = sectionDepth + opens - closes;
+                    if (sectionDepth == 1 && nextDepth == 1) {
+                        if (CFG_INT_UPLOAD.matcher(ln).matches()) {
+                            out.add("    I:uploadKiBPerSecond=" + uploadKiB);
+                            setUp = true;
+                            continue;
+                        }
+                        if (CFG_INT_DOWNLOAD.matcher(ln).matches()) {
+                            out.add("    I:downloadKiBPerSecond=" + downloadKiB);
+                            setDown = true;
+                            continue;
+                        }
+                        if (CFG_INT_QUOTA.matcher(ln).matches()) {
+                            out.add("    I:maxUploadsPerPlayer=" + quota);
+                            setQuota = true;
+                            continue;
+                        }
+                    }
+                    out.add(ln);
+                    sectionDepth = nextDepth;
+                    if (sectionDepth <= 0) {
+                        inSection = false;
+                        targetCloseIdx = out.size() - 1;
                     }
                 }
+            }
+
+            if (foundSection) {
+                int insertAt = targetCloseIdx >= 0 ? targetCloseIdx : out.size();
                 if (!setUp) out.add(insertAt++, "    I:uploadKiBPerSecond=" + uploadKiB);
                 if (!setDown) out.add(insertAt++, "    I:downloadKiBPerSecond=" + downloadKiB);
                 if (!setQuota) out.add(insertAt, "    I:maxUploadsPerPlayer=" + quota);
+            } else {
+                if (!out.isEmpty() && !out.get(out.size() - 1).trim().isEmpty()) {
+                    out.add("");
+                }
+                out.add("serverblueprintlibrary {");
+                out.add("    I:downloadKiBPerSecond=" + downloadKiB);
+                out.add("    I:maxUploadsPerPlayer=" + quota);
+                out.add("    I:uploadKiBPerSecond=" + uploadKiB);
+                out.add("}");
             }
-            Files.write(cfgFile, out, StandardCharsets.UTF_8);
         } else {
-            List<String> fresh = new ArrayList<String>();
-            fresh.add("# Configuration file");
-            fresh.add("");
-            fresh.add("serverblueprintlibrary {");
-            fresh.add("    I:downloadKiBPerSecond=" + downloadKiB);
-            fresh.add("    I:maxUploadsPerPlayer=" + quota);
-            fresh.add("    I:uploadKiBPerSecond=" + uploadKiB);
-            fresh.add("}");
-            Files.write(cfgFile, fresh, StandardCharsets.UTF_8);
+            out = new ArrayList<String>();
+            out.add("# Configuration file");
+            out.add("");
+            out.add("serverblueprintlibrary {");
+            out.add("    I:downloadKiBPerSecond=" + downloadKiB);
+            out.add("    I:maxUploadsPerPlayer=" + quota);
+            out.add("    I:uploadKiBPerSecond=" + uploadKiB);
+            out.add("}");
         }
+
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < out.size(); i++) {
+            if (i > 0) sb.append('\n');
+            sb.append(out.get(i));
+        }
+        sb.append('\n');
+        AtomicJsonStore.writeStringAtomic(cfgFile.toFile(), sb.toString(), true);
+    }
+
+    private static int countChar(String s, char c) {
+        int n = 0;
+        for (int i = 0; i < s.length(); i++) {
+            if (s.charAt(i) == c) n++;
+        }
+        return n;
     }
 
     private Map<String, Object> buildCardFromLiveEntry(Object entry, Object nativePublicStore,
@@ -1566,11 +1673,16 @@ public final class GtmbReflectBridge implements GtmbBridge {
     }
 
     private ResolvedSource resolveBlueprintSource(String id, Path libDir, Path publicNativeDir) {
-        // Guard against path traversal in id
-        if (id.contains("..") || id.contains("/") || id.contains("\\")) {
+        // Strict guard against path traversal, NUL bytes, Windows drive letters/alternate streams
+        if (id == null || id.isEmpty()
+            || id.indexOf('\0') >= 0
+            || id.indexOf(':') >= 0
+            || id.contains("..")
+            || id.contains("/")
+            || id.contains("\\")) {
             return null;
         }
-        // 1. Live HologramServerLibrary published map
+        // 1. Live HologramServerLibrary published map (when available)
         Object liveLib = getLiveServerLibrary();
         if (liveLib != null && fLibPublished != null) {
             Object rawMap = getField(fLibPublished, liveLib);
@@ -1579,7 +1691,7 @@ public final class GtmbReflectBridge implements GtmbBridge {
                 Object entry = ((Map<?, ?>) rawMap).get(id);
                 if (entry != null) {
                     Object slot = getField(fEntryNativeSlot, entry);
-                    Path pubFile = publicNativeDir != null ? publicNativeDir.resolve(id + PUBLIC_SUFFIX) : null;
+                    Path pubFile = resolveContainedFile(publicNativeDir, id + PUBLIC_SUFFIX);
                     if (slot != null && nativePublicStore != null) {
                         return new ResolvedSource(id, pubFile, entry, slot, nativePublicStore, true);
                     }
@@ -1591,40 +1703,46 @@ public final class GtmbReflectBridge implements GtmbBridge {
             }
         }
 
-        // 2. Direct disk lookup under .gtmb-public-native-v2/
+        // 2. Direct disk lookup under .gtmb-public-native-v2/ with strict Path.startsWith(baseDir) containment
         if (publicNativeDir != null && Files.isDirectory(publicNativeDir)) {
-            Path p = publicNativeDir.resolve(id + PUBLIC_SUFFIX);
-            if (Files.isRegularFile(p) && !Files.isSymbolicLink(p)) {
+            Path p = resolveContainedFile(publicNativeDir, id + PUBLIC_SUFFIX);
+            if (p != null && Files.isRegularFile(p) && !Files.isSymbolicLink(p)) {
                 boolean isRawNative = mDefHasMagic != null && invokeBool(mDefHasMagic, null, false, p);
                 return new ResolvedSource(id, p, null, null, null, !isRawNative);
             }
-            Path p2 = publicNativeDir.resolve(id + NATIVE_SUFFIX);
-            if (Files.isRegularFile(p2) && !Files.isSymbolicLink(p2)) {
+            Path p2 = resolveContainedFile(publicNativeDir, id + NATIVE_SUFFIX);
+            if (p2 != null && Files.isRegularFile(p2) && !Files.isSymbolicLink(p2)) {
                 return new ResolvedSource(id, p2, null, null, null, false);
             }
         }
 
-        // 3. Direct disk lookup under MiaoBlueprints/
+        // 3. Direct disk lookup under MiaoBlueprints/ with strict Path.startsWith(baseDir) containment
         if (libDir != null && Files.isDirectory(libDir)) {
-            Path p = libDir.resolve(id + PUBLIC_SUFFIX);
-            if (Files.isRegularFile(p) && !Files.isSymbolicLink(p)) {
+            Path p = resolveContainedFile(libDir, id + PUBLIC_SUFFIX);
+            if (p != null && Files.isRegularFile(p) && !Files.isSymbolicLink(p)) {
                 boolean isRawNative = mDefHasMagic != null && invokeBool(mDefHasMagic, null, false, p);
                 return new ResolvedSource(id, p, null, null, null, !isRawNative);
             }
-            Path p2 = libDir.resolve(id + NATIVE_SUFFIX);
-            if (Files.isRegularFile(p2) && !Files.isSymbolicLink(p2)) {
+            Path p2 = resolveContainedFile(libDir, id + NATIVE_SUFFIX);
+            if (p2 != null && Files.isRegularFile(p2) && !Files.isSymbolicLink(p2)) {
                 return new ResolvedSource(id, p2, null, null, null, false);
             }
         }
 
-        // 4. NativeBlueprintPairStore lookup
+        // 4. NativeBlueprintPairStore lookup (must remain strictly contained within libDir)
         if (libDir != null && mPairActive != null) {
             try {
+                Path normBase = libDir.toAbsolutePath().normalize();
                 Object activeMap = mPairActive.invoke(null, libDir);
                 if (activeMap instanceof Map) {
                     Object val = ((Map<?, ?>) activeMap).get(id);
-                    if (val instanceof Path && Files.isRegularFile((Path) val) && !Files.isSymbolicLink((Path) val)) {
-                        return new ResolvedSource(id, (Path) val, null, null, null, false);
+                    if (val instanceof Path) {
+                        Path candidate = ((Path) val).toAbsolutePath().normalize();
+                        if (candidate.startsWith(normBase)
+                            && Files.isRegularFile(candidate)
+                            && !Files.isSymbolicLink(candidate)) {
+                            return new ResolvedSource(id, candidate, null, null, null, false);
+                        }
                     }
                 }
             } catch (Throwable ignored) {
@@ -1632,6 +1750,22 @@ public final class GtmbReflectBridge implements GtmbBridge {
             }
         }
         return null;
+    }
+
+    private static Path resolveContainedFile(Path baseDir, String fileName) {
+        if (baseDir == null || fileName == null || fileName.isEmpty()) {
+            return null;
+        }
+        try {
+            Path normBase = baseDir.toAbsolutePath().normalize();
+            Path resolved = normBase.resolve(fileName).normalize();
+            if (!resolved.startsWith(normBase)) {
+                return null;
+            }
+            return resolved;
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     private byte[] downloadPublicWrapperBytes(ResolvedSource src) throws Exception {
@@ -1698,6 +1832,59 @@ public final class GtmbReflectBridge implements GtmbBridge {
     }
 
     private String resolveLocalizedName(String itemId, String blockId, int meta, String prompt) {
+        // Off-main-thread safe: check cached AssetRegistry only (never construct ItemStack off main thread!)
+        String itemKey = !itemId.isEmpty() ? ("item:" + itemId + "@" + meta) : "";
+        if (assets != null && !itemKey.isEmpty()) {
+            try {
+                String cached = assets.getLocalizedName(itemKey);
+                if (cached != null && !cached.trim().isEmpty()) {
+                    return cached.trim();
+                }
+                assets.requestLocalizedName(itemKey, "item", itemId, meta);
+            } catch (Throwable ignored) {}
+        }
+        if (prompt != null && !prompt.isEmpty()) {
+            return prompt;
+        }
+        String raw = !itemId.isEmpty() ? itemId : blockId;
+        if (raw.isEmpty()) return "Unknown Block";
+        return meta > 0 ? (raw + "@" + meta) : raw;
+    }
+
+    @Override
+    public Map<String, String> resolveLocalizedNamesOnMainThread(List<Map<String, Object>> bomRows) {
+        Map<String, String> resolved = new LinkedHashMap<String, String>();
+        if (bomRows == null || bomRows.isEmpty()) {
+            return resolved;
+        }
+        for (int i = 0; i < bomRows.size(); i++) {
+            Map<String, Object> row = bomRows.get(i);
+            if (row == null) continue;
+            String itemKey = strVal(row.get("itemKey"));
+            String blockId = strVal(row.get("blockId"));
+            int meta = row.get("meta") instanceof Number ? ((Number) row.get("meta")).intValue() : 0;
+            String itemId = "";
+            if (itemKey.startsWith("item:")) {
+                int at = itemKey.lastIndexOf('@');
+                itemId = at > 5 ? itemKey.substring(5, at) : itemKey.substring(5);
+            }
+            if (itemKey.isEmpty() && blockId.isEmpty()) continue;
+            if (assets != null && !itemKey.isEmpty()) {
+                String cached = assets.getLocalizedName(itemKey);
+                if (cached != null && !cached.trim().isEmpty()) {
+                    resolved.put(itemKey, cached.trim());
+                    continue;
+                }
+            }
+            String dn = resolveItemStackNameMainThread(itemId, blockId, meta);
+            if (dn != null && !dn.isEmpty() && !itemKey.isEmpty()) {
+                resolved.put(itemKey, dn);
+            }
+        }
+        return resolved;
+    }
+
+    private static String resolveItemStackNameMainThread(String itemId, String blockId, int meta) {
         try {
             if (!itemId.isEmpty() && Item.itemRegistry != null) {
                 Object obj = Item.itemRegistry.getObject(itemId);
@@ -1721,15 +1908,8 @@ public final class GtmbReflectBridge implements GtmbBridge {
                     }
                 }
             }
-        } catch (Throwable ignored) {
-            // Outside live MC runtime or item display name threw
-        }
-        if (prompt != null && !prompt.isEmpty()) {
-            return prompt;
-        }
-        String raw = !itemId.isEmpty() ? itemId : blockId;
-        if (raw.isEmpty()) return "Unknown Block";
-        return meta > 0 ? (raw + "@" + meta) : raw;
+        } catch (Throwable ignored) {}
+        return null;
     }
 
     private List<Map<String, Object>> buildBom(Object def, ElementMeta[] elements, List<Integer> layerYs) {
@@ -2376,9 +2556,6 @@ public final class GtmbReflectBridge implements GtmbBridge {
     }
 
     private void putSummaryCache(String key, CachedSummary val) {
-        if (summaryCache.size() >= MAX_DETAIL_CACHE) {
-            summaryCache.clear();
-        }
         summaryCache.put(key, val);
     }
 
@@ -2444,32 +2621,22 @@ public final class GtmbReflectBridge implements GtmbBridge {
     }
 
     private static String detectGtmbModVersion() {
-        try {
-            Map<String, ModContainer> mods = Loader.instance().getIndexedModList();
-            if (mods != null) {
-                ModContainer mc = mods.get("gtmb");
-                if (mc != null) {
-                    String v = mc.getDisplayVersion();
-                    if (v == null || v.trim().isEmpty()) {
-                        v = mc.getVersion();
-                    }
-                    return v != null ? v.trim() : "unknown";
-                }
-            }
-        } catch (Throwable ignored) {
-            // Outside live Forge runtime (e.g. unit tests)
+        String ver = ExtReflectUtil.detectModVersion("gtmb");
+        if (ver != null && !ver.isEmpty()) {
+            return ver;
         }
-        return "not_loaded";
+        try {
+            return Loader.isModLoaded("gtmb") ? "unknown" : "not_loaded";
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            return "not_loaded";
+        }
     }
 
     // ---- Reflection & Primitive Utilities ----
 
     private static Class<?> loadClass(String name) {
-        try {
-            return Class.forName(name, false, GtmbReflectBridge.class.getClassLoader());
-        } catch (Throwable ignored) {
-            return null;
-        }
+        return ExtReflectUtil.loadClass(name);
     }
 
     private static Method findMethod(Class<?> cls, String name, Class<?>... params) {
@@ -2477,19 +2644,7 @@ public final class GtmbReflectBridge implements GtmbBridge {
         for (Class<?> p : params) {
             if (p == null) return null;
         }
-        try {
-            Method m = cls.getDeclaredMethod(name, params);
-            m.setAccessible(true);
-            return m;
-        } catch (Throwable ignored) {
-            try {
-                Method m = cls.getMethod(name, params);
-                m.setAccessible(true);
-                return m;
-            } catch (Throwable ignored2) {
-                return null;
-            }
-        }
+        return ExtReflectUtil.findMethod(cls, name, params);
     }
 
     private static Constructor<?> findConstructor(Class<?> cls, Class<?>... params) {
@@ -2507,18 +2662,7 @@ public final class GtmbReflectBridge implements GtmbBridge {
     }
 
     private static Field findField(Class<?> cls, String name) {
-        if (cls == null) return null;
-        Class<?> cur = cls;
-        while (cur != null && cur != Object.class) {
-            try {
-                Field f = cur.getDeclaredField(name);
-                f.setAccessible(true);
-                return f;
-            } catch (Throwable ignored) {
-                cur = cur.getSuperclass();
-            }
-        }
-        return null;
+        return ExtReflectUtil.findField(cls, name);
     }
 
     private static Object getField(Field f, Object target) {

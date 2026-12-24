@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { socket } from '../../core/GridDeckSocket';
 import { PanelProps } from '../../core/panelRegistry';
+import { asArr, asNum, asRec, asStr } from '../../core/parse';
+import { usePolling } from '../../core/usePolling';
 import { Icon } from '../../shell/icons';
 import { formatCompactCount, formatExactCount } from './format';
 import { matchesSearch } from './pinyin';
@@ -25,24 +27,6 @@ interface EssentiaEntry {
 
 type EssentiaFilter = 'all' | 'primal' | 'compound';
 
-function asRec(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
-}
-
-function asArr(v: unknown): unknown[] {
-  return Array.isArray(v) ? v : [];
-}
-
-function asStr(v: unknown, def = ''): string {
-  return v === null || v === undefined ? def : String(v);
-}
-
-function asNum(v: unknown, def = 0): number {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : def;
-}
-
 function sanitizeHex(hex: string): string {
   const clean = (hex || '').trim();
   if (/^#[0-9a-fA-F]{6}$/.test(clean)) return clean;
@@ -56,7 +40,7 @@ function AspectGlyph({ colorHex, tag, iconKey, primal }: { colorHex: string; tag
 
   return (
     <div
-      style={`position:relative;width:54px;height:54px;flex-shrink:0;display:flex;align-items:center;justify-content:center;border-radius:50%;background:radial-gradient(circle at 35% 30%, ${colorHex}44, #080e1c 74%);border:2px solid ${colorHex};box-shadow:0 0 14px ${colorHex}55, inset 0 0 10px ${colorHex}33`}
+      style={`position:relative;width:54px;height:54px;flex-shrink:0;display:flex;align-items:center;justify-content:center;border-radius:50%;background:radial-gradient(circle at 35% 30%, ${colorHex}44, var(--slot-bg) 74%);border:2px solid ${colorHex};box-shadow:0 0 14px ${colorHex}55, inset 0 0 10px ${colorHex}33`}
     >
       {/* Subtle geometric alchemical ring */}
       <svg
@@ -174,13 +158,17 @@ export default function AeEssentiaPanel({ lang, selectedNetworkId, onSelectNetwo
 
   useEffect(() => {
     if (!bridgeId) return;
-    const t = window.setTimeout(() => refresh(bridgeId, filter, query, false), 120);
-    const interval = window.setInterval(() => refresh(bridgeId, filter, query, true), 5000);
+    const t = window.setTimeout(() => void refresh(bridgeId, filter, query, false), 120);
     return () => {
       window.clearTimeout(t);
-      window.clearInterval(interval);
     };
   }, [bridgeId, filter, query]);
+
+  usePolling(
+    () => refresh(bridgeId, filter, query, true),
+    5000,
+    { enabled: Boolean(bridgeId), immediate: false, socket }
+  );
 
   const filtered = useMemo(() => {
     return entries

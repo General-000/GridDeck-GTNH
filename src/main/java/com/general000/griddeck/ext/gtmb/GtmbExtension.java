@@ -4,12 +4,13 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Set;
 
+import com.general000.griddeck.core.spi.AccessMode;
 import com.general000.griddeck.core.spi.GridDeckContext;
 import com.general000.griddeck.core.spi.GridDeckExtension;
+import com.general000.griddeck.core.util.JsonParams;
 import com.general000.griddeck.ext.gtmb.bridge.GtmbBridge;
 import com.general000.griddeck.ext.gtmb.bridge.GtmbReflectBridge;
 import com.general000.griddeck.ext.gtmb.service.GtmbService;
-import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
 /**
@@ -21,7 +22,11 @@ import com.google.gson.JsonObject;
  */
 public final class GtmbExtension implements GridDeckExtension {
 
+    public static final String LIBRARY_WARM_TASK_ID = "gtmb_library_warm";
+    public static final long LIBRARY_WARM_PERIOD_MS = 30_000L;
+
     private final GtmbBridge injectedBridge;
+    private GridDeckContext ctx;
     private GtmbBridge bridge;
     private GtmbService service;
 
@@ -46,7 +51,7 @@ public final class GtmbExtension implements GridDeckExtension {
 
     @Override
     public String version() {
-        return "1.0.0";
+        return "2.6.0";
     }
 
     @Override
@@ -61,7 +66,10 @@ public final class GtmbExtension implements GridDeckExtension {
 
     @Override
     public Set<String> optional() {
-        return Collections.singleton(GtmbService.CONTRACT_AE_STORAGE_QUERY);
+        Set<String> opt = new LinkedHashSet<String>();
+        opt.add(GtmbService.CONTRACT_AE_STORAGE_QUERY_BATCH);
+        opt.add(GtmbService.CONTRACT_AE_STORAGE_QUERY);
+        return Collections.unmodifiableSet(opt);
     }
 
     @Override
@@ -81,7 +89,10 @@ public final class GtmbExtension implements GridDeckExtension {
 
     @Override
     public void onEnable(GridDeckContext ctx) {
-        this.bridge = injectedBridge != null ? injectedBridge : GtmbReflectBridge.create(ctx.logger());
+        this.ctx = ctx;
+        this.bridge = injectedBridge != null
+            ? injectedBridge
+            : GtmbReflectBridge.create(ctx.logger(), ctx.assets());
         ctx.reportBridgeHealth(
             "gtmb",
             bridge.getHealthStatus(),
@@ -89,38 +100,49 @@ public final class GtmbExtension implements GridDeckExtension {
             bridge.getHealthDetail());
         this.service = new GtmbService(ctx, bridge);
 
+        long warmPeriodMs = Math.max(LIBRARY_WARM_PERIOD_MS, ctx.scanCadenceMs());
+        ctx.scheduleAsync(LIBRARY_WARM_TASK_ID, () -> {
+            GtmbService svc = this.service;
+            if (svc != null && !ctx.isScanningPaused()) {
+                svc.warmLibraryCacheAsync();
+            }
+        }, warmPeriodMs);
+
         // ext.gtmb.library -> { query? }
-        ctx.registerHandler("library", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String query = str(obj, "query");
+        ctx.registerHandler("library", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            String query = JsonParams.str(obj, "query");
             return service.getLibrary(query);
         });
 
         // ext.gtmb.blueprint.detail -> { id, layerY?, bridgeId? }
-        ctx.registerHandler("blueprint.detail", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String id = str(obj, "id");
-            Integer layerY = optInt(obj, "layerY");
-            String bridgeId = str(obj, "bridgeId");
-            return service.getBlueprintDetail(id, layerY, bridgeId);
+        ctx.registerHandler("blueprint.detail", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            String id = JsonParams.str(obj, "id");
+            Integer layerY = JsonParams.optInt(obj, "layerY");
+            String bridgeId = JsonParams.str(obj, "bridgeId");
+            return service.getBlueprintDetail(sid, user, op, id, layerY, bridgeId);
         });
 
         // ext.gtmb.jobs -> active placement/demolition/AE crafting orders + runtime metrics
-        ctx.registerHandler("jobs", (sid, user, op, payload) -> service.getJobs());
+        ctx.registerHandler("jobs", AccessMode.READ_ONLY,
+            (sid, user, op, payload) -> service.getJobs(sid, user, op));
 
         // ext.gtmb.recovery -> OP-only crash-recovery receipts
-        ctx.registerHandler("recovery", (sid, user, op, payload) -> service.getRecovery(user, op));
+        ctx.registerHandler("recovery", AccessMode.ADMIN_OP,
+            (sid, user, op, payload) -> service.getRecovery(sid, user, op));
 
         // ext.gtmb.config.set -> OP-only { uploadKiB, downloadKiB, quota }
-        ctx.registerHandler("config.set", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            Integer uploadKiB = optInt(obj, "uploadKiB");
-            Integer downloadKiB = optInt(obj, "downloadKiB");
-            Integer quota = optInt(obj, "quota");
+        ctx.registerHandler("config.set", AccessMode.ADMIN_OP, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            Integer uploadKiB = JsonParams.optInt(obj, "uploadKiB");
+            Integer downloadKiB = JsonParams.optInt(obj, "downloadKiB");
+            Integer quota = JsonParams.optInt(obj, "quota");
             if (uploadKiB == null || downloadKiB == null || quota == null) {
                 throw new IllegalArgumentException("config.set 必须提供 uploadKiB、downloadKiB 和 quota");
             }
             return service.setLibraryConfig(
+                sid,
                 uploadKiB.intValue(),
                 downloadKiB.intValue(),
                 quota.intValue(),
@@ -131,27 +153,11 @@ public final class GtmbExtension implements GridDeckExtension {
 
     @Override
     public void onDisable() {
+        if (this.ctx != null) {
+            this.ctx.cancelTask(LIBRARY_WARM_TASK_ID);
+            this.ctx = null;
+        }
         this.service = null;
         this.bridge = null;
-    }
-
-    // ---- JSON helpers ----
-
-    private static JsonObject asObj(JsonElement el) {
-        return (el != null && el.isJsonObject()) ? el.getAsJsonObject() : new JsonObject();
-    }
-
-    private static String str(JsonObject obj, String key) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) return null;
-        return obj.get(key).getAsString();
-    }
-
-    private static Integer optInt(JsonObject obj, String key) {
-        if (!obj.has(key) || obj.get(key).isJsonNull()) return null;
-        try {
-            return Integer.valueOf(obj.get(key).getAsInt());
-        } catch (Exception e) {
-            return null;
-        }
     }
 }

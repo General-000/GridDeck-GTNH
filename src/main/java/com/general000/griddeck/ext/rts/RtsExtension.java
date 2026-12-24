@@ -11,12 +11,14 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
+import com.general000.griddeck.core.spi.AccessMode;
 import com.general000.griddeck.core.spi.ContractResult;
 import com.general000.griddeck.core.spi.ExecutionMode;
 import com.general000.griddeck.core.spi.GridDeckContext;
 import com.general000.griddeck.core.spi.GridDeckExtension;
 import com.general000.griddeck.core.spi.ParamDescriptor;
 import com.general000.griddeck.core.spi.RegistrationContext;
+import com.general000.griddeck.core.util.JsonParams;
 import com.general000.griddeck.ext.rts.bridge.RtsWorldBridge;
 import com.general000.griddeck.ext.rts.bridge.block.BlockRtsNode;
 import com.general000.griddeck.ext.rts.bridge.block.ItemBlockRtsNode;
@@ -67,7 +69,7 @@ public final class RtsExtension implements GridDeckExtension {
 
     @Override
     public String version() {
-        return "1.0.0-alpha.7";
+        return "2.6.0";
     }
 
     @Override
@@ -98,6 +100,7 @@ public final class RtsExtension implements GridDeckExtension {
         this.controlService = new RtsControlService(ctx, worldBridge, settingsStore, anchorRegistry);
         this.aeBridgeService = new RtsAeBridgeService(ctx, settingsStore, anchorRegistry);
         this.markerStore = new RtsMarkerStore(worldBridge.getWorldSaveDataDir(), ctx.logger());
+        this.coordinator.setPeriodicCleanupHook(controlService::pruneDisconnectedSessions);
 
         ctx.contracts().provide("ops.refresh", 1, ExecutionMode.MAIN_THREAD, payload -> {
             long t0 = System.nanoTime();
@@ -140,169 +143,195 @@ public final class RtsExtension implements GridDeckExtension {
         ctx.contracts().provideWithContext("anchor", 1, ExecutionMode.MAIN_THREAD,
             (callCtx, payload) -> CompletableFuture.completedFuture(anchorRegistry.handleContract(callCtx, payload)));
 
-        // 2. rts.marker.v1 (RTS-2: shared tactical markers & zones for future VEH-1 drones/vehicles)
+        // 2. rts.marker.v1 (RTS-2: shared tactical markers & zones for ext.vehicle drones/vehicles)
         ctx.contracts().provideWithContext("marker", 1, ExecutionMode.MAIN_THREAD,
             (callCtx, payload) -> CompletableFuture.completedFuture(markerStore.handleContract(callCtx, payload)));
 
-        // ---- RTS-1 Text RPC Handlers ----
-        ctx.registerHandler("nodes.list", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            int page = intVal(obj, "page", 1);
-            int pageSize = intVal(obj, "pageSize", 0);
-            return coordinator.handleNodesList(page, pageSize);
+        // ---- RTS-1 Text RPC Handlers (Explicit Declarative AccessMode on every handler) ----
+        ctx.registerHandler("nodes.list", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            int page = JsonParams.intVal(obj, "page", 1);
+            int pageSize = JsonParams.intVal(obj, "pageSize", 0);
+            return coordinator.handleNodesList(sid, user, op, page, pageSize);
         });
 
-        ctx.registerHandler("nodes.rename", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            return coordinator.handleNodeRename(str(obj, "anchorId"), str(obj, "name"), user, op);
+        ctx.registerHandler("nodes.rename", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            return coordinator.handleNodeRename(JsonParams.str(obj, "anchorId"), JsonParams.str(obj, "name"), user, op);
         });
 
-        ctx.registerHandler("nodes.create", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            if (!obj.has("x") || !obj.has("z")) {
+        ctx.registerHandler("nodes.create", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            Integer x = JsonParams.optInt(obj, "x");
+            Integer z = JsonParams.optInt(obj, "z");
+            if (x == null || z == null) {
                 throw new IllegalArgumentException("nodes.create 必须提供整数坐标 x, z（可选 dim, y, tier, name）");
             }
             return coordinator.handleVirtualNodeCreate(
-                str(obj, "name"),
-                intVal(obj, "dim", 0),
-                obj.get("x").getAsInt(),
-                intVal(obj, "y", 64),
-                obj.get("z").getAsInt(),
-                intVal(obj, "tier", 2),
+                JsonParams.str(obj, "name"),
+                JsonParams.intVal(obj, "dim", 0),
+                x.intValue(),
+                JsonParams.intVal(obj, "y", 64),
+                z.intValue(),
+                JsonParams.intVal(obj, "tier", 2),
                 user,
                 op);
         });
 
-        ctx.registerHandler("nodes.delete", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            return coordinator.handleVirtualNodeDelete(str(obj, "anchorId"), user, op);
+        ctx.registerHandler("nodes.delete", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            return coordinator.handleVirtualNodeDelete(JsonParams.str(obj, "anchorId"), user, op);
         });
 
-        ctx.registerHandler("view.open", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            return coordinator.handleViewOpen(sid, user, op, str(obj, "anchorId"));
+        ctx.registerHandler("view.open", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            return coordinator.handleViewOpen(sid, user, op, JsonParams.str(obj, "anchorId"));
         });
 
-        ctx.registerHandler("view.close", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            return coordinator.handleViewClose(sid, str(obj, "viewId"));
+        ctx.registerHandler("view.close", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            return coordinator.handleViewClose(sid, JsonParams.str(obj, "viewId"));
         });
 
-        ctx.registerHandler("node.sync", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String viewId = str(obj, "viewId");
-            int epoch = intVal(obj, "epoch", 0);
-            int knownPaletteRev = intVal(obj, "knownPaletteRev", 0);
+        ctx.registerHandler("node.sync", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            String viewId = JsonParams.str(obj, "viewId");
+            int epoch = JsonParams.intVal(obj, "epoch", 0);
+            int knownPaletteRev = JsonParams.intVal(obj, "knownPaletteRev", 0);
             Map<String, Integer> knownChunks = parseKnownChunks(obj.get("knownChunks"));
             return coordinator.handleNodeSync(sid, viewId, epoch, knownPaletteRev, knownChunks);
         });
 
-        ctx.registerHandler("view.slice", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String viewId = str(obj, "viewId");
-            int epoch = intVal(obj, "epoch", 0);
-            int yMin = intVal(obj, "yMin", 0);
-            int yMax = intVal(obj, "yMax", 255);
+        ctx.registerHandler("view.slice", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            String viewId = JsonParams.str(obj, "viewId");
+            int epoch = JsonParams.intVal(obj, "epoch", 0);
+            int yMin = JsonParams.intVal(obj, "yMin", 0);
+            int yMax = JsonParams.intVal(obj, "yMax", 255);
             return coordinator.handleViewSlice(sid, viewId, epoch, yMin, yMax);
         });
 
-        ctx.registerHandler("machines.list", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
+        ctx.registerHandler("machines.list", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
             return coordinator.handleMachinesList(
                 sid,
-                str(obj, "anchorId"),
-                str(obj, "viewId"),
-                str(obj, "status"),
-                intVal(obj, "page", 1),
-                intVal(obj, "pageSize", 50));
+                user,
+                op,
+                JsonParams.str(obj, "anchorId"),
+                JsonParams.str(obj, "viewId"),
+                JsonParams.str(obj, "status"),
+                JsonParams.intVal(obj, "page", 1),
+                JsonParams.intVal(obj, "pageSize", 50));
         });
 
-        ctx.registerHandler("inspect.block", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            if (!obj.has("dim") || !obj.has("x") || !obj.has("y") || !obj.has("z")) {
+        ctx.registerHandler("inspect.block", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            Integer dim = JsonParams.optInt(obj, "dim");
+            Integer x = JsonParams.optInt(obj, "x");
+            Integer y = JsonParams.optInt(obj, "y");
+            Integer z = JsonParams.optInt(obj, "z");
+            if (dim == null || x == null || y == null || z == null) {
                 throw new IllegalArgumentException("inspect.block 必须提供整数坐标 dim, x, y, z");
             }
             return coordinator.handleInspectBlock(
                 sid,
-                str(obj, "anchorId"),
-                str(obj, "viewId"),
-                obj.get("dim").getAsInt(),
-                obj.get("x").getAsInt(),
-                obj.get("y").getAsInt(),
-                obj.get("z").getAsInt());
+                user,
+                op,
+                JsonParams.str(obj, "anchorId"),
+                JsonParams.str(obj, "viewId"),
+                dim.intValue(),
+                x.intValue(),
+                y.intValue(),
+                z.intValue());
         });
 
-        ctx.registerHandler("settings.get", (sid, user, op, payload) -> coordinator.handleSettingsGet());
+        ctx.registerHandler("settings.get", AccessMode.READ_ONLY, (sid, user, op, payload) -> coordinator.handleSettingsGet());
 
-        ctx.registerHandler("settings.set", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
+        ctx.registerHandler("settings.set", AccessMode.ADMIN_OP, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
             return coordinator.handleSettingsSet(
                 op,
-                optInt(obj, "maxRadius"),
-                optInt(obj, "maxForcedChunksPerNode"),
-                optInt(obj, "maxForcedChunksGlobal"),
-                optBool(obj, "allowPersistentChunkLoading"),
-                optInt(obj, "sessionBinaryBudgetBytesPerSec"),
-                optBool(obj, "requireNodeToolModules"),
-                optBool(obj, "allowRemoteMaintenanceFix"),
-                optInt(obj, "maxBatchControlCount"));
+                JsonParams.optInt(obj, "maxRadius"),
+                JsonParams.optInt(obj, "maxForcedChunksPerNode"),
+                JsonParams.optInt(obj, "maxForcedChunksGlobal"),
+                JsonParams.optBool(obj, "allowPersistentChunkLoading"),
+                JsonParams.optInt(obj, "sessionBinaryBudgetBytesPerSec"),
+                JsonParams.optBool(obj, "requireNodeToolModules"),
+                JsonParams.optBool(obj, "allowRemoteMaintenanceFix"),
+                JsonParams.optInt(obj, "maxBatchControlCount"));
         });
 
         // ---- RTS-2 Factory Batch Control, Cross-Extension AE Restock & Tactical Markers ----
-        ctx.registerHandler("control.batch", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            String anchorId = str(obj, "anchorId");
-            String action = str(obj, "action");
+        ctx.registerHandler("control.batch", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            String anchorId = JsonParams.str(obj, "anchorId");
+            String action = JsonParams.str(obj, "action");
             List<RtsControlService.TargetCoord> targets = parseTargets(obj.get("targets"));
             return controlService.executeBatch(sid, user, op, anchorId, action, targets);
         });
 
-        ctx.registerHandler("ae.status", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            return aeBridgeService.getStatus(str(obj, "anchorId"));
+        ctx.registerHandler("ae.status", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            return aeBridgeService.getStatus(sid, user, op, JsonParams.str(obj, "anchorId"));
         });
 
-        ctx.registerHandler("ae.query", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            return aeBridgeService.queryStorage(str(obj, "anchorId"), str(obj, "bridgeId"), str(obj, "key"));
-        });
-
-        ctx.registerHandler("ae.order", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            return aeBridgeService.orderRestock(
-                str(obj, "anchorId"),
-                str(obj, "bridgeId"),
-                str(obj, "key"),
-                longVal(obj, "amount", 1L),
-                boolVal(obj, "ignoreMissing", false),
-                boolVal(obj, "liteMode", false),
+        ctx.registerHandler("ae.query", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            return aeBridgeService.queryStorage(
+                sid,
                 user,
-                str(obj, "sourceLabel"));
+                op,
+                JsonParams.str(obj, "anchorId"),
+                JsonParams.str(obj, "bridgeId"),
+                JsonParams.str(obj, "key"));
         });
 
-        ctx.registerHandler("markers.list", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
+        ctx.registerHandler("ae.order", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            return aeBridgeService.orderRestock(
+                sid,
+                user,
+                op,
+                JsonParams.str(obj, "anchorId"),
+                JsonParams.str(obj, "bridgeId"),
+                JsonParams.str(obj, "key"),
+                JsonParams.longVal(obj, "amount", 1L),
+                JsonParams.boolVal(obj, "ignoreMissing", false),
+                JsonParams.boolVal(obj, "liteMode", false),
+                JsonParams.str(obj, "sourceLabel"));
+        });
+
+        ctx.registerHandler("markers.list", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            String role = RtsAnchorRegistry.resolveRole(ctx, sid, op);
+            String guestOwner = RtsAnchorRegistry.resolveGuestOwner(ctx, sid);
             Map<String, Object> out = new LinkedHashMap<String, Object>();
             out.put("ok", Boolean.TRUE);
-            out.put("markers", markerStore.list(optInt(obj, "dim"), str(obj, "anchorId")));
+            out.put("markers", markerStore.listForActor(
+                JsonParams.optInt(obj, "dim"),
+                JsonParams.str(obj, "anchorId"),
+                user,
+                op,
+                role,
+                guestOwner));
             return out;
         });
 
-        ctx.registerHandler("markers.upsert", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
+        ctx.registerHandler("markers.upsert", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
             RtsMarkerInfo m = new RtsMarkerInfo();
-            m.id = str(obj, "id");
-            m.anchorId = str(obj, "anchorId");
-            m.kind = str(obj, "kind");
-            m.name = str(obj, "name");
-            m.color = str(obj, "color");
-            m.dim = intVal(obj, "dim", 0);
-            m.x = intVal(obj, "x", 0);
-            m.y = intVal(obj, "y", 64);
-            m.z = intVal(obj, "z", 0);
-            m.x2 = intVal(obj, "x2", m.x);
-            m.z2 = intVal(obj, "z2", m.z);
-            m.radius = intVal(obj, "radius", 4);
+            m.id = JsonParams.str(obj, "id");
+            m.anchorId = JsonParams.str(obj, "anchorId");
+            m.kind = JsonParams.str(obj, "kind");
+            m.name = JsonParams.str(obj, "name");
+            m.color = JsonParams.str(obj, "color");
+            m.dim = JsonParams.intVal(obj, "dim", 0);
+            m.x = JsonParams.intVal(obj, "x", 0);
+            m.y = JsonParams.intVal(obj, "y", 64);
+            m.z = JsonParams.intVal(obj, "z", 0);
+            m.x2 = JsonParams.intVal(obj, "x2", m.x);
+            m.z2 = JsonParams.intVal(obj, "z2", m.z);
+            m.radius = JsonParams.intVal(obj, "radius", 4);
             RtsMarkerInfo saved = markerStore.upsert(m, user, "rts", op);
             Map<String, Object> out = new LinkedHashMap<String, Object>();
             out.put("ok", Boolean.TRUE);
@@ -310,9 +339,9 @@ public final class RtsExtension implements GridDeckExtension {
             return out;
         });
 
-        ctx.registerHandler("markers.delete", (sid, user, op, payload) -> {
-            JsonObject obj = asObj(payload);
-            boolean removed = markerStore.delete(str(obj, "id"), user, "rts", op);
+        ctx.registerHandler("markers.delete", AccessMode.WRITE_OWNER, (sid, user, op, payload) -> {
+            JsonObject obj = JsonParams.asObj(payload);
+            boolean removed = markerStore.delete(JsonParams.str(obj, "id"), user, "rts", op);
             Map<String, Object> out = new LinkedHashMap<String, Object>();
             out.put("ok", Boolean.TRUE);
             out.put("removed", Boolean.valueOf(removed));
@@ -377,11 +406,11 @@ public final class RtsExtension implements GridDeckExtension {
         for (JsonElement item : arr) {
             if (item == null || !item.isJsonObject()) continue;
             JsonObject o = item.getAsJsonObject();
-            if (!o.has("x") || !o.has("y") || !o.has("z")) continue;
-            out.add(new RtsControlService.TargetCoord(
-                o.get("x").getAsInt(),
-                o.get("y").getAsInt(),
-                o.get("z").getAsInt()));
+            Integer x = JsonParams.optInt(o, "x");
+            Integer y = JsonParams.optInt(o, "y");
+            Integer z = JsonParams.optInt(o, "z");
+            if (x == null || y == null || z == null) continue;
+            out.add(new RtsControlService.TargetCoord(x.intValue(), y.intValue(), z.intValue()));
         }
         return out;
     }
@@ -398,33 +427,5 @@ public final class RtsExtension implements GridDeckExtension {
             }
         }
         return out;
-    }
-
-    private static JsonObject asObj(JsonElement el) {
-        return (el != null && el.isJsonObject()) ? el.getAsJsonObject() : new JsonObject();
-    }
-
-    private static String str(JsonObject obj, String key) {
-        return obj.has(key) && !obj.get(key).isJsonNull() ? obj.get(key).getAsString() : null;
-    }
-
-    private static int intVal(JsonObject obj, String key, int def) {
-        return obj.has(key) && !obj.get(key).isJsonNull() ? obj.get(key).getAsInt() : def;
-    }
-
-    private static long longVal(JsonObject obj, String key, long def) {
-        return obj.has(key) && !obj.get(key).isJsonNull() ? obj.get(key).getAsLong() : def;
-    }
-
-    private static boolean boolVal(JsonObject obj, String key, boolean def) {
-        return obj.has(key) && !obj.get(key).isJsonNull() ? obj.get(key).getAsBoolean() : def;
-    }
-
-    private static Integer optInt(JsonObject obj, String key) {
-        return obj.has(key) && !obj.get(key).isJsonNull() ? Integer.valueOf(obj.get(key).getAsInt()) : null;
-    }
-
-    private static Boolean optBool(JsonObject obj, String key) {
-        return obj.has(key) && !obj.get(key).isJsonNull() ? Boolean.valueOf(obj.get(key).getAsBoolean()) : null;
     }
 }

@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 
 import com.general000.griddeck.core.spi.GridDeckContext;
 import com.general000.griddeck.ext.gt.bridge.GtWorldBridge;
@@ -22,6 +23,8 @@ import com.general000.griddeck.ext.gt.model.GtMachineScanResult;
  * Filters loaded singleblock and multiblock machines by query, status, dimension, and multiblock flag.
  */
 public final class GtMachineMonitorService {
+
+    public static final long DEFAULT_SCAN_CACHE_TTL_MS = 3_000L;
 
     private static final Comparator<GtMachineEntry> MACHINE_SORT = new Comparator<GtMachineEntry>() {
         @Override
@@ -43,25 +46,40 @@ public final class GtMachineMonitorService {
 
     private final GridDeckContext ctx;
     private final GtWorldBridge bridge;
+    private final LongSupplier clockMs;
+    private final long scanCacheTtlMs;
+
+    private final Object scanCacheLock = new Object();
+    private GtMachineScanResult cachedScan;
+    private long cachedScanAtMs = 0L;
 
     public GtMachineMonitorService(GridDeckContext ctx, GtWorldBridge bridge) {
+        this(ctx, bridge, System::currentTimeMillis, DEFAULT_SCAN_CACHE_TTL_MS);
+    }
+
+    public GtMachineMonitorService(GridDeckContext ctx, GtWorldBridge bridge, LongSupplier clockMs, long scanCacheTtlMs) {
         this.ctx = ctx;
         this.bridge = bridge;
+        this.clockMs = clockMs != null ? clockMs : System::currentTimeMillis;
+        this.scanCacheTtlMs = Math.max(0L, scanCacheTtlMs);
     }
 
     public Map<String, Object> listMachines(String query, String status, Integer dim, boolean onlyMulti) throws Exception {
+        return listMachines(query, status, dim, onlyMulti, null, true, "OP", "");
+    }
+
+    public Map<String, Object> listMachines(String query, String status, Integer dim, boolean onlyMulti,
+        String actor, boolean isOp, String role, String guestOwner) throws Exception {
         long t0 = System.nanoTime();
-        GtMachineScanResult scan = ctx.runOnMainThread(() -> bridge.scanMachines()).get(4, TimeUnit.SECONDS);
-        if (scan == null) {
-            scan = new GtMachineScanResult();
-        }
+        GtMachineScanResult scan = getOrScanMachines();
         long elapsedNs = System.nanoTime() - t0;
         ctx.recordStageTiming("snapshot", "gt.machines", elapsedNs);
-        ctx.recordCacheCount("machines", scan.machines.size());
 
+        String effectiveOwner = resolveEffectiveOwner(actor, isOp, role, guestOwner);
         String normalizedStatus = normalizeStatus(status);
         String q = (query != null && !query.trim().isEmpty()) ? query.trim().toLowerCase(Locale.ROOT) : null;
 
+        int visibleTotal = 0;
         int activeCount = 0;
         int idleCount = 0;
         int issueCount = 0;
@@ -73,6 +91,8 @@ public final class GtMachineMonitorService {
         for (int i = 0; i < scan.machines.size(); i++) {
             GtMachineEntry m = scan.machines.get(i);
             if (m == null) continue;
+            if (!canAccessOwner(m.owner, effectiveOwner, isOp)) continue;
+            visibleTotal++;
             dims.add(Integer.valueOf(m.dim));
             if (m.multiblock) multiCount++;
             String st = normalizeMachineStatus(m.status);
@@ -89,10 +109,11 @@ public final class GtMachineMonitorService {
             filtered.add(m);
         }
 
+        ctx.recordCacheCount("machines", visibleTotal);
         Collections.sort(filtered, MACHINE_SORT);
 
         Map<String, Object> counts = new LinkedHashMap<String, Object>();
-        counts.put("all", Integer.valueOf(scan.machines.size()));
+        counts.put("all", Integer.valueOf(visibleTotal));
         counts.put("active", Integer.valueOf(activeCount));
         counts.put("idle", Integer.valueOf(idleCount));
         counts.put("issue", Integer.valueOf(issueCount));
@@ -102,14 +123,53 @@ public final class GtMachineMonitorService {
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("ok", Boolean.TRUE);
         out.put("gtAvailable", Boolean.valueOf(scan.gtAvailable));
-        out.put("timestamp", Long.valueOf(System.currentTimeMillis()));
-        out.put("total", Integer.valueOf(scan.machines.size()));
+        out.put("timestamp", Long.valueOf(clockMs.getAsLong()));
+        out.put("total", Integer.valueOf(visibleTotal));
         out.put("filtered", Integer.valueOf(filtered.size()));
         out.put("scannedTileEntities", Integer.valueOf(scan.scannedTileEntities));
         out.put("truncated", Boolean.valueOf(scan.truncated));
         out.put("counts", counts);
         out.put("dimensions", new ArrayList<Integer>(dims));
         out.put("machines", filtered);
+        return out;
+    }
+
+    /**
+     * Summary contract backing {@code gt.machines.summary.v1} (3s TTL cached, filtered by owner when non-OP).
+     */
+    public Map<String, Object> getMachinesSummary(String actor, boolean isOp, String role, String guestOwner)
+        throws Exception {
+        GtMachineScanResult scan = getOrScanMachines();
+        String effectiveOwner = resolveEffectiveOwner(actor, isOp, role, guestOwner);
+
+        int total = 0;
+        int running = 0;
+        int idle = 0;
+        int disabled = 0;
+        int issues = 0;
+
+        for (int i = 0; i < scan.machines.size(); i++) {
+            GtMachineEntry m = scan.machines.get(i);
+            if (m == null) continue;
+            if (!canAccessOwner(m.owner, effectiveOwner, isOp)) continue;
+            total++;
+            String st = normalizeMachineStatus(m.status);
+            if ("active".equals(st)) running++;
+            else if ("issue".equals(st)) issues++;
+            else if ("disabled".equals(st)) disabled++;
+            else idle++;
+        }
+
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        out.put("ok", Boolean.TRUE);
+        out.put("gtAvailable", Boolean.valueOf(scan.gtAvailable));
+        out.put("total", Integer.valueOf(total));
+        out.put("running", Integer.valueOf(running));
+        out.put("idle", Integer.valueOf(idle));
+        out.put("disabled", Integer.valueOf(disabled));
+        out.put("abnormalMachines", Integer.valueOf(issues));
+        out.put("machineIssues", Integer.valueOf(issues));
+        out.put("issues", Integer.valueOf(issues));
         return out;
     }
 
@@ -122,6 +182,9 @@ public final class GtMachineMonitorService {
             () -> bridge.toggleMachine(dim, x, y, z, enabled, actor, isOp)).get(4, TimeUnit.SECONDS);
         if (res == null) {
             res = GtActionResult.error("internal_error", "机器启停无返回结果");
+        }
+        if (res.ok) {
+            invalidateScanCache();
         }
         if (ctx.logger() != null) {
             ctx.logger().info("[ext.gt] machines.toggle actor={} op={} target=D{}({},{},{}) enabled={} ok={} code={}",
@@ -141,6 +204,54 @@ public final class GtMachineMonitorService {
         out.put("enabled", Boolean.valueOf(res.ok ? res.enabled : enabled));
         out.put("status", res.status != null ? res.status : "");
         return out;
+    }
+
+    public void invalidateScanCache() {
+        synchronized (scanCacheLock) {
+            cachedScan = null;
+            cachedScanAtMs = 0L;
+        }
+    }
+
+    private GtMachineScanResult getOrScanMachines() throws Exception {
+        long nowMs = clockMs.getAsLong();
+        if (scanCacheTtlMs > 0L) {
+            synchronized (scanCacheLock) {
+                if (cachedScan != null && (nowMs - cachedScanAtMs) >= 0L && (nowMs - cachedScanAtMs) < scanCacheTtlMs) {
+                    return cachedScan;
+                }
+            }
+        }
+        GtMachineScanResult scan = ctx.runOnMainThread(() -> bridge.scanMachines()).get(4, TimeUnit.SECONDS);
+        if (scan == null) {
+            scan = new GtMachineScanResult();
+        }
+        if (scanCacheTtlMs > 0L) {
+            synchronized (scanCacheLock) {
+                cachedScan = scan;
+                cachedScanAtMs = clockMs.getAsLong();
+            }
+        }
+        return scan;
+    }
+
+    private static String resolveEffectiveOwner(String actor, boolean isOp, String role, String guestOwner) {
+        if (isOp) {
+            return "";
+        }
+        if ("GUEST".equalsIgnoreCase(role != null ? role.trim() : "")) {
+            return guestOwner != null ? guestOwner.trim() : "";
+        }
+        return actor != null ? actor.trim() : "";
+    }
+
+    private static boolean canAccessOwner(String resourceOwner, String effectiveOwner, boolean isOp) {
+        if (isOp) {
+            return true;
+        }
+        return resourceOwner != null && !resourceOwner.trim().isEmpty()
+            && effectiveOwner != null && !effectiveOwner.trim().isEmpty()
+            && resourceOwner.trim().equalsIgnoreCase(effectiveOwner.trim());
     }
 
     private static boolean matchesQuery(GtMachineEntry m, String q) {

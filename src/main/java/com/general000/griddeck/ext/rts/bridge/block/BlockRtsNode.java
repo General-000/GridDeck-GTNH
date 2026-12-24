@@ -117,8 +117,18 @@ public final class BlockRtsNode extends BlockContainer {
         TileRtsNode node = (TileRtsNode) te;
         ItemStack held = player.getCurrentEquippedItem();
 
-        // 1. Sneak + NameTag -> rename node
+        String nodeOwner = node.getOwnerPlayer();
+        String playerName = player.getCommandSenderName();
+        boolean isOp = player.canCommandSenderUseCommand(2, "op");
+        boolean isOwner = !nodeOwner.isEmpty() && nodeOwner.equalsIgnoreCase(playerName);
+        boolean canModify = isOp || isOwner;
+
+        // 1. Sneak + NameTag -> rename node (requires owner or OP)
         if (player.isSneaking() && held != null && held.getItem() instanceof ItemNameTag && held.hasDisplayName()) {
+            if (!canModify) {
+                denyModify(player, nodeOwner);
+                return true;
+            }
             node.setCustomName(held.getDisplayName());
             player.addChatMessage(new ChatComponentText(
                 EnumChatFormatting.AQUA + "[GridDeck] " + EnumChatFormatting.WHITE + "已重命名 RTS 指挥节点: "
@@ -126,8 +136,12 @@ public final class BlockRtsNode extends BlockContainer {
             return true;
         }
 
-        // 2. Holding an RTS Upgrade Card -> atomic install / swap
+        // 2. Holding an RTS Upgrade Card -> atomic install / swap (requires owner or OP)
         if (held != null && held.getItem() == upgradeCardItem) {
+            if (!canModify) {
+                denyModify(player, nodeOwner);
+                return true;
+            }
             int meta = held.getItemDamage();
             if (meta == ItemRtsUpgradeCard.META_T2 || meta == ItemRtsUpgradeCard.META_T3) {
                 int targetTier = meta == ItemRtsUpgradeCard.META_T3 ? 3 : 2;
@@ -198,8 +212,12 @@ public final class BlockRtsNode extends BlockContainer {
             }
         }
 
-        // 3. Sneak + Empty Hand -> safely eject installed upgrade/module card(s) in LIFO priority order
+        // 3. Sneak + Empty Hand -> safely eject installed upgrade/module card(s) in LIFO priority order (requires owner or OP)
         if (player.isSneaking() && held == null) {
+            if (!canModify) {
+                denyModify(player, nodeOwner);
+                return true;
+            }
             String[] modPopOrder = new String[] {
                 ItemRtsUpgradeCard.MOD_AELINK,
                 ItemRtsUpgradeCard.MOD_TOOL,
@@ -288,6 +306,12 @@ public final class BlockRtsNode extends BlockContainer {
             }
         }
         super.breakBlock(world, x, y, z, block, meta);
+    }
+
+    private static void denyModify(EntityPlayer player, String nodeOwner) {
+        String label = (nodeOwner != null && !nodeOwner.isEmpty()) ? nodeOwner : "OP";
+        player.addChatMessage(new ChatComponentText(
+            EnumChatFormatting.RED + "[GridDeck] 仅节点所有者 (" + label + ") 或 OP 可重命名或插拔该 RTS 指挥节点升级卡。"));
     }
 
     private ItemStack tierCardStack(int tier) {

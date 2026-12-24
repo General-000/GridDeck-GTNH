@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { formatCompact, formatCompactBig, formatTime } from '../../core/format';
 import { socket } from '../../core/GridDeckSocket';
 import { PanelProps } from '../../core/panelRegistry';
+import { asArr, asBool, asNum, asRec, asStr } from '../../core/parse';
+import { usePolling } from '../../core/usePolling';
 import { Icon } from '../../shell/icons';
-import { GtswnPowerCard } from '../addons/GtswnPanel';
+import { GtswnPowerCard } from '../addons/GtswnPowerCard';
 import { GtnlPowerCard } from '../addons/GtnlWidgets';
 import { TstDysonAndCompCard } from '../addons/TstWidgets';
 import { MessTechReactorSafetyBanner, OthEntanglementCard } from '../addons/AddonsWidgets';
@@ -75,82 +78,25 @@ interface AlertThresholds {
 }
 
 const THRESHOLD_STORAGE_KEY = 'griddeck_gt_power_thresholds_v1';
-const SUFFIXES = ['', 'K', 'M', 'G', 'T', 'P', 'E', 'Z', 'Y'];
-
-function asRec(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
-}
-
-function asArr(v: unknown): unknown[] {
-  return Array.isArray(v) ? v : [];
-}
-
-function asStr(v: unknown, def = ''): string {
-  if (v === null || v === undefined) return def;
-  return String(v);
-}
-
-function asNum(v: unknown, def = 0): number {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (typeof v === 'string' && v.trim() !== '') {
-    const n = Number(v);
-    if (Number.isFinite(n)) return n;
-  }
-  return def;
-}
-
-function asBool(v: unknown, def = false): boolean {
-  if (typeof v === 'boolean') return v;
-  return def;
-}
 
 /**
  * Formats arbitrary-precision integer EU strings (from Java BigInteger) without IEEE-754 overflow.
  */
 function formatBigEu(raw: string | number | undefined, unit = 'EU'): string {
   if (raw === null || raw === undefined) return `0 ${unit}`;
-  let s = String(raw).trim();
-  if (!s) return `0 ${unit}`;
-  let neg = false;
-  if (s.startsWith('-')) {
-    neg = true;
-    s = s.slice(1);
-  }
-  // Handle scientific notation or decimals defensively
-  if (s.includes('.') || s.includes('e') || s.includes('E')) {
-    const n = Number(s);
-    if (!Number.isFinite(n)) return `${neg ? '-' : ''}${s} ${unit}`;
-    return formatNumRate(neg ? -n : n, unit);
-  }
-  s = s.replace(/^0+/, '') || '0';
-  if (s.length <= 3) {
-    return `${neg ? '-' : ''}${s} ${unit}`;
-  }
-  const group = Math.floor((s.length - 1) / 3);
-  if (group < SUFFIXES.length) {
-    const intLen = s.length - group * 3;
-    const intPart = s.slice(0, intLen);
-    const fracPart = s.slice(intLen, intLen + 2).replace(/0+$/, '');
-    const sep = fracPart ? `.${fracPart}` : '';
-    return `${neg ? '-' : ''}${intPart}${sep} ${SUFFIXES[group]}${unit}`;
-  }
-  const exp = s.length - 1;
-  return `${neg ? '-' : ''}${s[0]}.${s.slice(1, 3)}e${exp} ${unit}`;
+  const formatted = formatCompactBig(raw);
+  const unitClean = unit.trim();
+  return unitClean ? `${formatted} ${unitClean}` : formatted;
 }
 
 function formatNumRate(val: number, unit = 'EU/t', signed = false): string {
   if (!Number.isFinite(val)) return `0 ${unit}`;
   const sign = signed && val > 0 ? '+' : val < 0 ? '-' : '';
   const abs = Math.abs(val);
-  if (abs === 0) return `0 ${unit}`;
-  if (abs < 1000) {
-    const txt = abs >= 100 || Number.isInteger(abs) ? Math.round(abs).toString() : abs.toFixed(1);
-    return `${sign}${txt} ${unit}`;
-  }
-  const group = Math.min(SUFFIXES.length - 1, Math.floor(Math.log10(abs) / 3));
-  const scaled = abs / Math.pow(1000, group);
-  const txt = scaled >= 100 ? scaled.toFixed(0) : scaled >= 10 ? scaled.toFixed(1) : scaled.toFixed(2);
-  return `${sign}${txt} ${SUFFIXES[group]}${unit}`;
+  const compact = formatCompact(abs);
+  const base = compact === '0' ? '0' : `${sign}${compact}`;
+  const unitClean = unit.trim();
+  return unitClean ? `${base} ${unitClean}` : base;
 }
 
 function bigIntDigitCount(raw: string): number {
@@ -292,12 +238,6 @@ function loadThresholds(): AlertThresholds {
   return { minLscFillPct: 20, minNetEut: 0, minWirelessEuExp: 0 };
 }
 
-function formatClock(ts: number): string {
-  if (!ts) return '--:--';
-  const d = new Date(ts);
-  return d.toTimeString().slice(0, 8);
-}
-
 type ChartMode = 'lsc_io' | 'wireless_delta' | 'ae_usage';
 
 export default function PowerPanel({ hello, lang, browsingMode, selectedNetworkId, onNavigate, onFocusInRts }: PanelProps) {
@@ -319,6 +259,7 @@ export default function PowerPanel({ hello, lang, browsingMode, selectedNetworkI
   const [showThresholdCfg, setShowThresholdCfg] = useState(false);
 
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const reqSeqRef = useRef(0);
 
   useEffect(() => {
     try {
@@ -328,28 +269,35 @@ export default function PowerPanel({ hello, lang, browsingMode, selectedNetworkI
     }
   }, [thresholds]);
 
-  async function refresh() {
-    setLoading(true);
+  async function refresh(silent = false) {
+    const seq = ++reqSeqRef.current;
+    if (!silent) setLoading(true);
     try {
       const [sRes, hRes] = await Promise.all([
         socket.request('ext.gt.power.snapshot', { payload: selectedNetworkId ? { bridgeId: selectedNetworkId } : {} }, 6000),
         socket.request('ext.gt.power.history', { payload: { limit: 120 } }, 6000).catch(() => ({ payload: { points: [] } }))
       ]);
+      if (seq !== reqSeqRef.current) return;
       setSnap(parseSnapshot(sRes.payload));
       setHistory(parseHistory(hRes.payload));
       setErr('');
     } catch (e) {
-      setErr((e as Error).message);
+      if (seq === reqSeqRef.current) {
+        setErr((e as Error).message);
+      }
     } finally {
-      setLoading(false);
+      if (!silent && seq === reqSeqRef.current) setLoading(false);
     }
   }
 
   useEffect(() => {
-    refresh();
-    const timer = window.setInterval(refresh, 3000);
-    return () => window.clearInterval(timer);
+    void refresh(false);
   }, [selectedNetworkId]);
+
+  usePolling(() => refresh(true), 3000, {
+    immediate: false,
+    socket
+  });
 
   const netLscEut = (snap?.lscInputEut || 0) - (snap?.lscOutputEut || 0);
   const alertLscLow = snap !== null && snap.lscCount > 0 && thresholds.minLscFillPct > 0 && snap.lscFillPct < thresholds.minLscFillPct;
@@ -466,7 +414,7 @@ export default function PowerPanel({ hello, lang, browsingMode, selectedNetworkI
               {isEn ? 'Alert Thresholds' : '阈值告警设置'}
             </button>
           )}
-          <button class="btn primary" disabled={loading} onClick={refresh}>
+          <button class="btn primary" disabled={loading} onClick={() => void refresh(false)}>
             {loading ? (isEn ? 'Refreshing…' : '刷新中…') : (isEn ? 'Refresh Now' : '立即刷新')}
           </button>
         </div>
@@ -684,7 +632,7 @@ export default function PowerPanel({ hello, lang, browsingMode, selectedNetworkI
           </div>
           {hoverIdx !== null && history[hoverIdx] ? (
             <div class="mono-sm" style="color:var(--text)">
-              <span class="muted">{formatClock(history[hoverIdx].ts)} · </span>
+              <span class="muted">{formatTime(history[hoverIdx].ts)} · </span>
               <span style={`color:${chartSeries.primaryColor}`}>
                 {formatNumRate(chartSeries.primary[hoverIdx] || 0, chartSeries.unit, chartMode === 'wireless_delta')}
               </span>
@@ -703,14 +651,14 @@ export default function PowerPanel({ hello, lang, browsingMode, selectedNetworkI
         </div>
 
         {!chartGeom ? (
-          <div class="muted" style="text-align:center;padding:42px 0;background:#080e1a;border:1px solid var(--border);border-radius:8px">
+          <div class="muted" style="text-align:center;padding:42px 0;background:var(--slot-bg);border:1px solid var(--border);border-radius:8px">
             {isEn ? 'Collecting power history samples (need ≥ 2 points)…' : '正在采集电力历史样本（至少需要 2 个采样点）…'}
           </div>
         ) : (
           <svg
             ref={svgRef}
             viewBox={`0 0 ${W} ${H}`}
-            style="width:100%;height:auto;max-height:240px;display:block;background:#080e1a;border:1px solid var(--border);border-radius:8px;cursor:crosshair"
+            style="width:100%;height:auto;max-height:240px;display:block;background:var(--slot-bg);border:1px solid var(--border);border-radius:8px;cursor:crosshair"
             onMouseMove={handleChartMove}
             onMouseLeave={() => setHoverIdx(null)}
           >
@@ -729,7 +677,7 @@ export default function PowerPanel({ hello, lang, browsingMode, selectedNetworkI
                   y1={tk.y}
                   x2={W - PAD.r}
                   y2={tk.y}
-                  stroke="#193047"
+                  stroke="var(--border)"
                   stroke-dasharray={i === 0 ? undefined : '3 3'}
                   stroke-width="1"
                 />
@@ -737,7 +685,7 @@ export default function PowerPanel({ hello, lang, browsingMode, selectedNetworkI
                   x={PAD.l - 6}
                   y={tk.y + 4}
                   text-anchor="end"
-                  fill="#7f9bb8"
+                  fill="var(--muted)"
                   font-size="10.5"
                   font-family="ui-monospace, Consolas, monospace"
                 >
@@ -753,11 +701,11 @@ export default function PowerPanel({ hello, lang, browsingMode, selectedNetworkI
                 x={chartGeom.xAt(idx)}
                 y={H - 8}
                 text-anchor="middle"
-                fill="#7f9bb8"
+                fill="var(--muted)"
                 font-size="10.5"
                 font-family="ui-monospace, Consolas, monospace"
               >
-                {formatClock(history[idx]?.ts || 0)}
+                {formatTime(history[idx]?.ts || 0)}
               </text>
             ))}
 
@@ -790,7 +738,7 @@ export default function PowerPanel({ hello, lang, browsingMode, selectedNetworkI
                   y1={PAD.t}
                   x2={chartGeom.xAt(hoverIdx)}
                   y2={PAD.t + plotH}
-                  stroke="#60a5fa"
+                  stroke="var(--cyan)"
                   stroke-dasharray="4 3"
                   stroke-width="1.2"
                 />
@@ -799,7 +747,7 @@ export default function PowerPanel({ hello, lang, browsingMode, selectedNetworkI
                   cy={chartGeom.yAt(chartSeries.primary[hoverIdx] || 0)}
                   r="4"
                   fill={chartSeries.primaryColor}
-                  stroke="#070d16"
+                  stroke="var(--panel)"
                   stroke-width="1.5"
                 />
                 {chartSeries.hasSecondary && (
@@ -808,7 +756,7 @@ export default function PowerPanel({ hello, lang, browsingMode, selectedNetworkI
                     cy={chartGeom.yAt(chartSeries.secondary[hoverIdx] || 0)}
                     r="4"
                     fill={chartSeries.secondaryColor}
-                    stroke="#070d16"
+                    stroke="var(--panel)"
                     stroke-width="1.5"
                   />
                 )}

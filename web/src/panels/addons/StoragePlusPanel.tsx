@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
+import { formatCompact } from '../../core/format';
 import { socket } from '../../core/GridDeckSocket';
 import { PanelProps } from '../../core/panelRegistry';
+import { asArr, asNum, asRec, asStr } from '../../core/parse';
 import { Icon } from '../../shell/icons';
 
 interface ControllerEntry {
@@ -69,35 +71,6 @@ interface DrawersPayload {
 type DrawerTab = 'controllers' | 'drawers' | 'ender';
 
 const INT32_MAX = 2147483647;
-
-function asRec(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
-}
-
-function asArr(v: unknown): unknown[] {
-  return Array.isArray(v) ? v : [];
-}
-
-function asStr(v: unknown, def = ''): string {
-  return v === null || v === undefined ? def : String(v);
-}
-
-function asNum(v: unknown, def = 0): number {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : def;
-}
-
-function formatBigCount(val: number): string {
-  if (!Number.isFinite(val)) return '0';
-  const abs = Math.abs(val);
-  if (abs >= 1e15) return `${(val / 1e15).toFixed(2)}P`;
-  if (abs >= 1e12) return `${(val / 1e12).toFixed(2)}T`;
-  if (abs >= 1e9) return `${(val / 1e9).toFixed(2)}B`;
-  if (abs >= 1e6) return `${(val / 1e6).toFixed(2)}M`;
-  if (abs >= 1e4) return `${(val / 1e3).toFixed(1)}K`;
-  return Math.trunc(val).toLocaleString();
-}
 
 function parseSlots(raw: unknown): DrawerSlotEntry[] {
   return asArr(raw).map((item) => {
@@ -520,9 +493,9 @@ export default function StoragePlusPanel({ hello, lang, browsingMode, onFocusInR
                             </span>
                           </td>
                           <td class="mono-sm" title={`${m.energyStored.toLocaleString()} / ${m.maxEnergy.toLocaleString()}`}>
-                            {formatBigCount(m.energyStored)} / {formatBigCount(m.maxEnergy)} ({pct}%)
+                            {formatCompact(m.energyStored)} / {formatCompact(m.maxEnergy)} ({pct}%)
                           </td>
-                          <td class="mono-sm">{formatBigCount(m.costPerTick)} /t</td>
+                          <td class="mono-sm">{formatCompact(m.costPerTick)} /t</td>
                           <td class="mono-sm c-cyan">{m.linkedControllers}</td>
                           <td class="mono-sm">{m.unassignedDisplayCount}</td>
                           <td>
@@ -639,8 +612,8 @@ export default function StoragePlusPanel({ hello, lang, browsingMode, onFocusInR
                                     class="mono-sm c-cyan"
                                     title={`${s.amountLong.toLocaleString()} / ${s.capacityLong.toLocaleString()}${slotUnit(s.kind)}`}
                                   >
-                                    {formatBigCount(s.amountLong)}
-                                    {s.capacityLong > 0 ? ` / ${formatBigCount(s.capacityLong)}` : ''}
+                                    {formatCompact(s.amountLong)}
+                                    {s.capacityLong > 0 ? ` / ${formatCompact(s.capacityLong)}` : ''}
                                     {slotUnit(s.kind)}
                                   </span>
                                   {s.capacityLong > 0 && <span class="muted" style="font-size:0.85rem">({s.fillPct.toFixed(1)}%)</span>}
@@ -744,8 +717,8 @@ export default function StoragePlusPanel({ hello, lang, browsingMode, onFocusInR
                                   class="mono-sm c-cyan"
                                   title={`${s.amountLong.toLocaleString()} / ${s.capacityLong.toLocaleString()}${slotUnit(s.kind)}`}
                                 >
-                                  {formatBigCount(s.amountLong)}
-                                  {s.capacityLong > 0 ? ` / ${formatBigCount(s.capacityLong)}` : ''}
+                                  {formatCompact(s.amountLong)}
+                                  {s.capacityLong > 0 ? ` / ${formatCompact(s.capacityLong)}` : ''}
                                   {slotUnit(s.kind)}
                                 </span>
                                 {s.capacityLong > 0 && <span class="muted" style="font-size:0.85rem">({s.fillPct.toFixed(1)}%)</span>}

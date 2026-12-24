@@ -58,6 +58,8 @@ public interface VehicleWorldBridge {
 
     void setInfiniteEnergy(boolean infinite);
 
+    default void setQuotaLimits(int maxPerPlayer, int maxGlobal) {}
+
     void reloadForCurrentWorld();
 
     void onServerStopping();

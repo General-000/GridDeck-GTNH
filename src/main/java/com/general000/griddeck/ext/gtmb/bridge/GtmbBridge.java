@@ -1,5 +1,7 @@
 package com.general000.griddeck.ext.gtmb.bridge;
 
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -21,6 +23,14 @@ public interface GtmbBridge {
     String getHealthDetail();
 
     /**
+     * Captures a thread-safe pure-Java snapshot of live {@code HologramServerLibrary} state on the
+     * Minecraft server main thread so off-main-thread library scanning never races live server maps.
+     */
+    default Map<String, Object> snapshotLiveLibraryOnMainThread() {
+        return null;
+    }
+
+    /**
      * Scans the GTMB public blueprint library ({@code MiaoBlueprints/.gtmb-public-native-v2/} and live
      * {@code HologramServerLibrary} index), returning entries (including small Base64 PNG thumbnails),
      * aggregate library stats, and current bandwidth/quota configuration.
@@ -31,6 +41,13 @@ public interface GtmbBridge {
     Map<String, Object> scanPublicLibrary(String query);
 
     /**
+     * Scans the GTMB public blueprint library using a pre-captured main-thread live library snapshot.
+     */
+    default Map<String, Object> scanPublicLibraryWithSnapshot(String query, Map<String, Object> liveSnapshot) {
+        return scanPublicLibrary(query);
+    }
+
+    /**
      * Loads full detail for a single public blueprint: metadata, frame dimensions, {@code layerYs},
      * aggregated BOM rows, and sampled voxel preview points (capped at {@code <= 4000} points).
      *
@@ -39,6 +56,13 @@ public interface GtmbBridge {
      * @return structured detail map
      */
     Map<String, Object> loadBlueprintDetail(String id, Integer layerY);
+
+    /**
+     * Resolves uncached item/block display names on the Minecraft server main thread for BOM rows.
+     */
+    default Map<String, String> resolveLocalizedNamesOnMainThread(List<Map<String, Object>> bomRows) {
+        return Collections.emptyMap();
+    }
 
     /**
      * Queries live construction placement sessions, demolition jobs, AE2 crafting orders,

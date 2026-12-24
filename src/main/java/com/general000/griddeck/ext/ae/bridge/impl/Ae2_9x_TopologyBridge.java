@@ -4,17 +4,16 @@ import java.lang.reflect.Method;
 import java.util.Collections;
 import java.util.Locale;
 import java.util.Set;
-import java.util.regex.Pattern;
 
-import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
-import net.minecraftforge.common.util.ForgeDirection;
 
 import com.general000.griddeck.core.spi.AssetRegistry;
+import com.general000.griddeck.core.util.ExtReflectUtil;
 import com.general000.griddeck.ext.ae.bridge.AeTopologyBridge;
 import com.general000.griddeck.ext.ae.bridge.block.AeNetworkAnchor;
 import com.general000.griddeck.ext.ae.bridge.block.BridgeAnchorRegistry;
 import com.general000.griddeck.ext.ae.model.AeTopologySnapshot;
+import com.general000.griddeck.ext.ae.service.AeGuard;
 
 import appeng.api.networking.IGrid;
 import appeng.api.networking.IGridBlock;
@@ -31,7 +30,6 @@ import appeng.api.util.DimensionalCoord;
 import appeng.api.util.IInterfaceViewable;
 import appeng.api.util.IReadOnlyCollection;
 import appeng.me.GridNode;
-import cpw.mods.fml.common.registry.GameRegistry;
 
 /**
  * GTNH 2.9.0 AE2 Network Topology bridge traversing {@link IGrid#getNodes()} on the server main thread
@@ -40,7 +38,6 @@ import cpw.mods.fml.common.registry.GameRegistry;
 public final class Ae2_9x_TopologyBridge implements AeTopologyBridge {
 
     public static final int MAX_NODES = 4096;
-    private static final Pattern MC_COLOR = Pattern.compile("\u00A7[0-9A-FK-ORa-fk-or]");
 
     // Cached reflection handles for appeng.parts.p2p.PartP2PTunnel (avoids transitive gtnhlib CapabilityProvider compile dependency)
     private static volatile boolean p2pResolved = false;
@@ -87,12 +84,15 @@ public final class Ae2_9x_TopologyBridge implements AeTopologyBridge {
             try {
                 ControllerState cs = pathing.getControllerState();
                 raw.controllerState = cs != null ? cs.name() : "UNKNOWN";
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                AeGuard.warnOnce("topo.controllerState", "IPathingGrid.getControllerState failed", t);
                 raw.controllerState = "UNKNOWN";
             }
             try {
                 raw.networkBooting = pathing.isNetworkBooting();
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                AeGuard.warnOnce("topo.networkBooting", "IPathingGrid.isNetworkBooting failed", t);
+            }
         }
 
         IReadOnlyCollection<IGridNode> allNodes = grid.getNodes();
@@ -126,7 +126,9 @@ public final class Ae2_9x_TopologyBridge implements AeTopologyBridge {
                 rn.usedChannels = Math.max(0, gn.usedChannels());
                 try {
                     rn.maxChannels = Math.max(0, gn.getMaxChannels());
-                } catch (Throwable ignored) {}
+                } catch (Throwable t) {
+                    AeGuard.warnOnce("topo.maxChannels", "GridNode.getMaxChannels failed", t);
+                }
             } else {
                 rn.usedChannels = Math.max(0, readUsedChannelsReflective(node));
             }
@@ -134,7 +136,9 @@ public final class Ae2_9x_TopologyBridge implements AeTopologyBridge {
             DimensionalCoord loc = null;
             try {
                 loc = gb.getLocation();
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                AeGuard.warnOnce("topo.nodeLoc", "IGridBlock.getLocation failed", t);
+            }
             if (loc != null) {
                 rn.dim = loc.getWorld() != null ? loc.getWorld().provider.dimensionId : 0;
                 rn.x = loc.x;
@@ -143,7 +147,7 @@ public final class Ae2_9x_TopologyBridge implements AeTopologyBridge {
             } else if (te.getWorldObj() != null) {
                 rn.dim = te.getWorldObj().provider.dimensionId;
             }
-            rn.side = extractPartSide(host);
+            rn.side = AeStackKeyUtil.extractPartSide(host);
 
             rn.name = resolveNodeName(host, gb, clsSimple, assets);
             rn.cable = isPureCable(host, clsLower);
@@ -175,7 +179,7 @@ public final class Ae2_9x_TopologyBridge implements AeTopologyBridge {
         try {
             ItemStack rep = gb.getMachineRepresentation();
             if (rep != null && rep.getItem() != null) {
-                String reg = getItemRegistryName(rep.getItem());
+                String reg = AeStackKeyUtil.getItemRegistryName(rep.getItem());
                 int meta = rep.getItemDamage();
                 String iconKey = "item:" + reg + "@" + meta;
                 if (assets != null && reg != null && !reg.isEmpty()) {
@@ -186,17 +190,21 @@ public final class Ae2_9x_TopologyBridge implements AeTopologyBridge {
                     }
                     assets.requestLocalizedName(iconKey, "item", reg, meta);
                 }
-                String disp = stripColor(rep.getDisplayName()).trim();
+                String disp = AeStackKeyUtil.stripColor(rep.getDisplayName()).trim();
                 if (!disp.isEmpty()) {
                     return disp;
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            AeGuard.warnOnce("topo.repName", "IGridBlock.getMachineRepresentation failed", t);
+        }
         if (host instanceof IInterfaceViewable) {
             try {
-                String n = stripColor(((IInterfaceViewable) host).getName()).trim();
+                String n = AeStackKeyUtil.stripColor(((IInterfaceViewable) host).getName()).trim();
                 if (!n.isEmpty()) return n;
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                AeGuard.warnOnce("topo.ivName", "IInterfaceViewable.getName failed", t);
+            }
         }
         return clsSimple != null ? clsSimple : "AE2 Device";
     }
@@ -274,42 +282,15 @@ public final class Ae2_9x_TopologyBridge implements AeTopologyBridge {
 
     private static int readUsedChannelsReflective(IGridNode node) {
         try {
-            Method m = node.getClass().getMethod("usedChannels");
-            Object res = m.invoke(node);
-            if (res instanceof Number) return ((Number) res).intValue();
-        } catch (Throwable ignored) {}
-        try {
-            Method m = node.getClass().getMethod("getUsedChannels");
-            Object res = m.invoke(node);
-            if (res instanceof Number) return ((Number) res).intValue();
-        } catch (Throwable ignored) {}
+            Method m = ExtReflectUtil.findMethodAny(node.getClass(), "usedChannels", "getUsedChannels");
+            if (m != null) {
+                Object res = m.invoke(node);
+                if (res instanceof Number) return ((Number) res).intValue();
+            }
+        } catch (Throwable t) {
+            AeGuard.warnOnce("topo.usedChannels", "Reflective usedChannels lookup failed", t);
+        }
         return 0;
-    }
-
-    private static int extractPartSide(Object host) {
-        if (host == null) return -1;
-        try {
-            Object side = host.getClass().getMethod("getSide").invoke(host);
-            if (side instanceof ForgeDirection) {
-                return ((ForgeDirection) side).ordinal();
-            }
-        } catch (Throwable ignored) {}
-        return -1;
-    }
-
-    private static String getItemRegistryName(Item item) {
-        try {
-            GameRegistry.UniqueIdentifier uid = GameRegistry.findUniqueIdentifierFor(item);
-            if (uid != null) {
-                return uid.modId + ":" + uid.name;
-            }
-        } catch (Throwable ignored) {}
-        String name = Item.itemRegistry.getNameForObject(item);
-        return name != null ? name : "unknown:item";
-    }
-
-    private static String stripColor(String s) {
-        return s == null ? "" : MC_COLOR.matcher(s).replaceAll("");
     }
 
     private static void ensureP2pHandles() {
@@ -317,14 +298,15 @@ public final class Ae2_9x_TopologyBridge implements AeTopologyBridge {
         synchronized (Ae2_9x_TopologyBridge.class) {
             if (p2pResolved) return;
             try {
-                Class<?> cls = Class.forName("appeng.parts.p2p.PartP2PTunnel");
-                p2pClass = cls;
-                p2pGetFrequency = cls.getMethod("getFrequency");
-                p2pIsOutput = cls.getMethod("isOutput");
-                try {
-                    p2pGetCustomName = cls.getMethod("getCustomName");
-                } catch (Throwable ignored) {}
-            } catch (Throwable ignored) {
+                Class<?> cls = ExtReflectUtil.loadClass("appeng.parts.p2p.PartP2PTunnel");
+                if (cls != null) {
+                    p2pClass = cls;
+                    p2pGetFrequency = ExtReflectUtil.findMethod(cls, "getFrequency");
+                    p2pIsOutput = ExtReflectUtil.findMethod(cls, "isOutput");
+                    p2pGetCustomName = ExtReflectUtil.findMethod(cls, "getCustomName");
+                }
+            } catch (Throwable t) {
+                AeGuard.warnOnce("topo.p2pHandles", "PartP2PTunnel reflection probe failed", t);
                 p2pClass = null;
             } finally {
                 p2pResolved = true;
@@ -344,7 +326,9 @@ public final class Ae2_9x_TopologyBridge implements AeTopologyBridge {
                 Object v = p2pGetFrequency.invoke(host);
                 if (v instanceof Number) return ((Number) v).longValue();
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            AeGuard.warnOnce("topo.p2pFreq", "PartP2PTunnel.getFrequency failed", t);
+        }
         return 0L;
     }
 
@@ -353,7 +337,9 @@ public final class Ae2_9x_TopologyBridge implements AeTopologyBridge {
             if (p2pIsOutput != null) {
                 return Boolean.TRUE.equals(p2pIsOutput.invoke(host));
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            AeGuard.warnOnce("topo.p2pOut", "PartP2PTunnel.isOutput failed", t);
+        }
         return false;
     }
 
@@ -361,9 +347,11 @@ public final class Ae2_9x_TopologyBridge implements AeTopologyBridge {
         try {
             if (p2pGetCustomName != null) {
                 Object v = p2pGetCustomName.invoke(host);
-                if (v != null) return stripColor(String.valueOf(v)).trim();
+                if (v != null) return AeStackKeyUtil.stripColor(String.valueOf(v)).trim();
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            AeGuard.warnOnce("topo.p2pName", "PartP2PTunnel.getCustomName failed", t);
+        }
         return "";
     }
 }

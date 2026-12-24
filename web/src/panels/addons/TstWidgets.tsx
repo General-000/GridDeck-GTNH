@@ -1,6 +1,9 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useMemo, useState } from 'preact/hooks';
+import { formatCompact, formatCompactBig } from '../../core/format';
 import { socket } from '../../core/GridDeckSocket';
 import { RtsFocusTarget, UiLang } from '../../core/panelRegistry';
+import { asArr, asBool, asNum, asRec, asStr } from '../../core/parse';
+import { usePolling } from '../../core/usePolling';
 import { Icon } from '../../shell/icons';
 
 export interface TstDysonAndCompCardProps {
@@ -88,76 +91,15 @@ interface TstOverviewData {
   };
 }
 
-const SUFFIXES = ['', 'K', 'M', 'G', 'T', 'P', 'E', 'Z', 'Y'];
-
-function asRec(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
-}
-
-function asArr(v: unknown): unknown[] {
-  return Array.isArray(v) ? v : [];
-}
-
-function asStr(v: unknown, def = ''): string {
-  if (v === null || v === undefined) return def;
-  return String(v);
-}
-
-function asNum(v: unknown, def = 0): number {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (typeof v === 'string' && v.trim() !== '') {
-    const n = Number(v);
-    if (Number.isFinite(n)) return n;
-  }
-  return def;
-}
-
-function asBool(v: unknown, def = false): boolean {
-  return typeof v === 'boolean' ? v : def;
-}
-
 function formatBigIntCompact(raw: string | number | undefined): string {
   if (raw === null || raw === undefined) return '0';
-  let s = String(raw).trim();
-  if (!s) return '0';
-  let neg = false;
-  if (s.startsWith('-')) {
-    neg = true;
-    s = s.slice(1);
-  }
-  if (s.includes('.') || s.includes('e') || s.includes('E')) {
-    const n = Number(s);
-    if (!Number.isFinite(n)) return `${neg ? '-' : ''}${s}`;
-    return formatCompactNum(neg ? -n : n);
-  }
-  s = s.replace(/^0+/, '') || '0';
-  if (s.length <= 3) {
-    return `${neg ? '-' : ''}${s}`;
-  }
-  const group = Math.floor((s.length - 1) / 3);
-  if (group < SUFFIXES.length) {
-    const intLen = s.length - group * 3;
-    const intPart = s.slice(0, intLen);
-    const fracPart = s.slice(intLen, intLen + 2).replace(/0+$/, '');
-    const sep = fracPart ? `.${fracPart}` : '';
-    return `${neg ? '-' : ''}${intPart}${sep} ${SUFFIXES[group]}`;
-  }
-  const exp = s.length - 1;
-  return `${neg ? '-' : ''}${s[0]}.${s.slice(1, 3)}e${exp}`;
+  return formatCompactBig(raw);
 }
 
 function formatCompactNum(val: number, signed = false): string {
   if (!Number.isFinite(val)) return '0';
-  const sign = signed && val > 0 ? '+' : val < 0 ? '-' : '';
-  const abs = Math.abs(val);
-  if (abs === 0) return '0';
-  if (abs < 1000) {
-    return `${sign}${Math.round(abs).toLocaleString()}`;
-  }
-  const group = Math.min(SUFFIXES.length - 1, Math.floor(Math.log10(abs) / 3));
-  const scaled = abs / Math.pow(1000, group);
-  const txt = scaled >= 100 ? scaled.toFixed(0) : scaled >= 10 ? scaled.toFixed(1) : scaled.toFixed(2);
-  return `${sign}${txt} ${SUFFIXES[group]}`;
+  const compact = formatCompact(val);
+  return signed && val > 0 && compact !== '0' ? `+${compact}` : compact;
 }
 
 function parseOverview(rawPayload: unknown): TstOverviewData {
@@ -270,11 +212,14 @@ function parseOverview(rawPayload: unknown): TstOverviewData {
 function isUnavailableExtError(message: string): boolean {
   const m = message.toLowerCase();
   return (
+    m.includes('unknown_type') ||
     m.includes('unknown_action') ||
     m.includes('unknown action') ||
     m.includes('unknown_extension') ||
+    m.includes('ext_unavailable') ||
     m.includes('extension_not_active') ||
     m.includes('extension_disabled') ||
+    m.includes('not_enabled') ||
     m.includes('not_found') ||
     m.includes('waiting_dep')
   );
@@ -298,8 +243,9 @@ export function TstDysonAndCompCard({ lang, onFocusInRts }: TstDysonAndCompCardP
     setLoading(true);
     try {
       const res = await socket.request('ext.tst.overview', { payload: {} }, 6000);
-      setData(parseOverview(res.payload));
-      setExtAbsent(false);
+      const parsed = parseOverview(res.payload);
+      setData(parsed);
+      setExtAbsent(!parsed.available);
       setErr('');
     } catch (e) {
       const msg = (e as Error).message || '';
@@ -314,11 +260,11 @@ export function TstDysonAndCompCard({ lang, onFocusInRts }: TstDysonAndCompCardP
     }
   }
 
-  useEffect(() => {
-    refresh();
-    const timer = window.setInterval(refresh, 5000);
-    return () => window.clearInterval(timer);
-  }, []);
+  usePolling(refresh, 5000, {
+    enabled: !extAbsent,
+    immediate: true,
+    socket
+  });
 
   const allTeams = useMemo(() => {
     if (!data) return [] as Array<{ id: string; name: string }>;

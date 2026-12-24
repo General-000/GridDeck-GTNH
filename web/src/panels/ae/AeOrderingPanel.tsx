@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { GameIcon } from '../../components/GameIcon';
 import { socket } from '../../core/GridDeckSocket';
+import { formatBytes, formatDateTime } from '../../core/format';
 import { PanelProps } from '../../core/panelRegistry';
+import { asArr, asRec, asStr } from '../../core/parse';
+import { usePolling } from '../../core/usePolling';
 import { Icon } from '../../shell/icons';
 import { AeCpuInfo, AeCraftModal, CraftTarget } from './AeCraftModal';
 import { AeStackEntry } from './AeSlotGrid';
@@ -51,34 +54,6 @@ interface AeOrderRecord {
 }
 
 type OrderTab = 'patterns' | 'items' | 'tree';
-
-function asRec(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
-}
-
-function asArr(v: unknown): unknown[] {
-  return Array.isArray(v) ? v : [];
-}
-
-function asStr(v: unknown, def = ''): string {
-  return v === null || v === undefined ? def : String(v);
-}
-
-function formatBytes(b: number): string {
-  if (!Number.isFinite(b) || b <= 0) return '0 B';
-  if (b >= 1_048_576) return `${(b / 1_048_576).toFixed(2)} MB`;
-  if (b >= 1024) return `${(b / 1024).toFixed(1)} KB`;
-  return `${Math.round(b)} B`;
-}
-
-function formatTime(ts: number): string {
-  if (!ts) return '—';
-  try {
-    return new Date(ts).toLocaleString('zh-CN', { hour12: false });
-  } catch {
-    return String(ts);
-  }
-}
 
 const RECESSED_WELL =
   'background:var(--slot-bg);border-top:2px solid var(--slot-lo);border-left:2px solid var(--slot-lo);border-right:1px solid var(--slot-hi);border-bottom:1px solid var(--slot-hi);border-radius:3px';
@@ -364,10 +339,14 @@ export default function AeOrderingPanel({
 
   useEffect(() => {
     if (!bridgeId) return;
-    refreshStatusAndOrders(bridgeId);
-    const timer = window.setInterval(() => refreshStatusAndOrders(bridgeId), 4000);
-    return () => window.clearInterval(timer);
+    void refreshStatusAndOrders(bridgeId);
   }, [bridgeId]);
+
+  usePolling(
+    () => refreshStatusAndOrders(bridgeId),
+    4000,
+    { enabled: Boolean(bridgeId), immediate: false, socket }
+  );
 
   useEffect(() => {
     if (!bridgeId) return;
@@ -835,7 +814,7 @@ export default function AeOrderingPanel({
                 <tbody>
                   {orders.map((o) => (
                     <tr key={o.id}>
-                      <td class="muted mono-sm" style="font-size:0.85rem;white-space:nowrap">{formatTime(o.ts)}</td>
+                      <td class="muted mono-sm" style="font-size:0.85rem;white-space:nowrap">{formatDateTime(o.ts)}</td>
                       <td>
                         <div class="row" style="gap:6px;flex-wrap:nowrap;min-width:0">
                           <SlotIconBox iconKey={o.iconKey} name={o.displayName || o.key} stackType={o.stackType} boxSize={24} iconSize={18} />
@@ -885,10 +864,11 @@ export default function AeOrderingPanel({
           bridgeId={bridgeId}
           target={craftTarget}
           supportsIgnoreMissing={supportsIgnoreMissing}
+          lang={lang}
           onClose={() => setCraftTarget(null)}
           onSubmitted={(msg) => {
             setNotice(msg);
-            refreshStatusAndOrders(bridgeId);
+            void refreshStatusAndOrders(bridgeId);
           }}
         />
       )}

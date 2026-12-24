@@ -7,14 +7,19 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
+import com.general000.griddeck.core.spi.ContractResult;
 import com.general000.griddeck.core.spi.GridDeckContext;
 import com.general000.griddeck.core.spi.ScaleLevel;
 import com.general000.griddeck.ext.ae.bridge.AeBridge;
@@ -26,10 +31,15 @@ import com.general000.griddeck.ext.ae.model.AeStackEntry;
 import com.general000.griddeck.ext.ae.model.AeTerminalInfo;
 
 /**
- * Pure-Java AE network coordinator managing cached snapshots, delta diffing, L1/MEGA paged queries,
- * flow-rate tracking, 30-minute metrics history, scale reporting, and zero-subscriber hibernation.
+ * Pure-Java AE network coordinator managing cached snapshots, coalesced refreshes, delta diffing,
+ * L1/MEGA paged queries, flow-rate tracking, 30-minute metrics history, scale reporting,
+ * strict actor/session ACL enforcement, and zero-subscriber hibernation.
  */
 public final class AeNetworkManager {
+
+    private static final int MAX_BATCH_QUERY_KEYS = 512;
+    private static final long QUERY_SNAPSHOT_CACHE_TTL_MS = 1_500L;
+    private static final long SESSION_PRUNE_INTERVAL_MS = 30_000L;
 
     private static final class NetworkState {
         final String bridgeId;
@@ -52,9 +62,12 @@ public final class AeNetworkManager {
     private final ThaumcraftAspectProbe.AspectLookup aspectLookup;
 
     private final Map<String, NetworkState> states = new ConcurrentHashMap<String, NetworkState>();
+    private final ConcurrentHashMap<String, CompletableFuture<AeSnapshotData>> inFlightRefreshes =
+        new ConcurrentHashMap<String, CompletableFuture<AeSnapshotData>>();
     private final Set<String> activeBridgeIds = ConcurrentHashMap.newKeySet();
     private final Map<String, Boolean> sessionPagedMode = new ConcurrentHashMap<String, Boolean>();
     private volatile boolean pollTaskScheduled = false;
+    private volatile long lastSessionPruneMs = 0L;
 
     public AeNetworkManager(GridDeckContext ctx, AeBridge bridge) {
         this(ctx, bridge, new AeFluidTrendTracker(ctx.dataDir(), ctx.logger()), ThaumcraftAspectProbe.INSTANCE);
@@ -80,6 +93,7 @@ public final class AeNetworkManager {
     public void shutdown() {
         activeBridgeIds.clear();
         states.clear();
+        inFlightRefreshes.clear();
         sessionPagedMode.clear();
         flowTracker.clearAll();
         metricsHistory.clearAll();
@@ -90,6 +104,14 @@ public final class AeNetworkManager {
         }
     }
 
+    public void invalidateSnapshotCache(String bridgeId) {
+        if (bridgeId == null || bridgeId.trim().isEmpty()) return;
+        NetworkState st = states.get(bridgeId.trim());
+        if (st != null) {
+            st.lastSampleAt = 0L;
+        }
+    }
+
     public List<AeNetworkSummary> listNetworks() throws Exception {
         if (!bridge.isAvailable()) {
             return Collections.emptyList();
@@ -97,7 +119,11 @@ public final class AeNetworkManager {
         long t0 = System.nanoTime();
         List<AeNetworkSummary> list = ctx.runOnMainThread(() -> bridge.listNetworks()).get(3, TimeUnit.SECONDS);
         ctx.recordStageTiming("snapshot", "ae.networks", System.nanoTime() - t0);
+        if (list == null) {
+            return Collections.emptyList();
+        }
         for (AeNetworkSummary s : list) {
+            if (s == null || s.bridgeId == null) continue;
             NetworkState st = states.get(s.bridgeId);
             if (st != null && st.latest != null && st.latest.overview != null) {
                 s.entryCount = st.latest.overview.entryCount;
@@ -105,28 +131,52 @@ public final class AeNetworkManager {
             AeScaleProfiler.Profile prof = AeScaleProfiler.classify(s.entryCount, s.nodeCount);
             s.scale = prof.level.name().toLowerCase();
             s.recommendedTier = prof.recommendedTier.name();
-
-            Map<String, Object> ev = new LinkedHashMap<String, Object>();
-            ev.put("dim", Integer.valueOf(s.dim));
-            ev.put("pos", s.x + "," + s.y + "," + s.z);
-            ev.put("powered", Boolean.valueOf(s.powered));
-            ev.put("active", Boolean.valueOf(s.active));
-            ev.put("nodeCount", Integer.valueOf(s.nodeCount));
-            ev.put("entryCount", Integer.valueOf(s.entryCount));
-            ev.put("scale", s.scale);
-            String health = !s.active ? "failed" : (s.powered ? "healthy" : "degraded");
-            ctx.reportNetworkHealth(s.bridgeId, s.name, "", health, ev);
+            reportSummaryHealth(s);
         }
         ctx.recordCacheCount("networks", list.size());
         return list;
+    }
+
+    /**
+     * Lists only AE networks readable by {@code sessionId} under permanent strict multiplayer isolation.
+     */
+    public List<AeNetworkSummary> listNetworksForSession(String sessionId) throws Exception {
+        List<AeNetworkSummary> all = listNetworks();
+        if (all.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<AeNetworkSummary> allowed = new ArrayList<AeNetworkSummary>(all.size());
+        for (AeNetworkSummary s : all) {
+            if (s != null && s.bridgeId != null && ctx.canAccessNetwork(sessionId, s.bridgeId, false)) {
+                allowed.add(s);
+            }
+        }
+        return allowed;
+    }
+
+    private void reportSummaryHealth(AeNetworkSummary s) {
+        if (s == null || s.bridgeId == null || s.bridgeId.trim().isEmpty()) {
+            return;
+        }
+        Map<String, Object> ev = new LinkedHashMap<String, Object>();
+        ev.put("dim", Integer.valueOf(s.dim));
+        ev.put("pos", s.x + "," + s.y + "," + s.z);
+        ev.put("powered", Boolean.valueOf(s.powered));
+        ev.put("active", Boolean.valueOf(s.active));
+        ev.put("nodeCount", Integer.valueOf(s.nodeCount));
+        ev.put("entryCount", Integer.valueOf(s.entryCount));
+        ev.put("scale", s.scale != null ? s.scale : "small");
+        String health = !s.active ? "failed" : (s.powered ? "healthy" : "degraded");
+        String owner = s.owner != null ? s.owner.trim() : "";
+        ctx.reportNetworkHealth(s.bridgeId, s.name, owner, health, ev);
     }
 
     public Map<String, Object> forceRefreshAll() throws Exception {
         List<AeNetworkSummary> list = listNetworks();
         int refreshed = 0;
         for (AeNetworkSummary s : list) {
-            NetworkState st = states.computeIfAbsent(s.bridgeId, NetworkState::new);
-            if (refreshBridgeSnapshot(st, true) != null) {
+            if (s == null || s.bridgeId == null) continue;
+            if (refreshBridgeSnapshotCoalesced(s.bridgeId, true) != null) {
                 refreshed++;
             }
         }
@@ -147,6 +197,7 @@ public final class AeNetworkManager {
         if (snap == null) {
             throw new IllegalArgumentException("未找到 AE 网络中枢: " + bridgeId);
         }
+        maybePruneDisconnectedSessions(System.currentTimeMillis());
         NetworkState st = states.get(bridgeId);
         boolean forcePaged = st != null && st.scaleLevel == ScaleLevel.MEGA;
         if (forcePaged) {
@@ -172,6 +223,7 @@ public final class AeNetworkManager {
         if (snap == null) {
             throw new IllegalArgumentException("未找到 AE 网络中枢: " + bridgeId);
         }
+        maybePruneDisconnectedSessions(System.currentTimeMillis());
         sessionPagedMode.put(sessionId + ":" + bridgeId, Boolean.TRUE);
         NetworkState st = states.get(bridgeId);
         int effectivePageSize = pageSize;
@@ -192,11 +244,43 @@ public final class AeNetworkManager {
     }
 
     /**
+     * Session-scoped multi-network storage overview enforcing strict ACL on every network.
+     */
+    public Map<String, Object> getStorageOverviewForSession(String sessionId, List<String> bridgeIds, String mode)
+        throws Exception {
+        List<AeNetworkSummary> discovered = listNetworks();
+        if (bridgeIds != null && !bridgeIds.isEmpty()) {
+            List<String> validated = new ArrayList<String>(bridgeIds.size());
+            for (String rawId : bridgeIds) {
+                if (rawId == null || rawId.trim().isEmpty()) continue;
+                String id = rawId.trim();
+                if (!ctx.canAccessNetwork(sessionId, id, false)) {
+                    throw new SecurityException("无权访问 AE 网络: " + id);
+                }
+                validated.add(id);
+            }
+            return buildStorageOverview(discovered, validated, mode);
+        }
+        List<AeNetworkSummary> allowed = new ArrayList<AeNetworkSummary>(discovered.size());
+        for (AeNetworkSummary n : discovered) {
+            if (n != null && n.bridgeId != null && ctx.canAccessNetwork(sessionId, n.bridgeId, false)) {
+                allowed.add(n);
+            }
+        }
+        return buildStorageOverview(allowed, null, mode);
+    }
+
+    /**
      * Multi-network storage overview ({@code ext.ae.storage.overview}) supporting {@code split} and {@code merged} views.
      */
     public Map<String, Object> getStorageOverview(List<String> bridgeIds, String mode) throws Exception {
-        String cleanMode = "merged".equalsIgnoreCase(mode) ? "merged" : "split";
         List<AeNetworkSummary> discovered = listNetworks();
+        return buildStorageOverview(discovered, bridgeIds, mode);
+    }
+
+    private Map<String, Object> buildStorageOverview(List<AeNetworkSummary> discovered, List<String> bridgeIds,
+        String mode) {
+        String cleanMode = "merged".equalsIgnoreCase(mode) ? "merged" : "split";
         Map<String, AeNetworkSummary> byId = new LinkedHashMap<String, AeNetworkSummary>();
         for (AeNetworkSummary n : discovered) {
             if (n != null && n.bridgeId != null) {
@@ -501,7 +585,7 @@ public final class AeNetworkManager {
 
     /**
      * Executes the {@code ae.power.query.v1} MAIN_THREAD cross-extension contract directly on the server thread,
-     * aggregating AE power metrics across all discovered active AE bridges (or a single bridgeId if provided).
+     * aggregating AE power metrics across authorized active AE bridges (enforcing actor ACL whenever identity fields are supplied).
      */
     public Map<String, Object> queryPowerOnMainThread(Object payload) {
         if (!bridge.isAvailable()) {
@@ -514,10 +598,26 @@ public final class AeNetworkManager {
             return unavailable;
         }
         String filterBridgeId = null;
+        boolean enforceAcl = false;
+        String actor = "";
+        boolean op = false;
+        String role = "OWNER";
+        String guestOwner = "";
+
         if (payload instanceof Map) {
-            Object b = ((Map<?, ?>) payload).get("bridgeId");
+            Map<?, ?> mp = (Map<?, ?>) payload;
+            Object b = mp.get("bridgeId");
             if (b != null && !String.valueOf(b).trim().isEmpty()) {
                 filterBridgeId = String.valueOf(b).trim();
+            }
+            if (mp.containsKey("actor") || mp.containsKey("op") || mp.containsKey("role") || mp.containsKey("guestOwner")) {
+                enforceAcl = true;
+                actor = extractActor(mp);
+                op = Boolean.TRUE.equals(mp.get("op"));
+                Object rObj = mp.get("role");
+                role = (rObj != null && !String.valueOf(rObj).trim().isEmpty()) ? String.valueOf(rObj).trim() : (op ? "OP" : "OWNER");
+                Object gObj = mp.get("guestOwner");
+                guestOwner = gObj != null ? String.valueOf(gObj).trim() : "";
             }
         } else if (payload instanceof String && !((String) payload).trim().isEmpty()) {
             filterBridgeId = ((String) payload).trim();
@@ -531,9 +631,13 @@ public final class AeNetworkManager {
 
         if (networks != null) {
             for (AeNetworkSummary n : networks) {
-                if (n == null) continue;
+                if (n == null || n.bridgeId == null) continue;
+                reportSummaryHealth(n);
                 if (filterBridgeId != null && !filterBridgeId.equals(n.bridgeId)) continue;
                 if (!n.active) continue;
+                if (enforceAcl && !ctx.canAccessNetworkByActor(actor, op, role, guestOwner, n.bridgeId, false)) {
+                    continue;
+                }
                 storedAe += Math.max(0.0D, n.storedPower);
                 maxStoredAe += Math.max(0.0D, n.maxStoredPower);
                 avgUsage += Math.max(0.0D, n.avgPowerUsage);
@@ -551,27 +655,53 @@ public final class AeNetworkManager {
     }
 
     /**
-     * Executes the {@code ae.storage.query.v1} MAIN_THREAD cross-extension contract directly on the server thread.
+     * Direct helper preserved for unit tests; production {@code ae.storage.query.v1} contract MUST call
+     * {@link #queryStorageContractOnMainThread(String, String, String, boolean, String, String)}.
      */
+    @SuppressWarnings("unchecked")
     public Map<String, Object> queryStorageOnMainThread(String bridgeId, String key) {
+        ContractResult res = queryStorageContractOnMainThread(bridgeId, key, "system", true, "OP", "");
+        if (res.isOk() && res.getData() instanceof Map) {
+            return (Map<String, Object>) res.getData();
+        }
+        Map<String, Object> miss = new LinkedHashMap<String, Object>();
+        miss.put("found", Boolean.FALSE);
+        miss.put("count", Long.valueOf(0L));
+        return miss;
+    }
+
+    /**
+     * Executes {@code ae.storage.query.v1} on the server main thread with permanent strict actor ACL
+     * and fast direct {@code IMEMonitor} / cached-snapshot lookup (zero full-snapshot + terminal scan per query).
+     */
+    public ContractResult queryStorageContractOnMainThread(String bridgeId, String key, String actor, boolean op,
+        String role, String guestOwner) {
+        String cleanActor = actor != null ? actor.trim() : "";
+        String effRole = (role != null && !role.trim().isEmpty()) ? role.trim() : (op ? "OP" : "OWNER");
+        String effGuestOwner = guestOwner != null ? guestOwner.trim() : "";
+
+        if (!op && cleanActor.isEmpty()) {
+            return ContractResult.error("FORBIDDEN", "缺少有效调用身份 (actor/op)");
+        }
         if (!bridge.isAvailable() || key == null || key.trim().isEmpty()) {
             Map<String, Object> miss = new LinkedHashMap<String, Object>();
             miss.put("found", Boolean.FALSE);
             miss.put("count", Long.valueOf(0L));
-            return miss;
-        }
-        String targetKey = key.trim();
-        List<String> targets = new ArrayList<String>();
-        if (bridgeId != null && !bridgeId.trim().isEmpty()) {
-            targets.add(bridgeId.trim());
-        } else {
-            for (AeNetworkSummary s : bridge.listNetworks()) {
-                if (s.active) {
-                    targets.add(s.bridgeId);
-                }
-            }
+            miss.put("craftable", Boolean.FALSE);
+            miss.put("stackType", "item");
+            miss.put("displayName", "");
+            miss.put("networksQueried", Integer.valueOf(0));
+            return ContractResult.ok(miss);
         }
 
+        List<String> targets = resolveAuthorizedQueryBridgesOnMainThread(
+            bridgeId, cleanActor, op, effRole, effGuestOwner);
+        if (targets == null) {
+            return ContractResult.error("FORBIDDEN", "无权访问 AE 网络: " + bridgeId);
+        }
+
+        String targetKey = key.trim();
+        List<String> singleKeyList = Collections.singletonList(targetKey);
         boolean found = false;
         long totalCount = 0L;
         boolean anyCraftable = false;
@@ -579,16 +709,14 @@ public final class AeNetworkManager {
         String displayName = "";
 
         for (String id : targets) {
-            AeSnapshotData snap = bridge.readNetworkSnapshot(id, ctx.assets());
-            if (snap == null || snap.items == null) continue;
-            for (AeStackEntry e : snap.items) {
-                if (matchesQueryKey(e, targetKey)) {
-                    found = true;
-                    totalCount += e.count;
-                    if (e.craftable) anyCraftable = true;
-                    stackType = e.stackType;
-                    if (displayName.isEmpty()) displayName = e.displayName;
-                }
+            Map<String, AeBridge.StackQueryResult> resMap = queryKeysForBridgeOnMainThread(id, singleKeyList);
+            AeBridge.StackQueryResult r = resMap.get(targetKey);
+            if (r != null && r.found) {
+                found = true;
+                totalCount += r.count;
+                if (r.craftable) anyCraftable = true;
+                stackType = r.stackType;
+                if (displayName.isEmpty() && r.displayName != null) displayName = r.displayName;
             }
         }
 
@@ -599,6 +727,182 @@ public final class AeNetworkManager {
         out.put("stackType", stackType);
         out.put("displayName", displayName);
         out.put("networksQueried", Integer.valueOf(targets.size()));
+        return ContractResult.ok(out);
+    }
+
+    /**
+     * Executes NEW {@code ae.storage.query_batch.v1} on the server main thread with strict actor ACL.
+     * Queries all requested keys in ONE pass per authorized bridge (eliminating 60x sequential snapshots).
+     */
+    public ContractResult queryStorageBatchContractOnMainThread(String bridgeId, Collection<String> keys,
+        String actor, boolean op, String role, String guestOwner) {
+        String cleanActor = actor != null ? actor.trim() : "";
+        String effRole = (role != null && !role.trim().isEmpty()) ? role.trim() : (op ? "OP" : "OWNER");
+        String effGuestOwner = guestOwner != null ? guestOwner.trim() : "";
+
+        if (!op && cleanActor.isEmpty()) {
+            return ContractResult.error("FORBIDDEN", "缺少有效调用身份 (actor/op)");
+        }
+
+        List<String> cleanKeys = new ArrayList<String>();
+        Set<String> seen = new LinkedHashSet<String>();
+        if (keys != null) {
+            for (String raw : keys) {
+                if (raw == null) continue;
+                String k = raw.trim();
+                if (!k.isEmpty() && seen.add(k)) {
+                    cleanKeys.add(k);
+                    if (cleanKeys.size() >= MAX_BATCH_QUERY_KEYS) {
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (!bridge.isAvailable()) {
+            Map<String, Object> empty = new LinkedHashMap<String, Object>();
+            empty.put("ok", Boolean.TRUE);
+            empty.put("networksQueried", Integer.valueOf(0));
+            empty.put("results", Collections.<String, Object>emptyMap());
+            return ContractResult.ok(empty);
+        }
+
+        List<String> targets = resolveAuthorizedQueryBridgesOnMainThread(
+            bridgeId, cleanActor, op, effRole, effGuestOwner);
+        if (targets == null) {
+            return ContractResult.error("FORBIDDEN", "无权访问 AE 网络: " + bridgeId);
+        }
+
+        Map<String, long[]> aggCounts = new LinkedHashMap<String, long[]>(cleanKeys.size());
+        Map<String, Boolean> aggCraftable = new HashMap<String, Boolean>(cleanKeys.size());
+        Map<String, Boolean> aggFound = new HashMap<String, Boolean>(cleanKeys.size());
+        for (String k : cleanKeys) {
+            aggCounts.put(k, new long[] { 0L });
+            aggCraftable.put(k, Boolean.FALSE);
+            aggFound.put(k, Boolean.FALSE);
+        }
+
+        if (!cleanKeys.isEmpty()) {
+            for (String id : targets) {
+                Map<String, AeBridge.StackQueryResult> bridgeRes = queryKeysForBridgeOnMainThread(id, cleanKeys);
+                for (String k : cleanKeys) {
+                    AeBridge.StackQueryResult r = bridgeRes.get(k);
+                    if (r != null && r.found) {
+                        aggFound.put(k, Boolean.TRUE);
+                        aggCounts.get(k)[0] += r.count;
+                        if (r.craftable) {
+                            aggCraftable.put(k, Boolean.TRUE);
+                        }
+                    }
+                }
+            }
+        }
+
+        Map<String, Map<String, Object>> resultsMap = new LinkedHashMap<String, Map<String, Object>>(cleanKeys.size());
+        for (String k : cleanKeys) {
+            Map<String, Object> item = new LinkedHashMap<String, Object>();
+            item.put("count", Long.valueOf(aggCounts.get(k)[0]));
+            item.put("craftable", aggCraftable.get(k));
+            item.put("found", aggFound.get(k));
+            resultsMap.put(k, item);
+        }
+
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        out.put("ok", Boolean.TRUE);
+        out.put("networksQueried", Integer.valueOf(targets.size()));
+        out.put("results", resultsMap);
+        return ContractResult.ok(out);
+    }
+
+    /**
+     * @return authorized target bridgeIds, or {@code null} when an explicit {@code bridgeId} was denied by ACL.
+     */
+    private List<String> resolveAuthorizedQueryBridgesOnMainThread(String bridgeId, String actor, boolean op,
+        String role, String guestOwner) {
+        if (bridgeId != null && !bridgeId.trim().isEmpty()) {
+            String cleanBridge = bridgeId.trim();
+            if (!ctx.canAccessNetworkByActor(actor, op, role, guestOwner, cleanBridge, false)) {
+                return null;
+            }
+            return Collections.singletonList(cleanBridge);
+        }
+        List<AeNetworkSummary> listed = bridge.listNetworks();
+        if (listed == null || listed.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<String> targets = new ArrayList<String>(listed.size());
+        for (AeNetworkSummary s : listed) {
+            if (s == null || s.bridgeId == null) continue;
+            reportSummaryHealth(s);
+            if (!s.active) continue;
+            if (ctx.canAccessNetworkByActor(actor, op, role, guestOwner, s.bridgeId, false)) {
+                targets.add(s.bridgeId);
+            }
+        }
+        return targets;
+    }
+
+    private Map<String, AeBridge.StackQueryResult> queryKeysForBridgeOnMainThread(String bridgeId, List<String> keys) {
+        // 1. Prefer direct lightweight IMEMonitor lookup (findPrecise / single-pass scan without inspectTerminals!)
+        Map<String, AeBridge.StackQueryResult> direct = bridge.queryStacksOnMainThread(bridgeId, keys);
+        if (direct != null) {
+            return direct;
+        }
+
+        // 2. Fallback for bridges without direct lookup (e.g. unit test mocks): serve from cached NetworkState.latest
+        long now = System.currentTimeMillis();
+        NetworkState st = states.get(bridgeId);
+        AeSnapshotData snap = (st != null && st.latest != null && (now - st.lastSampleAt) < QUERY_SNAPSHOT_CACHE_TTL_MS)
+            ? st.latest : null;
+        if (snap == null) {
+            snap = bridge.readNetworkSnapshot(bridgeId, ctx.assets());
+            if (snap != null) {
+                NetworkState cacheState = states.computeIfAbsent(bridgeId, NetworkState::new);
+                cacheState.latest = snap;
+                cacheState.lastSampleAt = now;
+            }
+        }
+
+        Map<String, AeBridge.StackQueryResult> out = new LinkedHashMap<String, AeBridge.StackQueryResult>(keys.size());
+        if (snap == null || snap.items == null) {
+            return out;
+        }
+
+        Map<String, long[]> counts = new HashMap<String, long[]>(keys.size());
+        Map<String, Boolean> craftables = new HashMap<String, Boolean>(keys.size());
+        Map<String, Boolean> founds = new HashMap<String, Boolean>(keys.size());
+        Map<String, String> types = new HashMap<String, String>(keys.size());
+        Map<String, String> names = new HashMap<String, String>(keys.size());
+        for (String k : keys) {
+            counts.put(k, new long[] { 0L });
+            craftables.put(k, Boolean.FALSE);
+            founds.put(k, Boolean.FALSE);
+            types.put(k, "item");
+            names.put(k, "");
+        }
+
+        for (AeStackEntry e : snap.items) {
+            if (e == null) continue;
+            for (int i = 0; i < keys.size(); i++) {
+                String k = keys.get(i);
+                if (matchesQueryKey(e, k)) {
+                    founds.put(k, Boolean.TRUE);
+                    counts.get(k)[0] += Math.max(0L, e.count);
+                    if (e.craftable) craftables.put(k, Boolean.TRUE);
+                    if (e.stackType != null) types.put(k, e.stackType);
+                    if (names.get(k).isEmpty() && e.displayName != null) names.put(k, e.displayName);
+                }
+            }
+        }
+
+        for (String k : keys) {
+            out.put(k, new AeBridge.StackQueryResult(
+                Boolean.TRUE.equals(founds.get(k)),
+                counts.get(k)[0],
+                Boolean.TRUE.equals(craftables.get(k)),
+                types.get(k),
+                names.get(k)));
+        }
         return out;
     }
 
@@ -606,7 +910,6 @@ public final class AeNetworkManager {
         if (queryKey.equals(e.key) || queryKey.equals(e.iconKey)) {
             return true;
         }
-        // Also match plain "modid:name" or "item:modid:name@0" without NBT hash suffix
         if (e.key != null && e.key.startsWith(queryKey + "#")) {
             return true;
         }
@@ -634,29 +937,78 @@ public final class AeNetworkManager {
     }
 
     private AeSnapshotData ensureFreshSnapshot(String bridgeId, boolean forceRefresh) throws Exception {
-        NetworkState st = states.computeIfAbsent(bridgeId, NetworkState::new);
-        long now = System.currentTimeMillis();
-        if (!forceRefresh && st.latest != null && (now - st.lastSampleAt) < 1500L) {
-            return st.latest;
-        }
-        return refreshBridgeSnapshot(st, true);
-    }
-
-    private AeSnapshotData refreshBridgeSnapshot(final NetworkState st, boolean computeFlow) throws Exception {
-        if (!bridge.isAvailable()) {
+        if (bridgeId == null || bridgeId.trim().isEmpty()) {
             return null;
         }
+        String cleanBridge = bridgeId.trim();
+        NetworkState st = states.get(cleanBridge);
+        long now = System.currentTimeMillis();
+        if (!forceRefresh && st != null && st.latest != null && (now - st.lastSampleAt) < 1500L) {
+            return st.latest;
+        }
+        return refreshBridgeSnapshotCoalesced(cleanBridge, true);
+    }
+
+    /**
+     * Coalesces concurrent refreshes for the same {@code bridgeId} and NEVER inserts phantom entries
+     * into {@link #states} when {@code bridge.readNetworkSnapshot} returns {@code null}.
+     */
+    private AeSnapshotData refreshBridgeSnapshotCoalesced(final String bridgeId, final boolean computeFlow)
+        throws Exception {
+        if (!bridge.isAvailable() || bridgeId == null || bridgeId.trim().isEmpty()) {
+            return null;
+        }
+        final String cleanBridge = bridgeId.trim();
+        CompletableFuture<AeSnapshotData> existing = inFlightRefreshes.get(cleanBridge);
+        if (existing != null) {
+            return unwrapRefreshFuture(existing);
+        }
+
+        CompletableFuture<AeSnapshotData> created = new CompletableFuture<AeSnapshotData>();
+        CompletableFuture<AeSnapshotData> raced = inFlightRefreshes.putIfAbsent(cleanBridge, created);
+        if (raced != null) {
+            return unwrapRefreshFuture(raced);
+        }
+
+        try {
+            AeSnapshotData result = executeBridgeSnapshotRefresh(cleanBridge, computeFlow);
+            created.complete(result);
+            return result;
+        } catch (Throwable t) {
+            AeGuard.rethrowIfFatal(t);
+            created.completeExceptionally(t);
+            if (t instanceof Exception) throw (Exception) t;
+            throw new RuntimeException(t);
+        } finally {
+            inFlightRefreshes.remove(cleanBridge, created);
+        }
+    }
+
+    private static AeSnapshotData unwrapRefreshFuture(CompletableFuture<AeSnapshotData> fut) throws Exception {
+        try {
+            return fut.get(4, TimeUnit.SECONDS);
+        } catch (ExecutionException ee) {
+            Throwable cause = ee.getCause();
+            if (cause instanceof VirtualMachineError) throw (VirtualMachineError) cause;
+            if (cause instanceof Exception) throw (Exception) cause;
+            throw ee;
+        }
+    }
+
+    private AeSnapshotData executeBridgeSnapshotRefresh(final String bridgeId, boolean computeFlow) throws Exception {
         long t0 = System.nanoTime();
-        AeSnapshotData raw = ctx.runOnMainThread(() -> bridge.readNetworkSnapshot(st.bridgeId, ctx.assets()))
+        AeSnapshotData raw = ctx.runOnMainThread(() -> bridge.readNetworkSnapshot(bridgeId, ctx.assets()))
             .get(3, TimeUnit.SECONDS);
         ctx.recordStageTiming("snapshot", "ae", System.nanoTime() - t0);
         if (raw == null) {
+            // Do NOT insert unknown/invalid bridgeId into states!
             return null;
         }
+
+        NetworkState st = states.computeIfAbsent(bridgeId, NetworkState::new);
         long now = System.currentTimeMillis();
 
-        // Compute optional 20s sliding-window flow rates off the main thread
-        if (computeFlow) {
+        if (computeFlow && raw.items != null) {
             Map<String, Long> counts = new HashMap<String, Long>(raw.items.size());
             for (AeStackEntry e : raw.items) {
                 counts.put(e.key, Long.valueOf(e.count));
@@ -668,33 +1020,28 @@ public final class AeNetworkManager {
             }
         }
 
-        // Classify scale strictly in MEGA -> LARGE -> MEDIUM -> SMALL order & report to Core
-        AeScaleProfiler.Profile prof = AeScaleProfiler.classify(raw.items.size(), raw.overview.nodeCount);
-        raw.overview.scale = prof.level.name().toLowerCase();
-        raw.overview.recommendedTier = prof.recommendedTier.name();
+        int itemCount = raw.items != null ? raw.items.size() : 0;
+        int nodeCount = raw.overview != null ? raw.overview.nodeCount : 0;
+        AeScaleProfiler.Profile prof = AeScaleProfiler.classify(itemCount, nodeCount);
         st.scaleLevel = prof.level;
+        if (raw.overview != null) {
+            raw.overview.scale = prof.level.name().toLowerCase();
+            raw.overview.recommendedTier = prof.recommendedTier.name();
+            raw.overview.entryCount = itemCount;
+            reportSummaryHealth(raw.overview);
+            metricsHistory.record(st.bridgeId, raw.overview.avgPowerUsage, raw.overview.storedPower, itemCount, now);
+        }
 
         Map<String, Object> scaleMetrics = new LinkedHashMap<String, Object>();
-        scaleMetrics.put("storageEntries", Integer.valueOf(raw.items.size()));
-        scaleMetrics.put("nodeCount", Integer.valueOf(raw.overview.nodeCount));
+        scaleMetrics.put("storageEntries", Integer.valueOf(itemCount));
+        scaleMetrics.put("nodeCount", Integer.valueOf(nodeCount));
         ctx.reportScale("network:" + st.bridgeId, prof.level, prof.recommendedTier, scaleMetrics);
+        ctx.recordCacheCount("entries", itemCount);
 
-        Map<String, Object> healthEv = new LinkedHashMap<String, Object>();
-        healthEv.put("dim", Integer.valueOf(raw.overview.dim));
-        healthEv.put("pos", raw.overview.x + "," + raw.overview.y + "," + raw.overview.z);
-        healthEv.put("powered", Boolean.valueOf(raw.overview.powered));
-        healthEv.put("active", Boolean.valueOf(raw.overview.active));
-        healthEv.put("nodeCount", Integer.valueOf(raw.overview.nodeCount));
-        healthEv.put("entryCount", Integer.valueOf(raw.items.size()));
-        healthEv.put("scale", raw.overview.scale);
-        String healthStatus = !raw.overview.active ? "failed" : (raw.overview.powered ? "healthy" : "degraded");
-        ctx.reportNetworkHealth(st.bridgeId, raw.overview.name, "", healthStatus, healthEv);
-        ctx.recordCacheCount("entries", raw.items.size());
+        List<AeStackEntry> itemList = raw.items != null ? raw.items : Collections.<AeStackEntry>emptyList();
+        fluidTrendTracker.recordFromEntries(st.bridgeId, itemList, now);
 
-        metricsHistory.record(st.bridgeId, raw.overview.avgPowerUsage, raw.overview.storedPower, raw.items.size(), now);
-        fluidTrendTracker.recordFromEntries(st.bridgeId, raw.items, now);
-
-        AeDeltaEngine.Delta delta = st.deltaEngine.computeDelta(raw.items);
+        AeDeltaEngine.Delta delta = st.deltaEngine.computeDelta(itemList);
         st.latest = raw;
         st.lastSampleAt = now;
 
@@ -751,6 +1098,10 @@ public final class AeNetworkManager {
             return;
         }
         long now = System.currentTimeMillis();
+        maybePruneDisconnectedSessions(now);
+        if (ctx.isScanningPaused()) {
+            return;
+        }
         for (String bridgeId : new ArrayList<String>(activeBridgeIds)) {
             Collection<String> sSubs = ctx.sessions().getSubscribers("network:" + bridgeId + ":storage");
             Collection<String> oSubs = ctx.sessions().getSubscribers("network:" + bridgeId + ":overview");
@@ -773,10 +1124,11 @@ public final class AeNetworkManager {
             if (sSubs.isEmpty()) {
                 minDeltaMs = 2500L;
             }
-            NetworkState st = states.computeIfAbsent(bridgeId, NetworkState::new);
-            if ((now - st.lastSampleAt) >= minDeltaMs) {
+            NetworkState st = states.get(bridgeId);
+            long lastAt = st != null ? st.lastSampleAt : 0L;
+            if ((now - lastAt) >= minDeltaMs) {
                 try {
-                    refreshBridgeSnapshot(st, wantFlow);
+                    refreshBridgeSnapshotCoalesced(bridgeId, wantFlow);
                 } catch (Exception e) {
                     ctx.logger().debug("AE network poll failed for {}: {}", bridgeId, e.getMessage());
                 }
@@ -784,6 +1136,25 @@ public final class AeNetworkManager {
         }
         if (activeBridgeIds.isEmpty()) {
             stopPollerIfIdle();
+        }
+    }
+
+    private void maybePruneDisconnectedSessions(long now) {
+        if (sessionPagedMode.isEmpty()) {
+            return;
+        }
+        if (sessionPagedMode.size() <= 64 && (now - lastSessionPruneMs) < SESSION_PRUNE_INTERVAL_MS) {
+            return;
+        }
+        lastSessionPruneMs = now;
+        Iterator<String> it = sessionPagedMode.keySet().iterator();
+        while (it.hasNext()) {
+            String key = it.next();
+            int sep = key.indexOf(':');
+            String sid = sep > 0 ? key.substring(0, sep) : key;
+            if (!ctx.sessions().isSessionConnected(sid)) {
+                it.remove();
+            }
         }
     }
 
@@ -809,6 +1180,13 @@ public final class AeNetworkManager {
             pollTaskScheduled = false;
             ctx.logger().debug("[ext.ae] Zero subscribers remaining; hibernating AE network poller (0 TPS).");
         }
+    }
+
+    private static String extractActor(Map<?, ?> mp) {
+        Object a = mp.get("actor");
+        if (a == null) a = mp.get("player");
+        if (a == null) a = mp.get("username");
+        return a != null ? String.valueOf(a).trim() : "";
     }
 
     private static String parseBridgeIdFromSubTopic(String subTopic) {

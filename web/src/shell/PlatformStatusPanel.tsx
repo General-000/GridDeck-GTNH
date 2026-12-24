@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { socket } from '../core/GridDeckSocket';
+import { labelExtName, labelExtState, t } from '../core/i18n';
+import { UiLang } from '../core/panelRegistry';
 
 interface ExtDiag {
   id: string;
@@ -17,7 +19,11 @@ interface ExtDiag {
   registeredBlocks?: string[];
 }
 
-export function PlatformStatusPanel() {
+interface PlatformStatusPanelProps {
+  lang?: UiLang;
+}
+
+export function PlatformStatusPanel({ lang = 'zh' }: PlatformStatusPanelProps = {}) {
   const [data, setData] = useState<Record<string, unknown> | null>(null);
   const [msg, setMsg] = useState('');
   const [busy, setBusy] = useState(false);
@@ -28,14 +34,14 @@ export function PlatformStatusPanel() {
       const res = await socket.request('platform.status');
       setData((res.payload as Record<string, unknown>) || null);
     } catch (e) {
-      setMsg((e as Error).message);
+      setMsg(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
   }
 
   useEffect(() => {
-    refresh();
+    void refresh();
   }, []);
 
   async function act(type: string, payload: Record<string, unknown> = {}) {
@@ -47,7 +53,7 @@ export function PlatformStatusPanel() {
       if (typeof p.message === 'string') setMsg(p.message);
       await refresh();
     } catch (e) {
-      setMsg((e as Error).message);
+      setMsg(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
@@ -58,7 +64,7 @@ export function PlatformStatusPanel() {
   function stateBadge(state: string) {
     if (state === 'ENABLED') return 'badge b-ok';
     if (state === 'DEGRADED' || state === 'WAITING_DEP') return 'badge b-warn';
-    if (state === 'TRIPPED' || state === 'REJECTED') return 'badge b-err';
+    if (state === 'TRIPPED' || state === 'FAULTED' || state === 'REJECTED') return 'badge b-err';
     return 'badge';
   }
 
@@ -66,64 +72,95 @@ export function PlatformStatusPanel() {
     <div>
       <div class="card">
         <div class="row" style="justify-content:space-between">
-          <h3>平台状态（OP 专享）</h3>
+          <h3>{t(lang, 'platform.title')}</h3>
           <div class="row">
-            <button class="btn" disabled={busy} onClick={() => act('platform.ext.reload')}>重检 WAITING_DEP</button>
-            <button class="btn primary" disabled={busy} onClick={refresh}>刷新</button>
+            <button type="button" class="btn" disabled={busy} onClick={() => void act('platform.ext.reload')}>
+              {t(lang, 'platform.reloadWaiting')}
+            </button>
+            <button type="button" class="btn primary" disabled={busy} onClick={() => void refresh()}>
+              {t(lang, 'common.refresh')}
+            </button>
           </div>
         </div>
         {msg && <p class="muted" style="color:var(--cyan)">{msg}</p>}
         {data && (
           <div class="row" style="margin-top:8px">
-            <span class="badge b-info">协议 v{String(data.protocolVersion)}</span>
-            <span class="badge b-info">Core API v{String(data.coreApiVersion)}</span>
-            <span class="badge">在线会话: {String(data.activeSessions)}</span>
-            <span class="badge">总订阅: {String(data.totalSubscriptions)}</span>
-            <span class="badge">Tick 耗时: {String(data.lastTickUsedMs)} ms</span>
+            <span class="badge b-info">{t(lang, 'platform.protocol')} v{String(data.protocolVersion)}</span>
+            <span class="badge b-info">{t(lang, 'platform.coreApi')} v{String(data.coreApiVersion)}</span>
+            <span class="badge">{t(lang, 'platform.activeSessions')}: {String(data.activeSessions)}</span>
+            <span class="badge">{t(lang, 'platform.totalSubs')}: {String(data.totalSubscriptions)}</span>
+            <span class="badge">{t(lang, 'platform.tickUsed')}: {String(data.lastTickUsedMs)} ms</span>
           </div>
         )}
       </div>
 
       <div class="card">
-        <h3>已发现扩展与稳定性监控</h3>
-        <table>
-          <thead>
-            <tr>
-              <th>扩展</th>
-              <th>状态</th>
-              <th>故障 / 配额</th>
-              <th>保留方块</th>
-              <th>操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            {exts.map((e) => (
-              <tr key={e.id}>
-                <td>
-                  <strong>{e.name}</strong> <code>{e.id}</code> v{e.version}
-                  {e.runtimeOverride && <div class="muted">[运行时覆盖]</div>}
-                  {e.reason && <div class="muted">{e.reason}</div>}
-                </td>
-                <td><span class={stateBadge(e.state)}>{e.state}</span></td>
-                <td class="muted">
-                  异常: {e.recentFailures} · 重试: {e.autoRetries}<br />
-                  任务: {String(e.quota?.scheduledTasks ?? 0)} · 看门狗: {String(e.quota?.watchdogAlerts ?? 0)}
-                  {e.recentErrors.length > 0 && (
-                    <div style="color:var(--red);margin-top:4px">{e.recentErrors[e.recentErrors.length - 1]}</div>
-                  )}
-                </td>
-                <td class="muted">{(e.registeredBlocks || []).join(', ') || '—'}</td>
-                <td>
-                  <div class="row">
-                    <button class="btn" disabled={busy || e.state === 'REJECTED'} onClick={() => act('platform.ext.enable', { id: e.id, persist: false })}>启用</button>
-                    <button class="btn" disabled={busy || e.state === 'REJECTED'} onClick={() => act('platform.ext.disable', { id: e.id, persist: false })}>关闭</button>
-                    <button class="btn" disabled={busy || e.state === 'REJECTED'} onClick={() => act('platform.ext.reset', { id: e.id })}>重置</button>
-                  </div>
-                </td>
+        <h3>{t(lang, 'platform.discoveredExts')}</h3>
+        <div class="gd-table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>{t(lang, 'platform.col.ext')}</th>
+                <th>{t(lang, 'platform.col.state')}</th>
+                <th>{t(lang, 'platform.col.faultQuota')}</th>
+                <th>{t(lang, 'platform.col.blocks')}</th>
+                <th>{t(lang, 'platform.col.actions')}</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {exts.map((e) => (
+                <tr key={e.id}>
+                  <td>
+                    <strong>{labelExtName(lang, e.id, e.name)}</strong> <code>{e.id}</code> v{e.version}
+                    {e.runtimeOverride && <div class="muted">{t(lang, 'platform.runtimeOverride')}</div>}
+                    {e.reason && <div class="muted">{e.reason}</div>}
+                  </td>
+                  <td>
+                    <span class={stateBadge(e.state)}>{labelExtState(lang, e.state)}</span>
+                  </td>
+                  <td class="muted">
+                    {t(lang, 'platform.failures')}: {e.recentFailures} · {t(lang, 'platform.retries')}: {e.autoRetries}
+                    <br />
+                    {t(lang, 'platform.tasks')}: {String(e.quota?.scheduledTasks ?? 0)} · {t(lang, 'platform.watchdog')}:{' '}
+                    {String(e.quota?.watchdogAlerts ?? 0)}
+                    {e.recentErrors.length > 0 && (
+                      <div style="color:var(--red);margin-top:4px">{e.recentErrors[e.recentErrors.length - 1]}</div>
+                    )}
+                  </td>
+                  <td class="muted">{(e.registeredBlocks || []).join(', ') || '—'}</td>
+                  <td>
+                    <div class="row">
+                      <button
+                        type="button"
+                        class="btn"
+                        disabled={busy || e.state === 'REJECTED'}
+                        onClick={() => void act('platform.ext.enable', { id: e.id, persist: false })}
+                      >
+                        {t(lang, 'common.enable')}
+                      </button>
+                      <button
+                        type="button"
+                        class="btn"
+                        disabled={busy || e.state === 'REJECTED'}
+                        onClick={() => void act('platform.ext.disable', { id: e.id, persist: false })}
+                      >
+                        {t(lang, 'common.disable')}
+                      </button>
+                      <button
+                        type="button"
+                        class="btn"
+                        disabled={busy || e.state === 'REJECTED'}
+                        onClick={() => void act('platform.ext.reset', { id: e.id })}
+                      >
+                        {t(lang, 'common.reset')}
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   );

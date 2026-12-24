@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'preact/hooks';
 import { GameIcon } from '../../components/GameIcon';
 import { socket } from '../../core/GridDeckSocket';
 import { PanelProps } from '../../core/panelRegistry';
+import { asArr, asNum, asRec, asStr } from '../../core/parse';
 import { Icon } from '../../shell/icons';
 import { formatCompactCount } from './format';
 import { matchesSearch } from './pinyin';
@@ -77,24 +78,6 @@ interface EditingSlotTarget {
   interfaceId: string;
   interfaceName: string;
   slot: number;
-}
-
-function asRec(v: unknown): Record<string, unknown> {
-  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
-}
-
-function asArr(v: unknown): unknown[] {
-  return Array.isArray(v) ? v : [];
-}
-
-function asStr(v: unknown, def = ''): string {
-  return v === null || v === undefined ? def : String(v);
-}
-
-function asNum(v: unknown, def = 0): number {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : def;
 }
 
 const RECESSED_WELL =
@@ -1279,7 +1262,7 @@ export default function AePatternWorkbenchPanel({
                       onClick={() => pickCatalogEntry(c)}
                     >
                       <TinyIcon iconKey={c.iconKey} label={c.displayName} size={30} isFluid={isFluid} isEssentia={c.stackType === 'essentia'} />
-                      {isFluid && <span class="ae-badge-craft" style="font-size:9.5px">液</span>}
+                      {isFluid && <span class="ae-badge-craft" style="font-size:9.5px">{isEn ? 'F' : '液'}</span>}
                     </div>
                   );
                 })}
@@ -1423,7 +1406,7 @@ export default function AePatternWorkbenchPanel({
                                     class="ae-badge-craft"
                                     style={`font-size:0.85rem;left:2px;top:0;color:${pat.craftable ? 'var(--accent)' : 'var(--cyan)'}`}
                                   >
-                                    {pat.craftable ? '合' : '处'}
+                                    {pat.craftable ? (isEn ? 'C' : '合') : (isEn ? 'P' : '处')}
                                   </span>
                                   <span class="ae-slot-count" style="font-size:9.5px;right:2px;bottom:1px">
                                     {formatCompactCount(primary.count, primary.unit)}

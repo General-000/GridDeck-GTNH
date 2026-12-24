@@ -31,6 +31,7 @@ public final class SocialBridgeFactory {
             }
             return candidate;
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             if (log != null) {
                 log.info("[ext.social] Falling back to FallbackSocialChatBridge ({})", t.getMessage());
             }

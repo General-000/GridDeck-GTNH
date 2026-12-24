@@ -124,13 +124,18 @@ public final class GtServicesUnitTest {
         bridge.powerScan.lscs.add(lsc2);
         bridge.powerScan.batteryBuffers.add(bat);
 
-        GtPowerService svc = new GtPowerService(ctx, bridge, clockMs::get);
+        GtPowerService svc = new GtPowerService(ctx, bridge, clockMs::get, 0L);
 
         // First sample -> baseline wireless delta = 0
         Map<String, Object> snap1 = svc.getSnapshot("Steve", "Steve", null);
         Assert.assertEquals(Boolean.TRUE, snap1.get("ok"));
         Map<String, Object> lscMap = (Map<String, Object>) snap1.get("lsc");
         Assert.assertEquals(Integer.valueOf(2), lscMap.get("count"));
+        List<?> lscItems = (List<?>) lscMap.get("items");
+        Assert.assertEquals(2, lscItems.size());
+        Assert.assertTrue("LSC items must be Map<String, Object> for MonitorBindingService",
+            lscItems.get(0) instanceof Map);
+        Assert.assertEquals("Main LSC", ((Map<?, ?>) lscItems.get(0)).get("name"));
         Assert.assertEquals("100000000000000000000", lscMap.get("totalStoredEu"));
         Assert.assertEquals("200000000000000000000", lscMap.get("totalCapacityEu"));
         Assert.assertEquals(50.0D, ((Number) lscMap.get("fillPct")).doubleValue(), 0.01D);
@@ -298,14 +303,28 @@ public final class GtServicesUnitTest {
 
         GtScannerStore store = new GtScannerStore(ctx, bridge);
 
-        // 1. In-game scan auto-classifies LSC & persists to <worldDataDir>/griddeck_scanner.json
+        // 1. In-game scan auto-classifies LSC & marks dirty for async flush (no synchronous main-thread write!)
         GtScannerStore.InGameScanResult scan1 = store.recordInGameScan("Alice", 0, 100, 64, 200);
         Assert.assertTrue(scan1.ok);
         Assert.assertFalse(scan1.updated);
         Assert.assertEquals("lsc", scan1.bookmark.category);
         Assert.assertEquals("Lapotronic Supercapacitor", scan1.bookmark.label);
         String lscId = scan1.bookmark.id;
+        Assert.assertTrue("In-game scan must mark dirty for async flush", store.isDirty());
+        Assert.assertFalse("In-game scan must not write synchronously on main thread",
+            new File(worldDataDir, GtScannerStore.FILE_NAME).exists());
+        store.flushIfDirty();
+        Assert.assertFalse(store.isDirty());
         Assert.assertTrue(new File(worldDataDir, GtScannerStore.FILE_NAME).isFile());
+
+        // Bob cannot overwrite Alice's bookmark via addBookmark at same coordinate
+        boolean overwriteBlocked = false;
+        try {
+            store.addBookmark(0, 100, 64, 200, "Stolen LSC", "lsc", "Bob", false);
+        } catch (SecurityException se) {
+            overwriteBlocked = true;
+        }
+        Assert.assertTrue("Non-owner addBookmark on existing coordinate must throw SecurityException", overwriteBlocked);
 
         // 2. Rename bookmark
         Map<String, Object> renamed = store.renameBookmark(lscId, "主基地超容", "Alice", false);
@@ -327,9 +346,10 @@ public final class GtServicesUnitTest {
         Assert.assertTrue(rescan.ok);
         Assert.assertTrue(rescan.updated);
         Assert.assertEquals("主基地超容", rescan.bookmark.label);
+        store.flushIfDirty();
 
         // 4. Add second bookmark via Web RPC
-        Map<String, Object> added = store.addBookmark(0, 12, 65, 34, "主网控制器", null, "Alice");
+        Map<String, Object> added = store.addBookmark(0, 12, 65, 34, "主网控制器", null, "Alice", false);
         Assert.assertEquals(Boolean.TRUE, added.get("ok"));
         Map<String, Object> addedBm = (Map<String, Object>) added.get("bookmark");
         Assert.assertEquals("ae_node", addedBm.get("category"));
@@ -384,7 +404,7 @@ public final class GtServicesUnitTest {
         GtExtension ext = new GtExtension();
         Assert.assertEquals("gt", ext.id());
         Assert.assertEquals("GregTech Power & Machines", ext.displayName());
-        Assert.assertEquals("2.0.0-alpha.2", ext.version());
+        Assert.assertEquals("2.6.0", ext.version());
         Assert.assertEquals(3, ext.minCoreApi());
 
         Set<String> panels = ext.providedPanels();
@@ -400,6 +420,80 @@ public final class GtServicesUnitTest {
         Assert.assertTrue(caps.contains("ext.gt.scanner.write"));
 
         Assert.assertTrue(ext.optional().contains("ae.power.query.v1"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testStrictIsolationCachingAndMachinesSummaryContract() throws Exception {
+        File dir = tmp.newFolder("gt-isolation");
+        AtomicLong clockMs = new AtomicLong(1_700_000_000_000L);
+        MockContext ctx = new MockContext(dir);
+        MockWorldBridge bridge = new MockWorldBridge(null);
+
+        LscInfo aliceLsc = new LscInfo();
+        aliceLsc.id = "lsc:0:1:64:1";
+        aliceLsc.name = "Alice LSC";
+        aliceLsc.owner = "Alice";
+        aliceLsc.storedEu = "5000";
+        aliceLsc.capacityEu = "10000";
+        aliceLsc.fillPct = 50.0D;
+
+        LscInfo bobLsc = new LscInfo();
+        bobLsc.id = "lsc:0:2:64:2";
+        bobLsc.name = "Bob LSC";
+        bobLsc.owner = "Bob";
+        bobLsc.storedEu = "9000";
+        bobLsc.capacityEu = "10000";
+        bobLsc.fillPct = 90.0D;
+
+        bridge.powerScan.gtAvailable = true;
+        bridge.powerScan.wirelessAvailable = true;
+        bridge.powerScan.lscs.add(aliceLsc);
+        bridge.powerScan.lscs.add(bobLsc);
+        bridge.powerScan.wirelessOwners.add(new WirelessPowerInfo("Alice", "u-a", "1000"));
+        bridge.powerScan.wirelessOwners.add(new WirelessPowerInfo("Bob", "u-b", "999999"));
+        bridge.powerScan.primaryWirelessOwner = "Bob";
+        bridge.powerScan.primaryWirelessStoredEu = "999999";
+
+        // 3s cache + strict isolation in GtPowerService
+        GtPowerService ps = new GtPowerService(ctx, bridge, clockMs::get);
+        Map<String, Object> aliceSnap1 = ps.getSnapshot("Bob", "Alice", null, false, "OWNER", "");
+        Map<String, Object> aliceLscMap = (Map<String, Object>) aliceSnap1.get("lsc");
+        Assert.assertEquals("Non-OP Alice must see ONLY her own LSC", Integer.valueOf(1), aliceLscMap.get("count"));
+        Map<String, Object> aliceWireless = (Map<String, Object>) aliceSnap1.get("wireless");
+        Assert.assertEquals("Non-OP Alice must NOT read Bob's wireless EU even if requestedOwner=Bob",
+            "1000", aliceWireless.get("storedEu"));
+        Assert.assertEquals(1, bridge.powerScanCalls.get());
+
+        // Within 3s TTL -> served from cache without another main-thread scan
+        clockMs.addAndGet(1_000L);
+        ps.getSnapshot("Bob", "Alice", null, false, "OWNER", "");
+        Assert.assertEquals(1, bridge.powerScanCalls.get());
+
+        // After 3s TTL -> triggers fresh scan
+        clockMs.addAndGet(2_500L);
+        ps.getSnapshot("Bob", "Alice", null, false, "OWNER", "");
+        Assert.assertEquals(2, bridge.powerScanCalls.get());
+
+        // Machines summary contract + 3s TTL + owner filtering
+        bridge.machineScan.gtAvailable = true;
+        bridge.machineScan.machines.add(makeMachine("gt:0:1:64:1", 0, 1, 64, 1, "Alice EBF", "Alice", true, "active"));
+        bridge.machineScan.machines.add(makeMachine("gt:0:2:64:2", 0, 2, 64, 2, "Alice Broken", "Alice", true, "issue"));
+        bridge.machineScan.machines.add(makeMachine("gt:0:3:64:3", 0, 3, 64, 3, "Bob Broken", "Bob", true, "issue"));
+
+        GtMachineMonitorService ms = new GtMachineMonitorService(ctx, bridge, clockMs::get, 3_000L);
+        Map<String, Object> aliceSum = ms.getMachinesSummary("Alice", false, "OWNER", "");
+        Assert.assertEquals(Integer.valueOf(2), aliceSum.get("total"));
+        Assert.assertEquals(Integer.valueOf(1), aliceSum.get("running"));
+        Assert.assertEquals(Integer.valueOf(1), aliceSum.get("abnormalMachines"));
+        Assert.assertEquals(Integer.valueOf(1), aliceSum.get("machineIssues"));
+        Assert.assertEquals(1, bridge.machineScanCalls.get());
+
+        // OP summary hits 3s cache and sees all 3 machines (2 abnormal)
+        Map<String, Object> opSum = ms.getMachinesSummary("Admin", true, "OP", "");
+        Assert.assertEquals(Integer.valueOf(3), opSum.get("total"));
+        Assert.assertEquals(Integer.valueOf(2), opSum.get("abnormalMachines"));
+        Assert.assertEquals(1, bridge.machineScanCalls.get());
     }
 
     private static GtMachineEntry makeMachine(String id, int dim, int x, int y, int z,
@@ -429,6 +523,8 @@ public final class GtServicesUnitTest {
         final GtMachineScanResult machineScan = new GtMachineScanResult();
         final Map<String, GtBlockInspectResult> inspections = new LinkedHashMap<String, GtBlockInspectResult>();
         final AtomicInteger teleportCount = new AtomicInteger(0);
+        final AtomicInteger powerScanCalls = new AtomicInteger(0);
+        final AtomicInteger machineScanCalls = new AtomicInteger(0);
         String lastTeleportPlayer;
         int lastTeleportX;
         int lastTeleportY;
@@ -445,11 +541,13 @@ public final class GtServicesUnitTest {
 
         @Override
         public GtPowerScanResult scanPower(String requestedOwner, String callerUser) {
+            powerScanCalls.incrementAndGet();
             return powerScan;
         }
 
         @Override
         public GtMachineScanResult scanMachines() {
+            machineScanCalls.incrementAndGet();
             return machineScan;
         }
 

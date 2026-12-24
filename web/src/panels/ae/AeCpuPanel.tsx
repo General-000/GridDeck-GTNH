@@ -1,21 +1,20 @@
 import { useEffect, useState } from 'preact/hooks';
 import { socket } from '../../core/GridDeckSocket';
+import { formatBytes } from '../../core/format';
+import { tr } from '../../core/i18n';
+import { UiLang } from '../../core/panelRegistry';
+import { asArr, asBool, asRec } from '../../core/parse';
 import { AeCpuInfo } from './AeCraftModal';
 import { formatExactCount } from './format';
 
 interface Props {
   bridgeId: string;
   canControl: boolean;
+  lang?: UiLang;
   onNotify: (msg: string) => void;
 }
 
-function formatBytes(b: number): string {
-  if (b >= 1_048_576) return `${(b / 1_048_576).toFixed(2)} MB`;
-  if (b >= 1024) return `${(b / 1024).toFixed(1)} KB`;
-  return `${b} B`;
-}
-
-export function AeCpuPanel({ bridgeId, canControl, onNotify }: Props) {
+export function AeCpuPanel({ bridgeId, canControl, lang, onNotify }: Props) {
   const [cpus, setCpus] = useState<AeCpuInfo[]>([]);
   const [loading, setLoading] = useState(false);
   const [confirmKey, setConfirmKey] = useState<string | null>(null);
@@ -25,30 +24,30 @@ export function AeCpuPanel({ bridgeId, canControl, onNotify }: Props) {
     setLoading(true);
     try {
       const res = await socket.request('ext.ae.cpu.status', { payload: { bridgeId } });
-      const p = (res.payload || {}) as { cpus?: AeCpuInfo[] };
-      setCpus(p.cpus || []);
+      const p = asRec(res.payload);
+      setCpus(asArr(p.cpus) as AeCpuInfo[]);
     } catch (e) {
-      onNotify((e as Error).message);
+      onNotify(e instanceof Error ? e.message : String(e));
     } finally {
       setLoading(false);
     }
   }
 
-  // Subscribe strictly while AeCpuPanel is mounted (zero-subscriber hibernation when user switches away!)
+  // Ref-counted auto-resubscribing topic strictly while AeCpuPanel is mounted
   useEffect(() => {
     if (!bridgeId) return;
     const topic = `ext.ae:network:${bridgeId}:cpus`;
-    refresh();
-    socket.request('subscribe', { topic }).catch(() => {});
-    const off = socket.onText((msg) => {
+    void refresh();
+    const offTopic = socket.subscribeTopic(topic);
+    const offText = socket.onText((msg) => {
       if (msg.type === 'ext.ae.cpu.update' && msg.topic === topic) {
-        const p = (msg.payload || {}) as { cpus?: AeCpuInfo[] };
-        if (p.cpus) setCpus(p.cpus);
+        const p = asRec(msg.payload);
+        if (Array.isArray(p.cpus)) setCpus(p.cpus as AeCpuInfo[]);
       }
     });
     return () => {
-      off();
-      socket.request('unsubscribe', { topic }).catch(() => {});
+      offText();
+      offTopic();
     };
   }, [bridgeId]);
 
@@ -67,11 +66,16 @@ export function AeCpuPanel({ bridgeId, canControl, onNotify }: Props) {
     setConfirmKey(null);
     try {
       const res = await socket.request('ext.ae.cpu.suspend', { payload: { bridgeId, cpuIndex: cpu.index } });
-      const p = (res.payload || {}) as { suspended?: boolean };
-      onNotify(`${cpu.name} 已${p.suspended ? '暂停' : '恢复运行'}`);
-      refresh();
+      const p = asRec(res.payload);
+      const suspended = asBool(p.suspended);
+      onNotify(
+        suspended
+          ? tr(lang, `${cpu.name} 已暂停`, `${cpu.name} suspended`)
+          : tr(lang, `${cpu.name} 已恢复运行`, `${cpu.name} resumed`)
+      );
+      void refresh();
     } catch (e) {
-      onNotify((e as Error).message);
+      onNotify(e instanceof Error ? e.message : String(e));
     }
   }
 
@@ -84,11 +88,15 @@ export function AeCpuPanel({ bridgeId, canControl, onNotify }: Props) {
     setConfirmKey(null);
     try {
       const res = await socket.request('ext.ae.cpu.cancel', { payload: { bridgeId, cpuIndex: cpu.index } });
-      const p = (res.payload || {}) as { cancelled?: boolean };
-      onNotify(p.cancelled ? `已取消 ${cpu.name} 的合成任务` : `${cpu.name} 当前无任务可取消`);
-      refresh();
+      const p = asRec(res.payload);
+      onNotify(
+        asBool(p.cancelled)
+          ? tr(lang, `已取消 ${cpu.name} 的合成任务`, `Cancelled crafting job on ${cpu.name}`)
+          : tr(lang, `${cpu.name} 当前无任务可取消`, `No active job to cancel on ${cpu.name}`)
+      );
+      void refresh();
     } catch (e) {
-      onNotify((e as Error).message);
+      onNotify(e instanceof Error ? e.message : String(e));
     }
   }
 
@@ -98,15 +106,21 @@ export function AeCpuPanel({ bridgeId, canControl, onNotify }: Props) {
     <div class="card">
       <div class="row" style="justify-content:space-between;margin-bottom:12px">
         <div class="row">
-          <h3 style="margin:0">合成 CPU 实时监控</h3>
-          <span class="badge b-info">共 {cpus.length} 个 CPU</span>
-          <span class={`badge ${busyCount > 0 ? 'b-warn' : 'b-ok'}`}>忙碌 {busyCount} / 空闲 {cpus.length - busyCount}</span>
+          <h3 style="margin:0">{tr(lang, '合成 CPU 实时监控', 'Live Crafting CPUs')}</h3>
+          <span class="badge b-info">{tr(lang, `共 ${cpus.length} 个 CPU`, `${cpus.length} CPUs`)}</span>
+          <span class={`badge ${busyCount > 0 ? 'b-warn' : 'b-ok'}`}>
+            {tr(lang, `忙碌 ${busyCount} / 空闲 ${cpus.length - busyCount}`, `Busy ${busyCount} / Idle ${cpus.length - busyCount}`)}
+          </span>
         </div>
-        <button class="btn" disabled={loading} onClick={refresh}>手动刷新</button>
+        <button type="button" class="btn" disabled={loading} onClick={refresh}>
+          {tr(lang, '手动刷新', 'Refresh')}
+        </button>
       </div>
 
       {cpus.length === 0 ? (
-        <div class="muted" style="text-align:center;padding:30px">当前 AE 网络未检测到任何合成 CPU 多方块</div>
+        <div class="muted" style="text-align:center;padding:30px">
+          {tr(lang, '当前 AE 网络未检测到任何合成 CPU 多方块', 'No Crafting CPU multiblocks detected in this AE network')}
+        </div>
       ) : (
         <div class="ae-cpu-grid">
           {cpus.map((cpu) => {
@@ -120,16 +134,20 @@ export function AeCpuPanel({ bridgeId, canControl, onNotify }: Props) {
                 <div class="row" style="justify-content:space-between;margin-bottom:6px">
                   <strong>{cpu.name}</strong>
                   {cpu.busy ? (
-                    cpu.suspended ? <span class="badge b-warn">已暂停</span> : <span class="badge b-info">合成中 {pct}%</span>
+                    cpu.suspended ? (
+                      <span class="badge b-warn">{tr(lang, '已暂停', 'Suspended')}</span>
+                    ) : (
+                      <span class="badge b-info">{tr(lang, `合成中 ${pct}%`, `Crafting ${pct}%`)}</span>
+                    )
                   ) : (
-                    <span class="badge b-ok">空闲</span>
+                    <span class="badge b-ok">{tr(lang, '空闲', 'Idle')}</span>
                   )}
                 </div>
 
                 <div class="muted" style="font-size:0.88rem;margin-bottom:8px">
-                  存储 {formatBytes(cpu.storageBytes)}
-                  {cpu.busy && cpu.usedBytes > 0 ? ` (已用 ${formatBytes(cpu.usedBytes)})` : ''}
-                  {' · '}并行处理 ×{cpu.coProcessors}
+                  {tr(lang, '存储', 'Storage')} {formatBytes(cpu.storageBytes)}
+                  {cpu.busy && cpu.usedBytes > 0 ? tr(lang, ` (已用 ${formatBytes(cpu.usedBytes)})`, ` (Used ${formatBytes(cpu.usedBytes)})`) : ''}
+                  {' · '}{tr(lang, '并行处理', 'Co-Proc')} ×{cpu.coProcessors}
                 </div>
 
                 {cpu.busy ? (
@@ -146,10 +164,12 @@ export function AeCpuPanel({ bridgeId, canControl, onNotify }: Props) {
                       )}
                       <div style="flex:1;min-width:0">
                         <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
-                          {cpu.outputName || '正在合成任务'}
+                          {cpu.outputName || tr(lang, '正在合成任务', 'Active Crafting Job')}
                         </div>
                         <div class="muted" style="font-size:0.88rem">
-                          目标 {formatExactCount(cpu.outputAmount || 0, cpu.outputUnit || '')} · 剩余 {cpu.remaining} · 耗时 {cpu.elapsedSec} 秒
+                          {tr(lang, '目标', 'Target')} {formatExactCount(cpu.outputAmount || 0, cpu.outputUnit || '')} ·{' '}
+                          {tr(lang, '剩余', 'Rem')} {cpu.remaining} ·{' '}
+                          {tr(lang, `耗时 ${cpu.elapsedSec} 秒`, `${cpu.elapsedSec}s`)}
                         </div>
                       </div>
                     </div>
@@ -161,22 +181,32 @@ export function AeCpuPanel({ bridgeId, canControl, onNotify }: Props) {
                     {canControl && (
                       <div class="row" style="justify-content:flex-end;margin-top:10px">
                         <button
+                          type="button"
                           class={`btn ${susConfirm ? 'primary' : ''}`}
                           onClick={() => handleSuspend(cpu)}
                         >
-                          {susConfirm ? (cpu.suspended ? '确认继续?' : '确认暂停?') : (cpu.suspended ? '继续' : '暂停')}
+                          {susConfirm
+                            ? cpu.suspended
+                              ? tr(lang, '确认继续?', 'Confirm Resume?')
+                              : tr(lang, '确认暂停?', 'Confirm Pause?')
+                            : cpu.suspended
+                              ? tr(lang, '继续', 'Resume')
+                              : tr(lang, '暂停', 'Pause')}
                         </button>
                         <button
+                          type="button"
                           class={`btn danger ${canConfirm ? 'active' : ''}`}
                           onClick={() => handleCancel(cpu)}
                         >
-                          {canConfirm ? '确认取消任务?' : '取消任务'}
+                          {canConfirm ? tr(lang, '确认取消任务?', 'Confirm Cancel?') : tr(lang, '取消任务', 'Cancel Job')}
                         </button>
                       </div>
                     )}
                   </>
                 ) : (
-                  <div class="muted" style="font-size:0.92rem;padding:12px 0">待命中，随时可接收远程合成订单</div>
+                  <div class="muted" style="font-size:0.92rem;padding:12px 0">
+                    {tr(lang, '待命中，随时可接收远程合成订单', 'Standby — ready for remote crafting orders')}
+                  </div>
                 )}
               </div>
             );

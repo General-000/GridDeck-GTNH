@@ -11,6 +11,7 @@ import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -18,17 +19,14 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
-import net.minecraft.command.ICommandSender;
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.util.ChatComponentText;
-import net.minecraft.util.ChunkCoordinates;
-import net.minecraft.util.IChatComponent;
-import net.minecraft.world.World;
 import net.minecraft.world.WorldServer;
 import net.minecraftforge.common.DimensionManager;
 
 import org.apache.logging.log4j.Logger;
 
+import com.general000.griddeck.core.util.ExtCommandUtil;
+import com.general000.griddeck.core.util.ExtReflectUtil;
 import com.general000.griddeck.ext.dh.model.DhBeaconCoord;
 import com.general000.griddeck.ext.dh.model.DhCommandResult;
 import com.general000.griddeck.ext.dh.model.DhDimensionSqliteStat;
@@ -37,7 +35,6 @@ import com.general000.griddeck.ext.dh.model.DhPlayerSyncStat;
 import com.general000.griddeck.ext.dh.model.DhThreadPoolStat;
 
 import cpw.mods.fml.common.Loader;
-import cpw.mods.fml.common.ModContainer;
 
 /**
  * 100% pure-Java reflection bridge for Distant Horizons ({@code distanthorizons},
@@ -269,6 +266,42 @@ public final class DhReflectBridge implements DhBridge {
     }
 
     @Override
+    public Map<Integer, String> snapshotDimensionNames() {
+        Map<Integer, String> out = new LinkedHashMap<Integer, String>();
+        try {
+            MinecraftServer server = getServerSafe();
+            if (server != null && server.worldServers != null) {
+                for (int i = 0; i < server.worldServers.length; i++) {
+                    WorldServer ws = server.worldServers[i];
+                    if (ws != null && ws.provider != null) {
+                        String n = ws.provider.getDimensionName();
+                        if (n != null && !n.trim().isEmpty()) {
+                            out.put(Integer.valueOf(ws.provider.dimensionId), n.trim());
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        try {
+            Integer[] ids = DimensionManager.getIDs();
+            if (ids != null) {
+                for (int i = 0; i < ids.length; i++) {
+                    Integer id = ids[i];
+                    if (id == null || out.containsKey(id)) continue;
+                    WorldServer ws = DimensionManager.getWorld(id.intValue());
+                    if (ws != null && ws.provider != null) {
+                        String n = ws.provider.getDimensionName();
+                        if (n != null && !n.trim().isEmpty()) {
+                            out.put(id, n.trim());
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    @Override
     public boolean isJdbcDriverAvailable() {
         return this.clsJdbcDriver != null;
     }
@@ -350,53 +383,16 @@ public final class DhReflectBridge implements DhBridge {
             return result;
         }
 
-        final World fallbackWorld = (server.worldServers != null && server.worldServers.length > 0)
-            ? server.worldServers[0] : null;
-
-        ICommandSender virtualSender = new ICommandSender() {
-            @Override
-            public String getCommandSenderName() {
-                return "GridDeck:DH:" + (operator != null && !operator.trim().isEmpty() ? operator.trim() : "OP");
-            }
-
-            @Override
-            public IChatComponent func_145748_c_() {
-                return new ChatComponentText(getCommandSenderName());
-            }
-
-            @Override
-            public void addChatMessage(IChatComponent component) {
-                if (component != null && result.lines.size() < MAX_CMD_OUTPUT_LINES) {
-                    String text = component.getUnformattedText();
-                    if (text != null) {
-                        result.lines.add(text);
-                    }
-                }
-            }
-
-            @Override
-            public boolean canCommandSenderUseCommand(int permLevel, String commandName) {
-                return true;
-            }
-
-            @Override
-            public ChunkCoordinates getPlayerCoordinates() {
-                return new ChunkCoordinates(0, 64, 0);
-            }
-
-            @Override
-            public World getEntityWorld() {
-                return fallbackWorld;
-            }
-        };
-
-        try {
-            int count = server.getCommandManager().executeCommand(virtualSender, clean);
-            result.ok = true;
-            result.resultCount = count;
-        } catch (Throwable t) {
-            result.ok = false;
-            result.errorMessage = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+        String senderName = "GridDeck:DH:" + (operator != null && !operator.trim().isEmpty() ? operator.trim() : "OP");
+        ExtCommandUtil.CommandExecResult exec = ExtCommandUtil.execute(server, senderName, clean);
+        result.ok = exec.ok;
+        result.resultCount = exec.resultCount;
+        int cap = Math.min(MAX_CMD_OUTPUT_LINES, exec.lines.size());
+        for (int i = 0; i < cap; i++) {
+            result.lines.add(exec.lines.get(i));
+        }
+        if (!exec.ok) {
+            result.errorMessage = exec.errorReason;
         }
         return result;
     }
@@ -976,21 +972,14 @@ public final class DhReflectBridge implements DhBridge {
     }
 
     public static String detectDhModVersion() {
-        try {
-            Loader loader = Loader.instance();
-            if (loader != null) {
-                Map<String, ModContainer> mods = loader.getIndexedModList();
-                if (mods != null) {
-                    ModContainer mc = mods.get(MOD_ID);
-                    if (mc != null && mc.getVersion() != null && !mc.getVersion().trim().isEmpty()) {
-                        return mc.getVersion().trim();
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
+        String ver = ExtReflectUtil.detectModVersion(MOD_ID);
+        if (ver != null && !ver.isEmpty()) {
+            return ver;
+        }
         try {
             return Loader.isModLoaded(MOD_ID) ? "unknown" : "not_loaded";
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
             return "not_loaded";
         }
     }
@@ -1003,73 +992,31 @@ public final class DhReflectBridge implements DhBridge {
         }
     }
 
-    // ---- Pure reflection primitives ----
+    // ---- Pure reflection primitives (backed by ExtReflectUtil bounded cache) ----
 
     private static Class<?> loadFirstClass(String... names) {
         if (names == null) {
             return null;
         }
         for (int i = 0; i < names.length; i++) {
-            try {
-                return Class.forName(names[i]);
-            } catch (Throwable ignored) {}
-        }
-        return null;
-    }
-
-    private static Method findMethod(Class<?> cls, String name, Class<?>... params) {
-        if (cls == null || name == null) {
-            return null;
-        }
-        try {
-            Method m = cls.getMethod(name, params);
-            m.setAccessible(true);
-            return m;
-        } catch (Throwable ignored) {}
-        Class<?> cur = cls;
-        while (cur != null && cur != Object.class) {
-            try {
-                Method m = cur.getDeclaredMethod(name, params);
-                m.setAccessible(true);
-                return m;
-            } catch (Throwable ignored) {}
-            cur = cur.getSuperclass();
-        }
-        return null;
-    }
-
-    private static Method findFirstMethod(Class<?> cls, String... names) {
-        if (cls == null || names == null) {
-            return null;
-        }
-        for (int i = 0; i < names.length; i++) {
-            Method m = findMethod(cls, names[i]);
-            if (m != null) {
-                return m;
+            Class<?> c = ExtReflectUtil.loadClass(names[i]);
+            if (c != null) {
+                return c;
             }
         }
         return null;
     }
 
+    private static Method findMethod(Class<?> cls, String name, Class<?>... params) {
+        return ExtReflectUtil.findMethod(cls, name, params);
+    }
+
+    private static Method findFirstMethod(Class<?> cls, String... names) {
+        return ExtReflectUtil.findMethodAny(cls, names);
+    }
+
     private static Field findField(Class<?> cls, String name) {
-        if (cls == null || name == null) {
-            return null;
-        }
-        try {
-            Field f = cls.getField(name);
-            f.setAccessible(true);
-            return f;
-        } catch (Throwable ignored) {}
-        Class<?> cur = cls;
-        while (cur != null && cur != Object.class) {
-            try {
-                Field f = cur.getDeclaredField(name);
-                f.setAccessible(true);
-                return f;
-            } catch (Throwable ignored) {}
-            cur = cur.getSuperclass();
-        }
-        return null;
+        return ExtReflectUtil.findField(cls, name);
     }
 
     private static Object findFieldValueByType(Object target, Class<?> expectedType) {

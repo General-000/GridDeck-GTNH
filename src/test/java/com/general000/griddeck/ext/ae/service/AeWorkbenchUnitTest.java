@@ -228,6 +228,203 @@ public class AeWorkbenchUnitTest {
         assertTrue(bridge.cacheInvalidated);
     }
 
+    @Test
+    public void testPartialOutputLeftoverExtractsBackAndRollsBackIngredients() {
+        final Map<String, Long> storage = new HashMap<String, Long>();
+        storage.put("wood", Long.valueOf(10L));
+
+        // Storage simulates full capacity, but on MODULATE only 2 of 4 planks fit (outLeftover = 2)!
+        AeWorkbenchTransaction.StorageOps<String> partialOutOps = new AeWorkbenchTransaction.StorageOps<String>() {
+            @Override
+            public long simulateExtract(String template, long amount) {
+                return Math.min(amount, storage.getOrDefault(template, Long.valueOf(0L)).longValue());
+            }
+
+            @Override
+            public AeWorkbenchTransaction.Extracted<String> extractModulate(String template, long amount) {
+                long cur = storage.getOrDefault(template, Long.valueOf(0L)).longValue();
+                long take = Math.min(cur, amount);
+                storage.put(template, Long.valueOf(cur - take));
+                return new AeWorkbenchTransaction.Extracted<String>(template, take);
+            }
+
+            @Override
+            public long simulateInject(String stack, long amount) {
+                return 0L; // Simulates OK before concurrent fill
+            }
+
+            @Override
+            public long injectModulate(String stack, long amount) {
+                if ("planks".equals(stack)) {
+                    // Only 2 out of 4 fit; 2 leftover!
+                    long accepted = Math.min(2L, amount);
+                    storage.put(stack, Long.valueOf(storage.getOrDefault(stack, Long.valueOf(0L)).longValue() + accepted));
+                    return amount - accepted;
+                }
+                storage.put(stack, Long.valueOf(storage.getOrDefault(stack, Long.valueOf(0L)).longValue() + amount));
+                return 0L;
+            }
+
+            @Override
+            public String getContainerItemAfterCraft(String singleConsumed) {
+                return null;
+            }
+        };
+
+        List<AeWorkbenchTransaction.IngredientReq<String>> reqs = Collections.singletonList(
+            new AeWorkbenchTransaction.IngredientReq<String>(0, "wood", "wood", 1L));
+
+        AeWorkbenchTransaction.Outcome<String> outcome = AeWorkbenchTransaction.execute(
+            reqs, "planks", 4L, 1, partialOutOps, log);
+
+        assertFalse("Partial output leftover must abort craft and roll back", outcome.ok);
+        assertEquals(0, outcome.batchesCrafted);
+        assertEquals(0L, outcome.totalProduced);
+        assertEquals("Partially inserted planks (2) MUST be extracted back to 0!", 0L,
+            storage.getOrDefault("planks", Long.valueOf(0L)).longValue());
+        assertEquals("Wood must be 100% rolled back to 10!", 10L, storage.get("wood").longValue());
+    }
+
+    @Test
+    public void testContainerPreCheckAndNonVoidingOverflowDrop() {
+        // Case A: Full cell types block damaged GT Hammer on SIMULATE -> rejected BEFORE deducting ingredients!
+        final Map<String, Long> storageA = new HashMap<String, Long>();
+        storageA.put("gt_hammer", Long.valueOf(1L));
+        storageA.put("ingot", Long.valueOf(4L));
+
+        AeWorkbenchTransaction.StorageOps<String> fullToolTypeOps = new AeWorkbenchTransaction.StorageOps<String>() {
+            @Override
+            public long simulateExtract(String template, long amount) {
+                return Math.min(amount, storageA.getOrDefault(template, Long.valueOf(0L)).longValue());
+            }
+
+            @Override
+            public AeWorkbenchTransaction.Extracted<String> extractModulate(String template, long amount) {
+                long cur = storageA.getOrDefault(template, Long.valueOf(0L)).longValue();
+                long take = Math.min(cur, amount);
+                storageA.put(template, Long.valueOf(cur - take));
+                return new AeWorkbenchTransaction.Extracted<String>(template, take);
+            }
+
+            @Override
+            public long simulateInject(String stack, long amount) {
+                // Output fits, but damaged GT Hammer requires a new cell type and CANNOT fit!
+                return "gt_hammer_damaged".equals(stack) ? amount : 0L;
+            }
+
+            @Override
+            public long injectModulate(String stack, long amount) {
+                storageA.put(stack, Long.valueOf(storageA.getOrDefault(stack, Long.valueOf(0L)).longValue() + amount));
+                return 0L;
+            }
+
+            @Override
+            public String getContainerItemAfterCraft(String singleConsumed) {
+                return "gt_hammer".equals(singleConsumed) ? "gt_hammer_damaged" : null;
+            }
+        };
+
+        List<AeWorkbenchTransaction.IngredientReq<String>> reqsA = Arrays.asList(
+            new AeWorkbenchTransaction.IngredientReq<String>(0, "gt_hammer", "gt_hammer", 1L),
+            new AeWorkbenchTransaction.IngredientReq<String>(1, "ingot", "ingot", 2L));
+
+        AeWorkbenchTransaction.Outcome<String> blocked = AeWorkbenchTransaction.execute(
+            reqsA, "plate", 1L, 1, fullToolTypeOps, log);
+        assertFalse("Must refuse craft when returned GT tool cannot fit in ME", blocked.ok);
+        assertEquals("GT Hammer must remain untouched in ME", 1L, storageA.get("gt_hammer").longValue());
+        assertEquals("Ingots must remain untouched in ME", 4L, storageA.get("ingot").longValue());
+
+        // Case B: Mid-tick container overflow drops safely via dropLeftoverInWorld, uses actual stackSize, and halts further batches!
+        final Map<String, Long> storageB = new HashMap<String, Long>();
+        storageB.put("multi_capsule", Long.valueOf(4L));
+        storageB.put("ingot", Long.valueOf(4L));
+        final Map<String, Long> droppedInWorld = new HashMap<String, Long>();
+
+        AeWorkbenchTransaction.StorageOps<String> midTickOverflowOps = new AeWorkbenchTransaction.StorageOps<String>() {
+            @Override
+            public long simulateExtract(String template, long amount) {
+                return Math.min(amount, storageB.getOrDefault(template, Long.valueOf(0L)).longValue());
+            }
+
+            @Override
+            public AeWorkbenchTransaction.Extracted<String> extractModulate(String template, long amount) {
+                long cur = storageB.getOrDefault(template, Long.valueOf(0L)).longValue();
+                long take = Math.min(cur, amount);
+                storageB.put(template, Long.valueOf(cur - take));
+                return new AeWorkbenchTransaction.Extracted<String>(template, take);
+            }
+
+            @Override
+            public long simulateInject(String stack, long amount) {
+                return 0L;
+            }
+
+            @Override
+            public long injectModulate(String stack, long amount) {
+                if ("empty_capsule".equals(stack)) {
+                    // Only 1 fits; remaining (amount - 1) overflows mid-tick!
+                    long accepted = Math.min(1L, amount);
+                    storageB.put(stack, Long.valueOf(storageB.getOrDefault(stack, Long.valueOf(0L)).longValue() + accepted));
+                    return amount - accepted;
+                }
+                storageB.put(stack, Long.valueOf(storageB.getOrDefault(stack, Long.valueOf(0L)).longValue() + amount));
+                return 0L;
+            }
+
+            @Override
+            public String getContainerItemAfterCraft(String singleConsumed) {
+                return "multi_capsule".equals(singleConsumed) ? "empty_capsule" : null;
+            }
+
+            @Override
+            public long getStackSize(String stack) {
+                return "empty_capsule".equals(stack) ? 2L : 1L;
+            }
+
+            @Override
+            public void dropLeftoverInWorld(String stack, long amount) {
+                droppedInWorld.put(stack, Long.valueOf(droppedInWorld.getOrDefault(stack, Long.valueOf(0L)).longValue() + amount));
+            }
+        };
+
+        List<AeWorkbenchTransaction.IngredientReq<String>> reqsB = Arrays.asList(
+            new AeWorkbenchTransaction.IngredientReq<String>(0, "multi_capsule", "multi_capsule", 1L),
+            new AeWorkbenchTransaction.IngredientReq<String>(1, "ingot", "ingot", 1L));
+
+        AeWorkbenchTransaction.Outcome<String> overflowRes = AeWorkbenchTransaction.execute(
+            reqsB, "plate", 1L, 3, midTickOverflowOps, log);
+        assertTrue(overflowRes.ok);
+        assertEquals("Must stop immediately after container overflow on batch 1 (refuse batches 2 & 3)", 1,
+            overflowRes.batchesCrafted);
+        assertEquals("1 empty_capsule entered ME", 1L, storageB.get("empty_capsule").longValue());
+        assertEquals("Remaining 1 empty_capsule (from stackSize=2) MUST be dropped in world, never voided!", 1L,
+            droppedInWorld.get("empty_capsule").longValue());
+    }
+
+    @Test
+    public void testDuplicateSlotIndicesAreDeduplicatedBeforeDeduction() {
+        final Map<String, Long> storage = new HashMap<String, Long>();
+        storage.put("iron", Long.valueOf(10L));
+        storage.put("stick", Long.valueOf(10L));
+
+        AeWorkbenchTransaction.StorageOps<String> ops = new MapStorageOps(storage, new boolean[] { false });
+
+        // Adversarial client sends duplicate entries for slot=0 (two "iron" entries claiming slot 0) + slot=1 ("stick")
+        List<AeWorkbenchTransaction.IngredientReq<String>> dupSlots = Arrays.asList(
+            new AeWorkbenchTransaction.IngredientReq<String>(0, "iron", "iron", 1L),
+            new AeWorkbenchTransaction.IngredientReq<String>(0, "iron", "iron", 1L),
+            new AeWorkbenchTransaction.IngredientReq<String>(1, "stick", "stick", 1L));
+
+        List<AeWorkbenchTransaction.IngredientReq<String>> merged = AeWorkbenchTransaction.mergeSlotIngredients(dupSlots);
+        assertEquals(2, merged.size());
+        assertEquals("Duplicate slot 0 must deduplicate to 1 iron, NOT 2!", 1L, merged.get(0).perBatch);
+
+        AeWorkbenchTransaction.Outcome<String> out = AeWorkbenchTransaction.execute(dupSlots, "sword", 1L, 1, ops, log);
+        assertTrue(out.ok);
+        assertEquals("Only 1 iron should be deducted for deduplicated slot 0", 9L, storage.get("iron").longValue());
+        assertEquals(9L, storage.get("stick").longValue());
+    }
+
     // ---- Test Doubles ----
 
     private static class MapStorageOps implements AeWorkbenchTransaction.StorageOps<String> {

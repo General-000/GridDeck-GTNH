@@ -1,9 +1,13 @@
 package com.general000.griddeck.ext.ae.bridge.impl;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -11,7 +15,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
-import java.util.regex.Pattern;
 
 import net.minecraft.block.Block;
 import net.minecraft.inventory.IInventory;
@@ -24,6 +27,7 @@ import net.minecraftforge.common.util.ForgeDirection;
 import net.minecraftforge.fluids.FluidStack;
 
 import com.general000.griddeck.core.spi.AssetRegistry;
+import com.general000.griddeck.core.util.ExtReflectUtil;
 import com.general000.griddeck.ext.ae.bridge.AeCraftBridge;
 import com.general000.griddeck.ext.ae.bridge.block.AeNetworkAnchor;
 import com.general000.griddeck.ext.ae.bridge.block.BridgeAnchorRegistry;
@@ -34,6 +38,7 @@ import com.general000.griddeck.ext.ae.model.AeCraftSimResult;
 import com.general000.griddeck.ext.ae.model.AeInterfaceGroup;
 import com.general000.griddeck.ext.ae.model.AePatternInfo;
 import com.general000.griddeck.ext.ae.service.AeCraftTreeBuilder;
+import com.general000.griddeck.ext.ae.service.AeGuard;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 
@@ -61,15 +66,12 @@ import appeng.api.util.DimensionalCoord;
 import appeng.api.util.IInterfaceViewable;
 import appeng.me.cache.CraftingGridCache;
 import appeng.me.cluster.implementations.CraftingCPUCluster;
-import cpw.mods.fml.common.registry.GameRegistry;
 
 /**
  * GTNH 2.9.x / 2.10 forward-compatible crafting, CPU control, ME interface pattern, and craft-tree bridge.
  * Strictly caged inside {@code ext/ae/bridge/} using exclusively non-deprecated modern {@code IAEStack} APIs.
  */
 public final class Ae2_9x_CraftBridge implements AeCraftBridge {
-
-    private static final Pattern MC_COLOR = Pattern.compile("\u00A7[0-9A-FK-ORa-fk-or]");
 
     private final boolean hasIgnoreMissingAndLiteMode;
     private final boolean hasCpuControl;
@@ -108,20 +110,28 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
 
     @Override
     public String findFirstBridgeWithPatternOnMainThread(String key) {
+        List<String> matches = findBridgesWithPatternOnMainThread(key);
+        return matches.isEmpty() ? null : matches.get(0);
+    }
+
+    @Override
+    public List<String> findBridgesWithPatternOnMainThread(String key) {
         if (key == null || key.trim().isEmpty()) {
-            return null;
+            return Collections.emptyList();
         }
+        String trimmed = key.trim();
+        List<String> out = new ArrayList<String>();
         for (AeNetworkAnchor te : BridgeAnchorRegistry.listAll()) {
             if (!te.isBridgeActive()) continue;
             IGrid grid = te.getActiveGrid();
             if (grid == null) continue;
             ICraftingGrid cg = grid.getCache(ICraftingGrid.class);
             IStorageGrid sg = grid.getCache(IStorageGrid.class);
-            if (cg != null && resolveCraftableTarget(cg, sg, key.trim()) != null) {
-                return te.getBridgeId();
+            if (cg != null && resolveCraftableTarget(cg, sg, trimmed) != null) {
+                out.add(te.getBridgeId());
             }
         }
-        return null;
+        return out;
     }
 
     @Override
@@ -175,6 +185,7 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
             try {
                 completed.complete(aeFuture.get());
             } catch (Throwable t) {
+                AeGuard.rethrowIfFatal(t);
                 completed.completeExceptionally(t);
             }
         }
@@ -214,7 +225,9 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
         String errMsg = null;
         try {
             errMsg = job.getErrorMessage();
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            AeGuard.warnOnce("craft.jobErrMsg", "ICraftingJob.getErrorMessage failed", t);
+        }
         if (errMsg != null && !errMsg.trim().isEmpty()) {
             res.error = errMsg.trim();
         }
@@ -260,10 +273,7 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
             for (int i = 0; i < ordered.size(); i++) {
                 ICraftingCPU cpu = ordered.get(i);
                 AeCpuInfo dto = convertCpu(i, cpu, assets);
-                boolean supports = true;
-                try {
-                    supports = job.supportsCPUCluster(cpu);
-                } catch (Throwable ignored) {}
+                boolean supports = checkCpuSupportsJob(job, cpu);
                 dto.fits = !dto.busy && dto.storageBytes >= res.byteTotal && supports;
                 if (dto.fits) {
                     hasCompatibleCpu = true;
@@ -304,6 +314,9 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
             if (c.getAvailableStorage() < job.getByteTotal()) {
                 return new SubmitOutcome(false, friendlyCpuName(c, cpuIndex), "指定 CPU 存储字节不足");
             }
+            if (!checkCpuSupportsJob(job, c)) {
+                return new SubmitOutcome(false, friendlyCpuName(c, cpuIndex), "指定 CPU 不支持该合成任务（可能类型/协处理器不兼容）");
+            }
             chosen = c;
             chosenName = friendlyCpuName(c, cpuIndex);
         } else {
@@ -312,11 +325,7 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
                 ICraftingCPU c = ordered.get(i);
                 if (c.isBusy()) continue;
                 if (c.getAvailableStorage() < job.getByteTotal()) continue;
-                boolean supports = true;
-                try {
-                    supports = job.supportsCPUCluster(c);
-                } catch (Throwable ignored) {}
-                if (!supports) continue;
+                if (!checkCpuSupportsJob(job, c)) continue;
                 if (c.getAvailableStorage() < bestBytes) {
                     bestBytes = c.getAvailableStorage();
                     chosen = c;
@@ -333,6 +342,15 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
             return new SubmitOutcome(false, chosenName, "AE2 拒绝了该合成任务（可能库存变化或 CPU 被占用）");
         }
         return new SubmitOutcome(true, chosenName, "已提交至 " + chosenName);
+    }
+
+    private static boolean checkCpuSupportsJob(ICraftingJob<?> job, ICraftingCPU cpu) {
+        try {
+            return job.supportsCPUCluster(cpu);
+        } catch (Throwable t) {
+            AeGuard.warnOnce("craft.supportsCpu", "ICraftingJob.supportsCPUCluster failed", t);
+            return true;
+        }
     }
 
     @Override
@@ -397,7 +415,7 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
         }
 
         List<AeInterfaceGroup> groups = new ArrayList<AeInterfaceGroup>();
-        Set<Object> seenHosts = Collections.newSetFromMap(new java.util.IdentityHashMap<Object, Boolean>());
+        Set<Object> seenHosts = Collections.newSetFromMap(new IdentityHashMap<Object, Boolean>());
 
         for (IGridNode node : grid.getNodes()) {
             if (node == null) continue;
@@ -406,7 +424,9 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
             IInterfaceViewable iv = (IInterfaceViewable) host;
             try {
                 if (!iv.shouldDisplay()) continue;
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                AeGuard.warnOnce("craft.ivShouldDisplay", "IInterfaceViewable.shouldDisplay failed", t);
+            }
 
             IInventory inv = iv.getPatterns();
             if (inv == null) continue;
@@ -415,7 +435,7 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
             World world = (loc != null && loc.getWorld() != null) ? loc.getWorld() : te.getWorldObj();
 
             AeInterfaceGroup g = new AeInterfaceGroup();
-            g.rawName = safeString(iv.getName());
+            g.rawName = AeStackKeyUtil.safeString(iv.getName());
             g.name = resolveInterfaceGroupName(iv, loc, world, assets);
             if (loc != null) {
                 g.dim = loc.getWorld() != null ? loc.getWorld().provider.dimensionId : 0;
@@ -423,13 +443,15 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
                 g.y = loc.y;
                 g.z = loc.z;
             }
-            g.side = extractPartSide(host);
+            g.side = AeStackKeyUtil.extractPartSide(host);
             g.interfaceId = g.dim + ":" + g.x + ":" + g.y + ":" + g.z + ":" + g.side;
             g.rows = iv.rows();
             g.rowSize = iv.rowSize();
             try {
                 g.priority = iv.getPriority();
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                AeGuard.warnOnce("craft.ivPriority", "IInterfaceViewable.getPriority failed", t);
+            }
 
             int size = inv.getSizeInventory();
             int freeSlots = 0;
@@ -443,7 +465,9 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
                 ICraftingPatternDetails details = null;
                 try {
                     details = ((ICraftingPatternItem) is.getItem()).getPatternForItem(is, world);
-                } catch (Throwable ignored) {}
+                } catch (Throwable t) {
+                    AeGuard.warnOnce("craft.patternDetails", "ICraftingPatternItem.getPatternForItem failed", t);
+                }
                 if (details == null) continue;
 
                 AePatternInfo pi = new AePatternInfo();
@@ -600,6 +624,11 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
 
     private List<ICraftingCPU> getOrderedCpus(ICraftingGrid cg) {
         List<ICraftingCPU> list = new ArrayList<ICraftingCPU>(cg.getCpus());
+        final Map<ICraftingCPU, int[]> coords = new IdentityHashMap<ICraftingCPU, int[]>(list.size());
+        for (int i = 0; i < list.size(); i++) {
+            ICraftingCPU cpu = list.get(i);
+            coords.put(cpu, extractCpuSpatialCoord(cpu));
+        }
         Collections.sort(list, new Comparator<ICraftingCPU>() {
             @Override
             public int compare(ICraftingCPU a, ICraftingCPU b) {
@@ -607,10 +636,79 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
                 if (c != 0) return c;
                 c = Integer.compare(b.getCoProcessors(), a.getCoProcessors());
                 if (c != 0) return c;
-                return safeString(a.getName()).compareToIgnoreCase(safeString(b.getName()));
+                c = AeStackKeyUtil.safeString(a.getName()).compareToIgnoreCase(AeStackKeyUtil.safeString(b.getName()));
+                if (c != 0) return c;
+                int[] ca = coords.get(a);
+                int[] cb = coords.get(b);
+                if (ca != null && cb != null) {
+                    for (int k = 0; k < 4; k++) {
+                        c = Integer.compare(ca[k], cb[k]);
+                        if (c != 0) return c;
+                    }
+                }
+                return Integer.compare(System.identityHashCode(a), System.identityHashCode(b));
             }
         });
         return list;
+    }
+
+    /**
+     * Extracts deterministic {@code [dim, x, y, z]} spatial coordinates for an AE2 CPU cluster so
+     * identical unnamed CPUs never reorder non-deterministically between polls.
+     */
+    private static int[] extractCpuSpatialCoord(ICraftingCPU cpu) {
+        int[] fallback = new int[] { Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MAX_VALUE };
+        if (cpu == null) {
+            return fallback;
+        }
+        try {
+            int dim = 0;
+            Method mWorld = ExtReflectUtil.findMethod(cpu.getClass(), "getWorld");
+            if (mWorld != null) {
+                Object wObj = mWorld.invoke(cpu);
+                if (wObj instanceof World && ((World) wObj).provider != null) {
+                    dim = ((World) wObj).provider.dimensionId;
+                }
+            }
+            Object coord = null;
+            Field fMin = ExtReflectUtil.findField(cpu.getClass(), "min");
+            if (fMin != null) {
+                coord = fMin.get(cpu);
+            }
+            if (coord == null) {
+                Method mMin = ExtReflectUtil.findMethod(cpu.getClass(), "getBoundsMin");
+                if (mMin != null) {
+                    coord = mMin.invoke(cpu);
+                }
+            }
+            if (coord != null) {
+                Field fx = ExtReflectUtil.findField(coord.getClass(), "x");
+                Field fy = ExtReflectUtil.findField(coord.getClass(), "y");
+                Field fz = ExtReflectUtil.findField(coord.getClass(), "z");
+                if (fx != null && fy != null && fz != null) {
+                    return new int[] { dim, fx.getInt(coord), fy.getInt(coord), fz.getInt(coord) };
+                }
+            }
+            Method mTiles = ExtReflectUtil.findMethod(cpu.getClass(), "getTiles");
+            if (mTiles != null) {
+                Object raw = mTiles.invoke(cpu);
+                if (raw instanceof Iterator) {
+                    Iterator<?> it = (Iterator<?>) raw;
+                    if (it.hasNext()) {
+                        Object t = it.next();
+                        if (t instanceof TileEntity) {
+                            TileEntity te = (TileEntity) t;
+                            int td = (te.getWorldObj() != null && te.getWorldObj().provider != null)
+                                ? te.getWorldObj().provider.dimensionId : dim;
+                            return new int[] { td, te.xCoord, te.yCoord, te.zCoord };
+                        }
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            AeGuard.warnOnce("craft.cpuCoord", "Extracting CraftingCPUCluster spatial coord failed", t);
+        }
+        return fallback;
     }
 
     private AeCpuInfo convertCpu(int idx, ICraftingCPU cpu, AssetRegistry assets) {
@@ -622,27 +720,39 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
         info.coProcessors = cpu.getCoProcessors();
         try {
             info.usedBytes = cpu.getUsedStorage();
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            AeGuard.warnOnce("craft.cpu.usedStorage", "ICraftingCPU.getUsedStorage failed", t);
+        }
         try {
             info.suspended = cpu.isSuspended();
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            AeGuard.warnOnce("craft.cpu.isSuspended", "ICraftingCPU.isSuspended failed", t);
+        }
         try {
             info.remaining = cpu.getRemainingItemCount();
             info.startCount = cpu.getStartItemCount();
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            AeGuard.warnOnce("craft.cpu.itemCount", "ICraftingCPU remaining/start count failed", t);
+        }
         try {
             long elapsedNs = cpu.getElapsedTime();
             info.elapsedSec = Math.round((elapsedNs / 1_000_000_000.0D) * 10.0D) / 10.0D;
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            AeGuard.warnOnce("craft.cpu.elapsed", "ICraftingCPU.getElapsedTime failed", t);
+        }
         try {
-            info.sourcePlayer = safeString(cpu.getSourcePlayer());
-        } catch (Throwable ignored) {}
+            info.sourcePlayer = AeStackKeyUtil.safeString(cpu.getSourcePlayer());
+        } catch (Throwable t) {
+            AeGuard.warnOnce("craft.cpu.sourcePlayer", "ICraftingCPU.getSourcePlayer failed", t);
+        }
 
         if (info.busy) {
             IAEStack<?> out = null;
             try {
                 out = cpu.getFinalMultiOutput();
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                AeGuard.warnOnce("craft.cpu.finalOutput", "ICraftingCPU.getFinalMultiOutput failed", t);
+            }
             if (out != null) {
                 StackMetaResolved m = describeStack(out, assets);
                 info.outputName = m.displayName;
@@ -717,31 +827,25 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
             if (list == null) return 0L;
             IAEStack found = list.findPrecise(stack);
             return found != null ? Math.max(0L, found.getStackSize()) : 0L;
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            AeGuard.warnOnce("craft.findAvail", "findAvailableInStorage failed", t);
             return 0L;
         }
     }
 
-    /**
-     * Resolves an ME Interface / Pattern Bus group label cleanly:
-     * 1. Prefer {@link IInterfaceViewable#getName()} (custom anvil name or AE2-resolved target machine name);
-     * 2. Localize via {@link IInterfaceViewable#getDisplayRep()} + {@link AssetRegistry} so dedicated servers show Chinese names;
-     * 3. If still generic (e.g. "ME Interface"), inspect adjacent target machine and format "ME 接口 → <target>".
-     */
     private String resolveInterfaceGroupName(IInterfaceViewable iv, DimensionalCoord loc, World world,
         AssetRegistry assets) {
-        String raw = stripColor(safeString(iv.getName())).trim();
+        String raw = AeStackKeyUtil.stripColor(AeStackKeyUtil.safeString(iv.getName())).trim();
         String translated = raw;
         if (!raw.isEmpty() && StatCollector.canTranslate(raw)) {
-            translated = stripColor(StatCollector.translateToLocal(raw)).trim();
+            translated = AeStackKeyUtil.stripColor(StatCollector.translateToLocal(raw)).trim();
         }
 
-        // Check getDisplayRep() which in GTNH AE2 represents the target machine (or custom-named interface)
         String repLocalized = "";
         try {
             ItemStack rep = iv.getDisplayRep();
             if (rep != null && rep.getItem() != null) {
-                String reg = getItemRegistryName(rep.getItem());
+                String reg = AeStackKeyUtil.getItemRegistryName(rep.getItem());
                 int meta = rep.getItemDamage();
                 String iconKey = "item:" + reg + "@" + meta;
                 if (assets != null) {
@@ -754,12 +858,13 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
                     }
                 }
                 if (repLocalized.isEmpty()) {
-                    repLocalized = stripColor(rep.getDisplayName()).trim();
+                    repLocalized = AeStackKeyUtil.stripColor(rep.getDisplayName()).trim();
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            AeGuard.warnOnce("craft.ivDisplayRep", "IInterfaceViewable.getDisplayRep failed", t);
+        }
 
-        // If player gave a custom name (not matching unlocalized keys or generic interface name), respect it
         boolean isGenericInterface = translated.isEmpty()
             || translated.equalsIgnoreCase("ME Interface")
             || translated.equalsIgnoreCase("ME Dual Interface")
@@ -769,14 +874,12 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
             || raw.startsWith("item.appliedenergistics2.ItemMultiPart.Interface");
 
         if (!isGenericInterface) {
-            // If raw was an unlocalized key of a target machine and we have Chinese displayRep, prefer Chinese
             if (!repLocalized.isEmpty() && (raw.contains(".") || !containsCjk(translated))) {
                 return repLocalized;
             }
             return translated;
         }
 
-        // Generic interface name -> try displayRep or adjacent machine
         if (!repLocalized.isEmpty()
             && !repLocalized.equalsIgnoreCase("ME Interface")
             && !repLocalized.equals("ME 接口")) {
@@ -806,7 +909,7 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
             int meta = world.getBlockMetadata(nx, ny, nz);
             Item item = Item.getItemFromBlock(block);
             if (item != null) {
-                String reg = getItemRegistryName(item);
+                String reg = AeStackKeyUtil.getItemRegistryName(item);
                 String iconKey = "item:" + reg + "@" + meta;
                 if (assets != null) {
                     assets.registerIconDescriptor(iconKey, "item", reg, meta);
@@ -818,11 +921,13 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
                 }
                 try {
                     ItemStack is = new ItemStack(item, 1, meta);
-                    String dn = stripColor(is.getDisplayName()).trim();
+                    String dn = AeStackKeyUtil.stripColor(is.getDisplayName()).trim();
                     if (!dn.isEmpty()) return dn;
-                } catch (Throwable ignored) {}
+                } catch (Throwable t) {
+                    AeGuard.warnOnce("craft.adjDisp", "Adjacent machine display name failed", t);
+                }
             }
-            String bn = stripColor(block.getLocalizedName()).trim();
+            String bn = AeStackKeyUtil.stripColor(block.getLocalizedName()).trim();
             if (!bn.isEmpty()) return bn;
         }
         return "";
@@ -861,13 +966,14 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
         try {
             IAEStackType<?> st = stack.getStackType();
             if (st != null) {
-                typeId = normalizeTypeId(st.getId());
+                typeId = AeStackKeyUtil.normalizeTypeId(st.getId());
                 unit = st.getDisplayUnit() != null ? st.getDisplayUnit() : ("fluid".equals(typeId) ? "mB" : "");
             } else if (stack.isFluid()) {
                 typeId = "fluid";
                 unit = "mB";
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            AeGuard.warnOnce("craft.stackType", "IAEStack.getStackType failed", t);
             if (stack.isFluid()) {
                 typeId = "fluid";
                 unit = "mB";
@@ -884,11 +990,13 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
         if (stack instanceof IAEItemStack) {
             ItemStack is = ((IAEItemStack) stack).getItemStack();
             if (is != null && is.getItem() != null) {
-                regName = getItemRegistryName(is.getItem());
+                regName = AeStackKeyUtil.getItemRegistryName(is.getItem());
                 meta = is.getItemDamage();
                 try {
-                    enName = stripColor(is.getDisplayName());
-                } catch (Throwable ignored) {}
+                    enName = AeStackKeyUtil.stripColor(is.getDisplayName());
+                } catch (Throwable t) {
+                    AeGuard.warnOnce("craft.itemDisp", "ItemStack.getDisplayName failed", t);
+                }
             }
         } else if (stack instanceof IAEFluidStack) {
             iconKind = "fluid";
@@ -896,44 +1004,44 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
             if (fs != null && fs.getFluid() != null) {
                 regName = fs.getFluid().getName();
                 try {
-                    enName = stripColor(fs.getLocalizedName());
-                } catch (Throwable ignored) {}
+                    enName = AeStackKeyUtil.stripColor(fs.getLocalizedName());
+                } catch (Throwable t) {
+                    AeGuard.warnOnce("craft.fluidDisp", "FluidStack.getLocalizedName failed", t);
+                }
             }
         } else {
             try {
-                enName = stripColor(stack.getDisplayName());
-            } catch (Throwable ignored) {}
+                enName = AeStackKeyUtil.stripColor(stack.getDisplayName());
+            } catch (Throwable t) {
+                AeGuard.warnOnce("craft.genericDisp", "IAEStack.getDisplayName failed", t);
+            }
             try {
                 ItemStack nei = stack.getItemStackForNEI();
                 if (nei != null && nei.getItem() != null) {
-                    regName = getItemRegistryName(nei.getItem());
+                    regName = AeStackKeyUtil.getItemRegistryName(nei.getItem());
                     meta = nei.getItemDamage();
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                AeGuard.warnOnce("craft.genericNei", "IAEStack.getItemStackForNEI failed", t);
+            }
             if (regName.isEmpty()) {
                 regName = stack.getUnlocalizedName() != null ? stack.getUnlocalizedName() : "unknown";
             }
         }
         if (enName == null || enName.isEmpty()) {
             try {
-                enName = stripColor(stack.getDisplayName());
-            } catch (Throwable ignored) {}
+                enName = AeStackKeyUtil.stripColor(stack.getDisplayName());
+            } catch (Throwable t) {
+                AeGuard.warnOnce("craft.fallbackDisp", "IAEStack fallback getDisplayName failed", t);
+            }
         }
         if (enName == null || enName.isEmpty()) {
             enName = regName;
         }
 
-        String nbtSuffix = "";
-        if (stack.hasTagCompound() && stack.getTagCompound() != null) {
-            nbtSuffix = "#" + Integer.toHexString(stack.getTagCompound().hashCode());
-        }
-        if ("fluid".equals(iconKind)) {
-            m.key = "fluid:" + regName + nbtSuffix;
-            m.iconKey = "fluid:" + regName;
-        } else {
-            m.key = typeId + ":" + regName + "@" + meta + nbtSuffix;
-            m.iconKey = "item:" + regName + "@" + meta;
-        }
+        boolean isFluid = "fluid".equals(iconKind);
+        m.key = AeStackKeyUtil.buildStackKey(stack, typeId, regName, meta, isFluid);
+        m.iconKey = isFluid ? ("fluid:" + regName) : ("item:" + regName + "@" + meta);
         m.enName = enName;
         m.displayName = enName;
 
@@ -950,28 +1058,8 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
     }
 
     private static String friendlyCpuName(ICraftingCPU cpu, int idx) {
-        String raw = safeString(cpu.getName()).trim();
+        String raw = AeStackKeyUtil.safeString(cpu.getName()).trim();
         return raw.isEmpty() ? ("CPU #" + (idx + 1)) : raw;
-    }
-
-    private static String normalizeTypeId(String raw) {
-        if (raw == null) return "item";
-        String lower = raw.trim().toLowerCase(Locale.ROOT);
-        if (lower.contains("item")) return "item";
-        if (lower.contains("fluid")) return "fluid";
-        if (lower.contains("essentia")) return "essentia";
-        return lower;
-    }
-
-    private static String getItemRegistryName(Item item) {
-        try {
-            GameRegistry.UniqueIdentifier uid = GameRegistry.findUniqueIdentifierFor(item);
-            if (uid != null) {
-                return uid.modId + ":" + uid.name;
-            }
-        } catch (Throwable ignored) {}
-        String name = Item.itemRegistry.getNameForObject(item);
-        return name != null ? name : "unknown:item";
     }
 
     private static boolean containsCjk(String s) {
@@ -980,24 +1068,5 @@ public final class Ae2_9x_CraftBridge implements AeCraftBridge {
             if (c >= 0x4E00 && c <= 0x9FFF) return true;
         }
         return false;
-    }
-
-    private static int extractPartSide(Object host) {
-        if (host == null) return -1;
-        try {
-            Object side = host.getClass().getMethod("getSide").invoke(host);
-            if (side instanceof ForgeDirection) {
-                return ((ForgeDirection) side).ordinal();
-            }
-        } catch (Throwable ignored) {}
-        return -1;
-    }
-
-    private static String safeString(String s) {
-        return s == null ? "" : s;
-    }
-
-    private static String stripColor(String s) {
-        return s == null ? "" : MC_COLOR.matcher(s).replaceAll("");
     }
 }

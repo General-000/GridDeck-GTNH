@@ -4,22 +4,45 @@ import java.io.File;
 import java.util.List;
 
 import net.minecraft.block.Block;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.item.EntityItem;
+import net.minecraft.entity.player.EntityPlayerMP;
+import net.minecraft.item.ItemStack;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.util.ChatComponentText;
+import net.minecraft.world.World;
 import net.minecraft.world.WorldServer;
+import net.minecraft.world.chunk.Chunk;
 import net.minecraftforge.common.DimensionManager;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.world.ChunkEvent;
+import net.minecraftforge.event.world.WorldEvent;
 
 import org.apache.logging.log4j.Logger;
 
 import com.general000.griddeck.ext.vehicle.model.DroneInfo;
 import com.general000.griddeck.ext.vehicle.model.DroneWaypoint;
 
+import cpw.mods.fml.common.eventhandler.SubscribeEvent;
+
 /**
  * MC 1.7.10 / Forge implementation of {@link VehicleWorldBridge} supporting both
  * flying {@link EntityScoutDrone} and tracked {@link EntityGroundRover}.
- * Strictly guards against implicit chunk or dimension loading.
+ * <p>
+ * Hardened against P0-7 &amp; P0-9:
+ * <ul>
+ *   <li>Strictly guards against implicit chunk or dimension loading.</li>
+ *   <li>Web {@link #commandRecall} safely returns the vehicle {@link ItemStack} to the online owner's
+ *       inventory (or drops cleanly at player/vehicle coordinates) when loaded, or persists a tombstone
+ *       in {@link DroneSaveIndex} when unloaded so chunk reloads never resurrect recalled vehicles.</li>
+ *   <li>Listens to {@code ChunkEvent.Unload} and {@code WorldEvent.Unload} on the server main thread to
+ *       flip published snapshots to {@code loaded=false} cleanly.</li>
+ * </ul>
  */
 public final class Vehicle1_7_WorldBridge implements VehicleWorldBridge {
 
     private final Logger log;
+    private boolean busRegistered = false;
 
     public Vehicle1_7_WorldBridge(Logger log) {
         this.log = log;
@@ -28,11 +51,51 @@ public final class Vehicle1_7_WorldBridge implements VehicleWorldBridge {
     @Override
     public void reloadForCurrentWorld() {
         DroneSaveIndex.initForWorld(getWorldSaveDataDir(), log);
+        if (!busRegistered) {
+            try {
+                MinecraftForge.EVENT_BUS.register(this);
+                busRegistered = true;
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
+        }
     }
 
     @Override
     public void onServerStopping() {
+        if (busRegistered) {
+            try {
+                MinecraftForge.EVENT_BUS.unregister(this);
+            } catch (Throwable t) {
+                if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+            }
+            busRegistered = false;
+        }
         DroneSaveIndex.flushAndClear();
+    }
+
+    @SubscribeEvent
+    @SuppressWarnings("unchecked")
+    public void onChunkUnload(ChunkEvent.Unload event) {
+        if (event == null || event.world == null || event.world.isRemote || event.getChunk() == null) return;
+        Chunk chunk = event.getChunk();
+        if (chunk.entityLists == null) return;
+        for (int i = 0; i < chunk.entityLists.length; i++) {
+            List<Entity> list = chunk.entityLists[i];
+            if (list == null || list.isEmpty()) continue;
+            for (Entity e : list) {
+                if (e instanceof GridDeckVehicleEntity) {
+                    GridDeckVehicleEntity v = (GridDeckVehicleEntity) e;
+                    DroneSaveIndex.unregisterLive(v, v.isPermanentlyRecalled());
+                }
+            }
+        }
+    }
+
+    @SubscribeEvent
+    public void onWorldUnload(WorldEvent.Unload event) {
+        if (event == null || event.world == null || event.world.isRemote || event.world.provider == null) return;
+        DroneSaveIndex.markDimensionUnloaded(event.world.provider.dimensionId);
     }
 
     @Override
@@ -45,6 +108,11 @@ public final class Vehicle1_7_WorldBridge implements VehicleWorldBridge {
     @Override
     public void setInfiniteEnergy(boolean infinite) {
         DroneSaveIndex.setInfiniteEnergy(infinite);
+    }
+
+    @Override
+    public void setQuotaLimits(int maxPerPlayer, int maxGlobal) {
+        DroneSaveIndex.setQuotaLimits(maxPerPlayer, maxGlobal);
     }
 
     @Override
@@ -73,7 +141,6 @@ public final class Vehicle1_7_WorldBridge implements VehicleWorldBridge {
 
         boolean isGround = "ground".equalsIgnoreCase(vehicleClass);
         if (isGround) {
-            // Find nearest solid floor at or below requested Y (within 16 blocks) so rovers spawn cleanly grounded
             double groundY = Math.max(2.0D, Math.min(252.0D, y));
             int scanY = Math.max(2, Math.min(252, (int) Math.floor(y)));
             for (int dy = 0; dy <= 16 && (scanY - dy) >= 2; dy++) {
@@ -179,12 +246,63 @@ public final class Vehicle1_7_WorldBridge implements VehicleWorldBridge {
 
     @Override
     public ActionOutcome commandRecall(String droneId) {
-        GridDeckVehicleEntity e = DroneSaveIndex.getLive(droneId);
-        if (e != null) {
-            e.recallAndRemove();
+        GridDeckVehicleEntity live = DroneSaveIndex.getLive(droneId);
+        if (live != null) {
+            if (live.isPermanentlyRecalled()) {
+                return ActionOutcome.failure("already_recalled", "该载具已被回收");
+            }
+            String owner = live.getOwnerName();
+            World entWorld = (live instanceof Entity) ? ((Entity) live).worldObj : null;
+            double ex = (live instanceof Entity) ? ((Entity) live).posX : 0.0D;
+            double ey = (live instanceof Entity) ? ((Entity) live).posY : 64.0D;
+            double ez = (live instanceof Entity) ? ((Entity) live).posZ : 0.0D;
+
+            // Mark permanentlyRecalled, setDead() and unregister BEFORE creating/giving ItemStack (anti-dupe!)
+            live.recallAndRemove();
+            ItemStack item = live.createRecallItemStack();
+
+            if (item == null) {
+                return ActionOutcome.success("载具已回收并注销锚点", null);
+            }
+
+            EntityPlayerMP onlineOwner = findOnlinePlayer(owner);
+            if (onlineOwner != null) {
+                if (onlineOwner.inventory.addItemStackToInventory(item)) {
+                    onlineOwner.inventoryContainer.detectAndSendChanges();
+                    onlineOwner.addChatMessage(new ChatComponentText(
+                        "\u00A7a[GridDeck] 网页远程回收的载具物品已安全存入您的背包。"));
+                    return ActionOutcome.success(
+                        "载具已安全回收至所有者「" + onlineOwner.getCommandSenderName() + "」背包", null);
+                }
+                if (onlineOwner.worldObj != null) {
+                    EntityItem drop = new EntityItem(
+                        onlineOwner.worldObj, onlineOwner.posX, onlineOwner.posY + 0.5D, onlineOwner.posZ, item);
+                    drop.delayBeforeCanPickup = 0;
+                    onlineOwner.worldObj.spawnEntityInWorld(drop);
+                    onlineOwner.addChatMessage(new ChatComponentText(
+                        "\u00A7e[GridDeck] 您的背包已满，网页回收的载具物品已安全掉落至您脚下。"));
+                    return ActionOutcome.success("所有者背包已满，载具物品已安全掉落至玩家脚下", null);
+                }
+            }
+
+            // Owner offline or unowned -> drop safely at vehicle's last loaded world position
+            if (entWorld != null) {
+                EntityItem drop = new EntityItem(entWorld, ex, ey + 0.5D, ez, item);
+                drop.delayBeforeCanPickup = 10;
+                entWorld.spawnEntityInWorld(drop);
+                return ActionOutcome.success("所有者当前离线，载具物品已安全掉落至原坐标", null);
+            }
+            return ActionOutcome.success("载具已回收并注销锚点", null);
         }
-        DroneSaveIndex.removeRecord(droneId);
-        return ActionOutcome.success("载具已回收并注销锚点", null);
+
+        // Unloaded chunk recall: persist tombstone so chunk reload immediately destroys entity without resurrecting
+        DroneInfo persisted = DroneSaveIndex.find(droneId, 32);
+        if (persisted == null) {
+            return ActionOutcome.failure("not_found", "未找到指定载具");
+        }
+        DroneSaveIndex.recordTombstone(droneId);
+        return ActionOutcome.success(
+            "载具位于未加载区块，已写入持久化回收墓碑（区块重新加载时将自动销毁且不会复活）", null);
     }
 
     @Override
@@ -195,5 +313,35 @@ public final class Vehicle1_7_WorldBridge implements VehicleWorldBridge {
         }
         e.setDroneName(newName);
         return ActionOutcome.success("已重命名为「" + newName.trim() + "」", e.toDroneInfo(maxMobileRadius));
+    }
+
+    private static EntityPlayerMP findOnlinePlayer(String username) {
+        if (username == null || username.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            MinecraftServer srv = MinecraftServer.getServer();
+            if (srv == null || srv.getConfigurationManager() == null) {
+                return null;
+            }
+            EntityPlayerMP exact = srv.getConfigurationManager().func_152612_a(username.trim());
+            if (exact != null) {
+                return exact;
+            }
+            List<?> list = srv.getConfigurationManager().playerEntityList;
+            if (list != null) {
+                for (Object o : list) {
+                    if (o instanceof EntityPlayerMP) {
+                        EntityPlayerMP p = (EntityPlayerMP) o;
+                        if (username.trim().equalsIgnoreCase(p.getCommandSenderName())) {
+                            return p;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
+        }
+        return null;
     }
 }

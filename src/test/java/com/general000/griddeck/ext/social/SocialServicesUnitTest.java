@@ -151,6 +151,9 @@ public final class SocialServicesUnitTest {
         }
 
         Assert.assertEquals(SocialService.MAX_HISTORY, svc.getMessageCount());
+        Assert.assertTrue("Game chat must mark historyDirty for async flush", svc.isHistoryDirty());
+        svc.flush();
+        Assert.assertFalse("flush() must clear historyDirty", svc.isHistoryDirty());
 
         // Reload from disk and verify ring cap survived persistence
         SocialService reloaded = new SocialService(ctx, bridge, clock::get);
@@ -254,9 +257,10 @@ public final class SocialServicesUnitTest {
     @SuppressWarnings("unchecked")
     public void testScreenshotUploadValidationMagicBytesAndSizeLimit() throws Exception {
         File dir = tmp.newFolder("social-shots-valid");
+        AtomicLong clock = new AtomicLong(1_700_000_000_000L);
         MockContext ctx = new MockContext(dir);
         FallbackSocialChatBridge bridge = new FallbackSocialChatBridge();
-        SocialService svc = new SocialService(ctx, bridge);
+        SocialService svc = new SocialService(ctx, bridge, clock::get);
 
         // 1. Valid PNG (raw base64)
         byte[] pngBytes = makeValidPng(64);
@@ -277,6 +281,7 @@ public final class SocialServicesUnitTest {
             String.valueOf(gotPng.get("filename")).contains(".."));
 
         // 2. Valid JPEG via DataURL prefix
+        clock.addAndGet(15_000L);
         byte[] jpgBytes = makeValidJpeg(48);
         String jpgB64 = Base64.getEncoder().encodeToString(jpgBytes);
         Map<String, Object> upJpg = svc.uploadScreenshot(
@@ -295,21 +300,34 @@ public final class SocialServicesUnitTest {
         Assert.assertEquals(Boolean.TRUE, svc.getScreenshot(String.valueOf(upWebp.get("attachmentId"))).get("found"));
 
         // 4. Reject unsupported MIME type
+        clock.addAndGet(65_000L);
         assertUploadFails(svc, "bad.gif", "image/gif", pngB64, "Unsupported MIME must fail");
 
         // 5. Reject magic-bytes mismatch (claims PNG, actually JPEG)
+        clock.addAndGet(15_000L);
         assertUploadFails(svc, "fake.png", "image/png", jpgB64, "Mismatched magic bytes must fail");
 
+        // 5b. Reject truncated/forged 4-byte PNG header (must validate full 8-byte signature 89 50 4E 47 0D 0A 1A 0A)
+        byte[] badPng8 = new byte[] { (byte) 0x89, 0x50, 0x4E, 0x47, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02 };
+        Assert.assertFalse("4-byte partial PNG header must be rejected",
+            SocialService.matchesMagicBytes("image/png", badPng8));
+        clock.addAndGet(15_000L);
+        assertUploadFails(svc, "bad8.png", "image/png", Base64.getEncoder().encodeToString(badPng8),
+            "Partial 4-byte PNG header must fail upload");
+
         // 6. Reject random non-image bytes claiming PNG
+        clock.addAndGet(65_000L);
         String garbageB64 = Base64.getEncoder().encodeToString("NOT_AN_IMAGE_PAYLOAD".getBytes(StandardCharsets.UTF_8));
         assertUploadFails(svc, "garbage.png", "image/png", garbageB64, "Garbage bytes must fail magic check");
 
         // 7. Reject oversized image (> 1.5 MiB)
+        clock.addAndGet(15_000L);
         byte[] tooBig = makeValidPng(SocialService.MAX_SCREENSHOT_BYTES + 1);
         String tooBigB64 = Base64.getEncoder().encodeToString(tooBig);
         assertUploadFails(svc, "huge.png", "image/png", tooBigB64, "Image > 1.5 MiB must fail");
 
         // 8. Accept exact 1.5 MiB image
+        clock.addAndGet(65_000L);
         byte[] exactMax = makeValidPng(SocialService.MAX_SCREENSHOT_BYTES);
         String exactMaxB64 = Base64.getEncoder().encodeToString(exactMax);
         Map<String, Object> upMax = svc.uploadScreenshot("Alice", false, "max.png", "image/png", exactMaxB64, "");
@@ -319,6 +337,60 @@ public final class SocialServicesUnitTest {
         Map<String, Object> unknown = svc.getScreenshot("shot_doesnotexist");
         Assert.assertEquals(Boolean.FALSE, unknown.get("found"));
         Assert.assertEquals(Boolean.FALSE, unknown.get("expired"));
+    }
+
+    @Test
+    public void testScreenshotUploadRateLimitAndAsyncHistoryFlush() throws Exception {
+        File dir = tmp.newFolder("social-upload-rl");
+        AtomicLong clock = new AtomicLong(1_700_000_000_000L);
+        MockContext ctx = new MockContext(dir);
+        FallbackSocialChatBridge bridge = new FallbackSocialChatBridge();
+        SocialService svc = new SocialService(ctx, bridge, clock::get);
+        svc.start();
+
+        // In-game chat does NOT synchronously write chat-history.json on main thread
+        bridge.simulateGameChat("Steve", "Hello async flush", false);
+        Assert.assertTrue(svc.isHistoryDirty());
+        Assert.assertFalse("Main-thread game chat must not synchronously write history file",
+            new File(dir, SocialService.HISTORY_FILE_NAME).exists());
+        svc.flushDirtyHistory();
+        Assert.assertFalse(svc.isHistoryDirty());
+        Assert.assertTrue("Async dirty flush must persist chat-history.json",
+            new File(dir, SocialService.HISTORY_FILE_NAME).isFile());
+
+        // Enforce 5 uploads / 60s upload rate limit
+        String pngB64 = Base64.getEncoder().encodeToString(makeValidPng(32));
+        for (int i = 0; i < SocialService.UPLOAD_RATE_LIMIT_MAX; i++) {
+            clock.addAndGet(1_000L);
+            Map<String, Object> r = svc.uploadScreenshot("Uploader", false, "u" + i + ".png", "image/png", pngB64, "");
+            Assert.assertEquals(Boolean.TRUE, r.get("ok"));
+        }
+        boolean uploadLimited = false;
+        try {
+            svc.uploadScreenshot("Uploader", false, "u6.png", "image/png", pngB64, "");
+        } catch (IllegalArgumentException e) {
+            uploadLimited = true;
+        }
+        Assert.assertTrue("6th upload within 60s must be rate-limited", uploadLimited);
+
+        // After 60s window expires, upload succeeds again
+        clock.addAndGet(SocialService.UPLOAD_RATE_LIMIT_WINDOW_MS + 100L);
+        Map<String, Object> afterWindow = svc.uploadScreenshot("Uploader", false, "u7.png", "image/png", pngB64, "");
+        Assert.assertEquals(Boolean.TRUE, afterWindow.get("ok"));
+
+        // Chat rate limit (10 / 10s) also blocks subsequent upload in the same 10s window
+        for (int i = 0; i < SocialService.RATE_LIMIT_MAX_MESSAGES; i++) {
+            clock.addAndGet(100L);
+            svc.sendWebMessage("Spammer", false, "chat #" + i, null);
+        }
+        boolean chatBlockedUpload = false;
+        try {
+            svc.uploadScreenshot("Spammer", false, "after_spam.png", "image/png", pngB64, "");
+        } catch (IllegalArgumentException e) {
+            chatBlockedUpload = true;
+        }
+        Assert.assertTrue("Upload must also obey chat rate limit", chatBlockedUpload);
+        svc.shutdown();
     }
 
     @Test
@@ -333,7 +405,7 @@ public final class SocialServicesUnitTest {
         String pngB64 = Base64.getEncoder().encodeToString(makeValidPng(32));
         List<String> ids = new ArrayList<String>();
         for (int i = 0; i < 32; i++) {
-            clock.addAndGet(1000L);
+            clock.addAndGet(15_000L);
             Map<String, Object> r = svc.uploadScreenshot(
                 "Alice", false, "shot_" + i + ".png", "image/png", pngB64, "Shot #" + i);
             ids.add(String.valueOf(r.get("attachmentId")));
@@ -447,7 +519,7 @@ public final class SocialServicesUnitTest {
 
         SocialExtension ext = new SocialExtension(bridge);
         Assert.assertEquals("social", ext.id());
-        Assert.assertEquals("2.0.0-alpha.4", ext.version());
+        Assert.assertEquals("2.6.0", ext.version());
         Assert.assertEquals(3, ext.minCoreApi());
         Assert.assertEquals(Collections.singleton("social.chat"), ext.providedPanels());
         Assert.assertEquals(

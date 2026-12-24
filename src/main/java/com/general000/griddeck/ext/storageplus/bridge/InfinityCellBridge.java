@@ -5,6 +5,7 @@ import java.io.FileInputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -42,6 +43,10 @@ public final class InfinityCellBridge {
     private final Class<?> clsInfinityStorage;
     private final Class<?> clsAe2ThingApi;
     private final Class<?> clsStorageManager;
+
+    private volatile File lastKnownDatDir;
+    private volatile Map<String, Map<String, Object>> cachedDatAudit = Collections.emptyMap();
+    private volatile long lastDatAuditAtMs = 0L;
 
     public InfinityCellBridge(StoragePlusModProbe modProbe, Logger log) {
         this.modProbe = modProbe;
@@ -109,8 +114,9 @@ public final class InfinityCellBridge {
     }
 
     /**
-     * Audits live 4-channel AE2InfinityCell cells, orphan {@code .dat} files on disk,
-     * and AE2thing StorageManager disks/grids. Must be invoked on the server main thread.
+     * Audits live 4-channel AE2InfinityCell cells (in-memory only on main thread), merges cached
+     * async {@code .dat} file audit results (zero GZIP/disk I/O on the Minecraft main thread!),
+     * and reads AE2thing StorageManager disks/grids. Must be invoked on the server main thread.
      */
     public Map<String, Object> scanInfinityAndDisks() {
         Map<String, Object> out = new LinkedHashMap<String, Object>();
@@ -122,7 +128,10 @@ public final class InfinityCellBridge {
         if (infinityLoaded) {
             readLiveInfinityCache(cellMap);
             File datDir = resolveInfinityCellDir();
-            scanDatDirectory(datDir, cellMap);
+            if (datDir != null) {
+                this.lastKnownDatDir = datDir;
+            }
+            mergeCachedDatAudit(cellMap);
         }
 
         List<Map<String, Object>> cells = new ArrayList<Map<String, Object>>(cellMap.values());
@@ -147,9 +156,56 @@ public final class InfinityCellBridge {
         out.put("mountedCount", Integer.valueOf(mountedCount));
         out.put("orphanCount", Integer.valueOf(orphanCount));
         out.put("totalFileBytes", Long.valueOf(totalFileBytes));
+        out.put("datAuditCachedAtMs", Long.valueOf(lastDatAuditAtMs));
         out.put("ae2ThingDisks", ae2ThingDisks);
         out.put("ae2ThingGridCount", Integer.valueOf(ae2ThingGridCount));
         return out;
+    }
+
+    /**
+     * Runs the potentially heavy GZIP {@code *.dat} directory scan completely OFF the Minecraft
+     * server main thread (scheduled via {@code ctx.scheduleAsync}) and updates the lock-free cache.
+     */
+    public void refreshDatAuditAsync() {
+        if (!infinityLoaded) {
+            return;
+        }
+        File dir = this.lastKnownDatDir;
+        if (dir == null) {
+            dir = resolveInfinityCellDir();
+            if (dir != null) {
+                this.lastKnownDatDir = dir;
+            }
+        }
+        refreshDatAuditAsync(dir);
+    }
+
+    public void refreshDatAuditAsync(File datDir) {
+        if (datDir == null || !datDir.isDirectory()) {
+            return;
+        }
+        Map<String, Map<String, Object>> fresh = new LinkedHashMap<String, Map<String, Object>>();
+        scanDatDirectory(datDir, fresh);
+        this.cachedDatAudit = Collections.unmodifiableMap(fresh);
+        this.lastDatAuditAtMs = System.currentTimeMillis();
+    }
+
+    private void mergeCachedDatAudit(Map<String, Map<String, Object>> liveByUuid) {
+        Map<String, Map<String, Object>> cached = this.cachedDatAudit;
+        if (cached == null || cached.isEmpty()) {
+            return;
+        }
+        for (Map.Entry<String, Map<String, Object>> e : cached.entrySet()) {
+            String uuid = e.getKey();
+            Map<String, Object> datRec = e.getValue();
+            if (uuid == null || datRec == null) continue;
+            Map<String, Object> existing = liveByUuid.get(uuid);
+            if (existing != null) {
+                existing.put("fileBytes", datRec.get("fileBytes"));
+            } else if (liveByUuid.size() < MAX_CELLS) {
+                liveByUuid.put(uuid, new LinkedHashMap<String, Object>(datRec));
+            }
+        }
     }
 
     // ---- AE2InfinityCell Cache + .dat Audit ----
@@ -412,6 +468,13 @@ public final class InfinityCellBridge {
         rec.put("fluidUnits", Long.valueOf(fluids[1]));
         rec.put("essentiaUnits", Long.valueOf(essentia[1]));
         rec.put("euUnits", Long.valueOf(eu[1]));
+        String owner = StoragePlusModProbe.asString(
+            StoragePlusModProbe.readProp(
+                cellObj,
+                new String[] { "getOwnerName", "getOwner", "getPlayerName" },
+                new String[] { "ownerName", "owner", "playerName" }),
+            "");
+        rec.put("owner", owner);
         return rec;
     }
 
@@ -485,6 +548,7 @@ public final class InfinityCellBridge {
         rec.put("euUnits", Long.valueOf(0L));
         rec.put("fileBytes", Long.valueOf(Math.max(0L, fileBytes)));
         rec.put("mounted", Boolean.valueOf(mounted));
+        rec.put("owner", "");
         return rec;
     }
 
@@ -616,7 +680,17 @@ public final class InfinityCellBridge {
             }
         }
 
+        String owner = disk != null
+            ? StoragePlusModProbe.asString(
+                StoragePlusModProbe.readProp(
+                    disk,
+                    new String[] { "getOwnerName", "getOwner", "getPlayerName" },
+                    new String[] { "ownerName", "owner", "playerName" }),
+                "")
+            : "";
+
         m.put("channel", channel);
+        m.put("owner", owner);
         m.put("itemCount", Long.valueOf(itemCount));
         m.put("fluidCount", Long.valueOf(fluidCount));
         m.put("linkedGrids", Integer.valueOf(Math.max(0, linkedGrids)));

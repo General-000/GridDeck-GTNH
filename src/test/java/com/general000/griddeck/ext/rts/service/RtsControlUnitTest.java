@@ -66,7 +66,12 @@ public final class RtsControlUnitTest {
 
         List<RtsControlService.TargetCoord> singleIn = Collections.singletonList(new RtsControlService.TargetCoord(2, 64, 0));
 
-        // 1. Missing mallet module rejected when requireNodeToolModules=true
+        // 1. Non-owner Bob cannot control Alice's anchor (strict isolation!)
+        Map<String, Object> forbiddenCtrl = ctrl.executeBatch("sBob", "Bob", false, "fixed:n1", "disable", singleIn);
+        Assert.assertEquals(Boolean.FALSE, forbiddenCtrl.get("ok"));
+        Assert.assertEquals("forbidden", forbiddenCtrl.get("code"));
+
+        // 2. Missing mallet module rejected when requireNodeToolModules=true
         Map<String, Object> r1 = ctrl.executeBatch("s1", "Alice", false, "fixed:n1", "disable", singleIn);
         Assert.assertEquals(Boolean.FALSE, r1.get("ok"));
         Assert.assertEquals("missing_module", r1.get("code"));
@@ -104,12 +109,12 @@ public final class RtsControlUnitTest {
 
         // 6. Rate limiting (10 reqs / 10s -> 11th rejected; advancing clock 10s resets window)
         for (int i = 0; i < 10; i++) {
-            ctrl.executeBatch("sRate", "Bob", false, "fixed:n1", "toggle", singleIn);
+            ctrl.executeBatch("sRate", "Alice", false, "fixed:n1", "toggle", singleIn);
         }
-        Map<String, Object> limited = ctrl.executeBatch("sRate", "Bob", false, "fixed:n1", "toggle", singleIn);
+        Map<String, Object> limited = ctrl.executeBatch("sRate", "Alice", false, "fixed:n1", "toggle", singleIn);
         Assert.assertEquals("rate_limited", limited.get("code"));
         clock.addAndGet(10_000_000_001L);
-        Map<String, Object> afterWindow = ctrl.executeBatch("sRate", "Bob", false, "fixed:n1", "toggle", singleIn);
+        Map<String, Object> afterWindow = ctrl.executeBatch("sRate", "Alice", false, "fixed:n1", "toggle", singleIn);
         Assert.assertEquals(Boolean.TRUE, afterWindow.get("ok"));
     }
 
@@ -126,16 +131,23 @@ public final class RtsControlUnitTest {
         Assert.assertEquals("ae_unavailable", absentSvc.orderRestock("fixed:n1", "", "minecraft:iron_ingot:0", 16, false, false, "Alice", "EBF").get("code"));
 
         // When ext.ae is available but aelink card missing -> missing_module
-        RtsAeBridgeService presentSvc = new RtsAeBridgeService(new MockContext(dir, true), settings, reg);
-        Assert.assertEquals(Boolean.TRUE, presentSvc.getStatus("fixed:n1").get("aeAvailable"));
-        Assert.assertEquals(Boolean.FALSE, presentSvc.getStatus("fixed:n1").get("unlocked"));
-        Assert.assertEquals("missing_module", presentSvc.orderRestock("fixed:n1", "", "minecraft:iron_ingot:0", 16, false, false, "Alice", "EBF").get("code"));
+        MockContext presentCtx = new MockContext(dir, true);
+        RtsAeBridgeService presentSvc = new RtsAeBridgeService(presentCtx, settings, reg);
+        Assert.assertEquals(Boolean.TRUE, presentSvc.getStatus("s1", "Alice", false, "fixed:n1").get("aeAvailable"));
+        Assert.assertEquals(Boolean.FALSE, presentSvc.getStatus("s1", "Alice", false, "fixed:n1").get("unlocked"));
+        Assert.assertEquals("missing_module", presentSvc.orderRestock("s1", "Alice", false, "fixed:n1", "", "minecraft:iron_ingot:0", 16, false, false, "EBF").get("code"));
 
-        // Install aelink card -> order succeeds cleanly via ContractBus!
+        // Non-owner Bob denied from ordering via Alice's anchor
+        Assert.assertEquals("forbidden", presentSvc.orderRestock("sBob", "Bob", false, "fixed:n1", "", "minecraft:iron_ingot:0", 16, false, false, "EBF").get("code"));
+
+        // Install aelink card -> order succeeds cleanly via ContractBus & passes actor/op/role/guestOwner!
         bridge.modules.add("aelink");
-        Assert.assertEquals(Boolean.TRUE, presentSvc.getStatus("fixed:n1").get("unlocked"));
-        Map<String, Object> ord = presentSvc.orderRestock("fixed:n1", "b1", "minecraft:iron_ingot:0", 16, false, false, "Alice", "EBF");
+        Assert.assertEquals(Boolean.TRUE, presentSvc.getStatus("s1", "Alice", false, "fixed:n1").get("unlocked"));
+        Map<String, Object> ord = presentSvc.orderRestock("s1", "Alice", false, "fixed:n1", "b1", "minecraft:iron_ingot:0", 16, false, false, "EBF");
         Assert.assertEquals(Boolean.TRUE, ord.get("ok"));
+        Assert.assertEquals("Alice", presentCtx.lastContractPayload.get("actor"));
+        Assert.assertEquals(Boolean.FALSE, presentCtx.lastContractPayload.get("op"));
+        Assert.assertEquals("OWNER", presentCtx.lastContractPayload.get("role"));
     }
 
     @Test
@@ -185,7 +197,7 @@ public final class RtsControlUnitTest {
         @Override public Set<String> probedCapabilities() { return Collections.singleton("ext.rts.sandbox.control"); }
         @Override public List<RtsAnchorInfo> listFixedNodes(int maxRadius) {
             RtsAnchorInfo a = new RtsAnchorInfo();
-            a.anchorId = "fixed:n1"; a.kind = "fixed"; a.ownerExt = "rts"; a.name = "Base";
+            a.anchorId = "fixed:n1"; a.kind = "fixed"; a.ownerExt = "rts"; a.ownerPlayer = "Alice"; a.name = "Base";
             a.tier = 2; a.radius = Math.min(32, maxRadius);
             a.dim = 0; a.x = 0; a.y = 64; a.z = 0;
             a.loaded = true; a.active = true;
@@ -217,11 +229,16 @@ public final class RtsControlUnitTest {
         final File dir;
         final boolean aeAvailable;
         final Logger log = LogManager.getLogger("RtsCtrlTest");
+        Map<?, ?> lastContractPayload;
         MockContext(File dir, boolean aeAvailable) { this.dir = dir; this.aeAvailable = aeAvailable; }
-        @Override public int coreApiVersion() { return 2; }
+        @Override public int coreApiVersion() { return 4; }
         @Override public String extensionId() { return "rts"; }
         @Override public Logger logger() { return log; }
         @Override public File dataDir() { return dir; }
+        @Override public boolean canAccessNetworkByActor(String username, boolean isOp, String role, String guestOwner,
+            String networkId, boolean writeAccess) {
+            return true;
+        }
         @Override public void registerHandler(String action, ExtensionMessageHandler handler) {}
         @Override public void registerBinaryHandler(BinaryMessageHandler handler) {}
         @Override public void publishText(String subTopic, String eventAction, Object payload) {}
@@ -234,6 +251,9 @@ public final class RtsControlUnitTest {
                     return aeAvailable && ("ae.storage.query.v1".equals(contractKey) || "ae.craft.v1".equals(contractKey));
                 }
                 @Override public CompletableFuture<ContractResult> call(String contractKey, Object payload, long timeoutMs) {
+                    if (payload instanceof Map) {
+                        lastContractPayload = (Map<?, ?>) payload;
+                    }
                     return CompletableFuture.completedFuture(ContractResult.ok(Collections.singletonMap("submitted", Boolean.TRUE)));
                 }
                 @Override public ContractResult callOnMainSync(String contractKey, Object payload) {
