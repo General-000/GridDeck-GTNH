@@ -111,10 +111,38 @@ jobs:
           (cd dist-out/release && sha256sum "griddeck-${VERSION}.jar" > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
           cat dist-out/release/SHA256SUMS.txt
 
+      - name: Extract Release Notes from CHANGELOG.md
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("fs");
+            const ver = process.env.VERSION;
+            const md = fs.readFileSync("CHANGELOG.md", "utf8").replace(/\r\n/g, "\n");
+            const esc = ver.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            const headerRe = new RegExp("^## \\[" + esc + "\\][^\\n]*\\n", "m");
+            const hm = headerRe.exec(md);
+            let section = "";
+            if (hm) {
+              const start = hm.index + hm[0].length;
+              const rest = md.slice(start);
+              const endIdx = rest.search(/\n---\n|\n## \[/);
+              section = (endIdx >= 0 ? rest.slice(0, endIdx) : rest).trim();
+            }
+            const sha = fs.readFileSync("dist-out/release/SHA256SUMS.txt", "utf8").trim();
+            let body = section || `Release GridDeck v${ver}`;
+            body += `\n\n### Checksums (SHA-256)\n\`\`\`text\n${sha}\n\`\`\`\n`;
+            fs.writeFileSync("dist-out/release/RELEASE_NOTES.md", body, "utf8");
+          '
+          cat dist-out/release/RELEASE_NOTES.md
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          name: "GridDeck v${{ steps.version.outputs.version }}"
+          body_path: dist-out/release/RELEASE_NOTES.md
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             dist-out/release/griddeck-${{ steps.version.outputs.version }}.jar
