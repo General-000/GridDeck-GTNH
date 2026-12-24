@@ -62,6 +62,12 @@ export default function DashboardPanel({
   });
   const [gtSummary, setGtSummary] = useState<GtSummary>({
     loaded: false,
+    powerLoaded: false,
+    powerFailed: false,
+    powerLastOkAt: 0,
+    machinesLoaded: false,
+    machinesFailed: false,
+    machinesLastOkAt: 0,
     wirelessAvailable: false,
     wirelessEu: '0',
     wirelessDeltaEut: 0,
@@ -95,6 +101,8 @@ export default function DashboardPanel({
   });
   const [alertsSummary, setAlertsSummary] = useState<AlertsSummary>({
     loaded: false,
+    failed: false,
+    lastOkAt: 0,
     unackedCount: 0,
     total: 0,
     recent: []
@@ -319,19 +327,28 @@ export default function DashboardPanel({
                   })
               ]);
               if (!mountedRef.current) return;
+              const nowGt = Date.now();
               if (pRes) {
                 snap.gtPower = parseGtPowerFields(pRes.payload);
               }
-              if (pRes || mRes) {
-                setGtSummary((prev) => ({
-                  ...prev,
-                  loaded: true,
-                  ...(snap.gtPower ?? {}),
-                  ...(mRes ? parseGtMachineCounts(mRes.payload) : {})
-                }));
-              }
+              const parsedMachines = mRes ? parseGtMachineCounts(mRes.payload) : null;
+              setGtSummary((prev) => ({
+                ...prev,
+                loaded: prev.loaded || Boolean(pRes || mRes),
+                powerLoaded: prev.powerLoaded || Boolean(pRes),
+                powerFailed: !pRes,
+                powerLastOkAt: pRes ? nowGt : prev.powerLastOkAt,
+                machinesLoaded: prev.machinesLoaded || Boolean(mRes),
+                machinesFailed: !mRes,
+                machinesLastOkAt: mRes ? nowGt : prev.machinesLastOkAt,
+                ...(snap.gtPower ?? {}),
+                ...(parsedMachines ?? {})
+              }));
             } catch (err) {
               console.warn('[Dashboard] GT telemetry failed:', err);
+              if (mountedRef.current) {
+                setGtSummary((prev) => ({ ...prev, powerFailed: true, machinesFailed: true }));
+              }
               degraded.push('GT');
             }
           })()
@@ -358,10 +375,20 @@ export default function DashboardPanel({
                   : recent.filter((x) => !x.acked).length;
               const total = Math.max(recent.length, Math.round(asNum(p.total, recent.length)));
               if (mountedRef.current) {
-                setAlertsSummary({ loaded: true, unackedCount, total, recent });
+                setAlertsSummary({
+                  loaded: true,
+                  failed: false,
+                  lastOkAt: Date.now(),
+                  unackedCount,
+                  total,
+                  recent
+                });
               }
             } catch (err) {
               console.warn('[Dashboard] ext.alerts.history.list failed:', err);
+              if (mountedRef.current) {
+                setAlertsSummary((prev) => ({ ...prev, failed: true }));
+              }
               degraded.push('Alerts');
             }
           })()
@@ -581,6 +608,8 @@ export default function DashboardPanel({
         const deduped = [parsed, ...prev.recent.filter((a) => a.id !== parsed.id)].slice(0, 6);
         return {
           loaded: true,
+          failed: prev.failed,
+          lastOkAt: prev.lastOkAt || Date.now(),
           unackedCount: srvUnacked !== undefined ? Math.max(0, Math.round(srvUnacked)) : prev.unackedCount + (parsed.acked ? 0 : 1),
           total: prev.total + 1,
           recent: deduped

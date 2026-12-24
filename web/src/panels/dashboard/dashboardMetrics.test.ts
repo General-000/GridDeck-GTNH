@@ -90,6 +90,12 @@ describe('dashboardMetrics pure helpers (M-02a)', () => {
       aeSummary: { networks: 0, networkEntries: [], entries: 0, busyCpus: 0, totalCpus: 0, activeJobs: [] },
       gtSummary: {
         loaded: false,
+        powerLoaded: false,
+        powerFailed: false,
+        powerLastOkAt: 0,
+        machinesLoaded: false,
+        machinesFailed: false,
+        machinesLastOkAt: 0,
         wirelessAvailable: false,
         wirelessEu: '0',
         wirelessDeltaEut: 0,

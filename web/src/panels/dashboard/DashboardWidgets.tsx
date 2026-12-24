@@ -314,6 +314,13 @@ export function DashboardModularWidgetGrid({
           </div>
         );
       }
+      if (!gtSummary.loaded && (gtSummary.powerFailed || gtSummary.machinesFailed)) {
+        return (
+          <div class="gd-kpi-mini muted" style="border-left:3px solid var(--amber)">
+            {tr(lang, 'GT5U 产线与电网遥测暂不可用。', 'GT5U grid and machinery telemetry unavailable.')}
+          </div>
+        );
+      }
       const netLscEut = gtSummary.lscInputEut - gtSummary.lscOutputEut;
       const lscBarColor =
         gtSummary.lscFillPct < 20 ? 'var(--red)' : gtSummary.lscFillPct < 50 ? 'var(--amber)' : 'var(--gt-mv)';
@@ -474,17 +481,35 @@ export function DashboardModularWidgetGrid({
         <div>
           <div class="row" style="justify-content:space-between;margin-bottom:8px">
             <div class="row" style="gap:5px">
-              <span class={`badge ${alertsSummary.unackedCount > 0 ? 'b-err' : 'b-ok'}`}>
-                {alertsSummary.unackedCount > 0
-                  ? isEn
-                    ? `${alertsSummary.unackedCount} Unacked`
-                    : `${alertsSummary.unackedCount} 未确认`
-                  : isEn
-                    ? 'All Clear'
-                    : '全部正常'}
+              <span
+                class={`badge ${
+                  !alertsSummary.loaded || alertsSummary.failed
+                    ? 'b-warn'
+                    : alertsSummary.unackedCount > 0
+                      ? 'b-err'
+                      : 'b-ok'
+                }`}
+              >
+                {!alertsSummary.loaded
+                  ? alertsSummary.failed
+                    ? tr(lang, '暂无数据', 'No Data')
+                    : tr(lang, '加载中', 'Loading')
+                  : alertsSummary.failed
+                    ? tr(lang, '已过期', 'Stale')
+                    : alertsSummary.unackedCount > 0
+                      ? isEn
+                        ? `${alertsSummary.unackedCount} Unacked`
+                        : `${alertsSummary.unackedCount} 未确认`
+                      : isEn
+                        ? 'All Clear'
+                        : '全部正常'}
               </span>
               <span class="muted mono-sm">
-                {isEn ? `Total ${alertsSummary.total}` : `共 ${alertsSummary.total} 条`}
+                {alertsSummary.loaded
+                  ? isEn
+                    ? `Total ${alertsSummary.total}`
+                    : `共 ${alertsSummary.total} 条`
+                  : '—'}
               </span>
             </div>
             <button type="button" class="btn btn-xs" onClick={() => onNavigate?.('alerts')}>
@@ -492,7 +517,23 @@ export function DashboardModularWidgetGrid({
             </button>
           </div>
 
-          {alertsSummary.recent.length === 0 ? (
+          {!alertsSummary.loaded ? (
+            <div class="gd-kpi-mini muted" style="border-left:3px solid var(--amber)">
+              {alertsSummary.failed
+                ? tr(lang, '告警历史遥测暂不可用。', 'Alert history telemetry unavailable.')
+                : tr(lang, '正在获取告警历史…', 'Loading alert history…')}
+            </div>
+          ) : alertsSummary.failed ? (
+            <div class="gd-kpi-mini muted" style="border-left:3px solid var(--amber)">
+              {alertsSummary.lastOkAt > 0
+                ? tr(
+                    lang,
+                    `告警历史读数已过期（最后成功 ${formatTime(alertsSummary.lastOkAt)}）。`,
+                    `Alert history stale (Last OK ${formatTime(alertsSummary.lastOkAt)}).`
+                  )
+                : tr(lang, '告警历史读数已过期。', 'Alert history stale.')}
+            </div>
+          ) : alertsSummary.recent.length === 0 ? (
             <div class="gd-kpi-mini muted" style="border-left:3px solid var(--green)">
               {isEn ? 'No recent alert events. Base telemetry nominal.' : '暂无告警记录，基地运行指标正常。'}
             </div>

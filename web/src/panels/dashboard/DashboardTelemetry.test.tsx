@@ -157,3 +157,135 @@ it('GD-04: marks cached vitals stale on subsequent failure without appending dup
   await vi.waitFor(() => expect(root.textContent).toContain('2/16'));
   expect(root.textContent).not.toContain('已过期');
 });
+
+it.each([false, true])('GD-04: GT and alert status needs fresh data (unavailable = %s)', async (unavailable) => {
+  const extensions = ['gt', 'alerts'].map((id) => ({
+    id,
+    name: id,
+    version: '2.7.1',
+    state: 'ENABLED',
+    panels: [],
+    tierParams: []
+  }));
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const request = vi.spyOn(socket, 'request').mockImplementation(async (type) => {
+    if (type === 'platform.vitals') return { payload: { ...vitals, networks: [] } };
+    if (unavailable) throw new Error('Missing sample ' + type);
+    if (type === 'ext.gt.power.snapshot') return { payload: { wirelessAvailable: false, lscCount: 0 } };
+    if (type === 'ext.gt.machines.list') return { payload: { machines: [], total: 0 } };
+    if (type === 'ext.alerts.history.list') return { payload: { items: [], total: 0, unackedCount: 0 } };
+    throw new Error(type);
+  });
+  await act(async () => {
+    render(
+      <DashboardPanel
+        hello={{ ...hello, extensions }}
+        lang="zh"
+        tierPreset="L3"
+        effectiveParams={{}}
+        prefs={{ ...defaultUiPrefs(), dashboardStyle: 'bento' }}
+        widgets={[]}
+        onChangeWidgets={() => {}}
+      />,
+      root
+    );
+  });
+  await vi.waitFor(() => expect(root.textContent).toContain(unavailable ? '降级 3' : '100 / 200 MB'));
+  expect(request.mock.calls.map(([type]) => type)).toEqual(
+    expect.arrayContaining(['ext.gt.power.snapshot', 'ext.gt.machines.list', 'ext.alerts.history.list'])
+  );
+  const labels = ['GT5U 产线与电网状态正常', '暂无活跃告警事件', '全部正常'];
+  const visible = labels.filter((label) => root.textContent?.includes(label));
+  expect(visible).toEqual(unavailable ? [] : labels);
+});
+
+it('GD-04: partial GT failure (power ok, machines fail) does not claim GT machinery healthy', async () => {
+  const extensions = ['gt', 'alerts'].map((id) => ({
+    id,
+    name: id,
+    version: '2.7.1',
+    state: 'ENABLED',
+    panels: [],
+    tierParams: []
+  }));
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.spyOn(socket, 'request').mockImplementation(async (type) => {
+    if (type === 'platform.vitals') return { payload: { ...vitals, networks: [] } };
+    if (type === 'ext.gt.power.snapshot') return { payload: { wirelessAvailable: false, lscCount: 1, lscFillPct: 80 } };
+    if (type === 'ext.gt.machines.list') throw new Error('Machines poll timeout');
+    if (type === 'ext.alerts.history.list') return { payload: { items: [], total: 0, unackedCount: 0 } };
+    throw new Error(type);
+  });
+  await act(async () => {
+    render(
+      <DashboardPanel
+        hello={{ ...hello, extensions }}
+        lang="zh"
+        tierPreset="L3"
+        effectiveParams={{}}
+        prefs={{ ...defaultUiPrefs(), dashboardStyle: 'bento' }}
+        widgets={[]}
+        onChangeWidgets={() => {}}
+      />,
+      root
+    );
+  });
+  await vi.waitFor(() => expect(root.textContent).toContain('降级 1'));
+  expect(root.textContent).not.toContain('GT5U 产线与电网状态正常');
+  expect(root.textContent).toContain('暂无活跃告警事件');
+  expect(root.textContent).toContain('全部正常');
+});
+
+it('GD-04: marks GT and alerts stale after subsequent poll failure without claiming all clear', async () => {
+  const extensions = ['gt', 'alerts'].map((id) => ({
+    id,
+    name: id,
+    version: '2.7.1',
+    state: 'ENABLED',
+    panels: [],
+    tierParams: []
+  }));
+  let failDownstream = false;
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.spyOn(socket, 'request').mockImplementation(async (type) => {
+    if (type === 'platform.vitals') return { payload: { ...vitals, networks: [] } };
+    if (failDownstream) throw new Error('Transient downstream error ' + type);
+    if (type === 'ext.gt.power.snapshot') return { payload: { wirelessAvailable: false, lscCount: 0 } };
+    if (type === 'ext.gt.machines.list') return { payload: { machines: [], total: 0 } };
+    if (type === 'ext.alerts.history.list') return { payload: { items: [], total: 0, unackedCount: 0 } };
+    throw new Error(type);
+  });
+  await act(async () => {
+    render(
+      <DashboardPanel
+        hello={{ ...hello, extensions }}
+        lang="zh"
+        tierPreset="L3"
+        effectiveParams={{}}
+        prefs={{ ...defaultUiPrefs(), dashboardStyle: 'bento' }}
+        widgets={[]}
+        onChangeWidgets={() => {}}
+      />,
+      root
+    );
+  });
+  await vi.waitFor(() => expect(root.textContent).toContain('GT5U 产线与电网状态正常'));
+  expect(root.textContent).toContain('暂无活跃告警事件');
+  expect(root.textContent).toContain('全部正常');
+
+  failDownstream = true;
+  const refreshBtn = Array.from(root.querySelectorAll('button')).find((b) => b.textContent?.includes('刷新'));
+  expect(refreshBtn).toBeTruthy();
+  await act(async () => { refreshBtn!.click(); });
+  await vi.waitFor(() => expect(root.textContent).toContain('降级 3'));
+  expect(root.textContent).not.toContain('GT5U 产线与电网状态正常');
+  expect(root.textContent).not.toContain('暂无活跃告警事件');
+  expect(root.textContent).not.toContain('全部正常');
+  expect(root.textContent).toContain('已过期');
+
+  failDownstream = false;
+  await act(async () => { refreshBtn!.click(); });
+  await vi.waitFor(() => expect(root.textContent).toContain('GT5U 产线与电网状态正常'));
+  expect(root.textContent).toContain('全部正常');
+  expect(root.textContent).not.toContain('已过期');
+});

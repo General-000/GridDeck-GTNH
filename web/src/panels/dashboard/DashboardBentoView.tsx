@@ -708,6 +708,12 @@ export function DashboardBentoView({
               >
                 {tr(lang, `异常 ${gtSummary.machinesIssue}`, `Issue ${gtSummary.machinesIssue}`)}
               </button>
+            ) : !gtSummary.loaded && (gtSummary.powerFailed || gtSummary.machinesFailed) ? (
+              <span class="badge b-warn">{tr(lang, '暂无数据', 'No Data')}</span>
+            ) : gtSummary.powerFailed || gtSummary.machinesFailed ? (
+              <span class="badge b-warn">{tr(lang, '已降级', 'Degraded')}</span>
+            ) : !gtSummary.loaded ? (
+              <span class="badge">{tr(lang, '加载中', 'Loading')}</span>
             ) : (
               <span class="badge b-ok">
                 {gtSummary.lscCount > 0
@@ -747,7 +753,9 @@ export function DashboardBentoView({
               {t(lang, 'nav.gt')}
             </button>
             <span class="muted mono-sm" style="margin-left:auto;font-size:0.8rem">
-              {tr(lang, `共 ${gtSummary.machinesTotal} 台`, `${gtSummary.machinesTotal} units`)}
+              {gtSummary.machinesLoaded
+                ? tr(lang, `共 ${gtSummary.machinesTotal} 台`, `${gtSummary.machinesTotal} units`)
+                : '—'}
             </span>
           </div>
         </article>
@@ -944,47 +952,137 @@ export function DashboardBentoView({
               </span>
             </div>
 
-            {activeExtIds.has('gt') && (
+            {activeExtIds.has('gt') &&
+              (() => {
+                const gtAnyLoaded = gtSummary.powerLoaded || gtSummary.machinesLoaded;
+                const gtAnyFailed = gtSummary.powerFailed || gtSummary.machinesFailed;
+                const gtBothLoaded = gtSummary.powerLoaded && gtSummary.machinesLoaded;
+                const gtStaleTs =
+                  gtSummary.machinesFailed && gtSummary.machinesLastOkAt > 0
+                    ? gtSummary.machinesLastOkAt
+                    : gtSummary.powerFailed && gtSummary.powerLastOkAt > 0
+                      ? gtSummary.powerLastOkAt
+                      : 0;
+                const gtFresh = gtBothLoaded && !gtAnyFailed;
+                const gtBorder = !gtFresh
+                  ? 'var(--amber)'
+                  : gtSummary.machinesIssue > 0
+                    ? 'var(--red)'
+                    : gtSummary.lscCount > 0 && gtSummary.lscFillPct < 20
+                      ? 'var(--amber)'
+                      : 'var(--green)';
+                const gtBg = !gtFresh
+                  ? 'rgba(240, 173, 56, 0.12)'
+                  : gtSummary.machinesIssue > 0
+                    ? 'rgba(239, 100, 97, 0.13)'
+                    : gtSummary.lscCount > 0 && gtSummary.lscFillPct < 20
+                      ? 'rgba(240, 173, 56, 0.13)'
+                      : 'rgba(61, 214, 140, 0.11)';
+                const gtLabel = !gtAnyLoaded
+                  ? gtAnyFailed
+                    ? tr(lang, 'GT5U 产线与电网遥测暂不可用', 'GT5U Grid & Machinery Telemetry Unavailable')
+                    : tr(lang, '正在获取 GT5U 产线与电网状态…', 'Loading GT5U Grid & Machinery…')
+                  : gtAnyFailed
+                    ? gtStaleTs > 0
+                      ? tr(
+                          lang,
+                          `GT5U 状态读数已过期（最后成功 ${formatTime(gtStaleTs)}）`,
+                          `GT5U Status Stale (Last OK ${formatTime(gtStaleTs)})`
+                        )
+                      : tr(lang, 'GT5U 部分遥测暂不可用', 'GT5U Telemetry Partially Degraded')
+                    : !gtBothLoaded
+                      ? tr(lang, '正在同步 GT5U 产线与电网状态…', 'Syncing GT5U Grid & Machinery…')
+                      : gtSummary.machinesIssue > 0
+                        ? tr(
+                            lang,
+                            `${gtSummary.machinesIssue} 台 GT 机器需要维护`,
+                            `${gtSummary.machinesIssue} GT Units Need Maintenance`
+                          )
+                        : tr(lang, 'GT5U 产线与电网状态正常', 'GT5U Grid & Machinery Healthy');
+                const gtPillCls = !gtFresh
+                  ? 'pill-warn'
+                  : gtSummary.machinesIssue > 0
+                    ? 'pill-err'
+                    : gtSummary.lscCount > 0 && gtSummary.lscFillPct < 20
+                      ? 'pill-warn'
+                      : 'pill-ok';
+                const gtPillText = !gtAnyLoaded
+                  ? gtAnyFailed
+                    ? tr(lang, '暂无数据', 'No Data')
+                    : tr(lang, '加载中', 'Loading')
+                  : gtAnyFailed
+                    ? gtStaleTs > 0
+                      ? tr(lang, '已过期', 'Stale')
+                      : tr(lang, '部分降级', 'Degraded')
+                    : !gtBothLoaded
+                      ? tr(lang, '同步中', 'Syncing')
+                      : tr(lang, `运行 ${gtSummary.machinesRunning}`, `Run ${gtSummary.machinesRunning}`);
+                return (
+                  <div
+                    class="gd-status-strip"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => onNavigate?.(gtSummary.machinesIssue > 0 ? 'gt' : 'power')}
+                    onKeyDown={(e) => onTileKeyDown(e, () => onNavigate?.(gtSummary.machinesIssue > 0 ? 'gt' : 'power'))}
+                    style={`margin-bottom:0;padding:9px 12px;cursor:pointer;border-left:3.5px solid ${gtBorder};background:${gtBg}`}
+                  >
+                    <span class="gd-status-strip-item" style="font-weight:600">
+                      {gtLabel}
+                    </span>
+                    <span class={`gd-pill ${gtPillCls}`}>{gtPillText}</span>
+                  </div>
+                );
+              })()}
+
+            {!activeExtIds.has('alerts') ? (
+              <div
+                class="gd-status-strip"
+                style="margin-bottom:0;padding:9px 12px;border-left:3.5px solid var(--border);background:rgba(148, 163, 184, 0.08)"
+              >
+                <span class="gd-status-strip-item muted" style="font-weight:600">
+                  {tr(lang, '告警中心扩展未启用', 'Alerts Extension Disabled')}
+                </span>
+                <span class="gd-pill">{tr(lang, '未启用', 'Disabled')}</span>
+              </div>
+            ) : !alertsSummary.loaded ? (
               <div
                 class="gd-status-strip"
                 role="button"
                 tabIndex={0}
-                onClick={() => onNavigate?.(gtSummary.machinesIssue > 0 ? 'gt' : 'power')}
-                onKeyDown={(e) => onTileKeyDown(e, () => onNavigate?.(gtSummary.machinesIssue > 0 ? 'gt' : 'power'))}
-                style={`margin-bottom:0;padding:9px 12px;cursor:pointer;border-left:3.5px solid ${
-                  gtSummary.machinesIssue > 0
-                    ? 'var(--red)'
-                    : gtSummary.lscCount > 0 && gtSummary.lscFillPct < 20
-                      ? 'var(--amber)'
-                      : 'var(--green)'
-                };background:${
-                  gtSummary.machinesIssue > 0
-                    ? 'rgba(239, 100, 97, 0.13)'
-                    : gtSummary.lscCount > 0 && gtSummary.lscFillPct < 20
-                      ? 'rgba(240, 173, 56, 0.13)'
-                      : 'rgba(61, 214, 140, 0.11)'
-                }`}
+                onClick={() => onNavigate?.('alerts')}
+                onKeyDown={(e) => onTileKeyDown(e, () => onNavigate?.('alerts'))}
+                style="margin-bottom:0;padding:9px 12px;cursor:pointer;border-left:3.5px solid var(--amber);background:rgba(240, 173, 56, 0.12)"
               >
                 <span class="gd-status-strip-item" style="font-weight:600">
-                  {gtSummary.machinesIssue > 0
-                    ? tr(lang, `${gtSummary.machinesIssue} 台 GT 机器需要维护`, `${gtSummary.machinesIssue} GT Units Need Maintenance`)
-                    : tr(lang, 'GT5U 产线与电网状态正常', 'GT5U Grid & Machinery Healthy')}
+                  {alertsSummary.failed
+                    ? tr(lang, '告警历史遥测暂不可用', 'Alert History Telemetry Unavailable')
+                    : tr(lang, '正在获取告警历史…', 'Loading Alert History…')}
                 </span>
-                <span
-                  class={`gd-pill ${
-                    gtSummary.machinesIssue > 0
-                      ? 'pill-err'
-                      : gtSummary.lscCount > 0 && gtSummary.lscFillPct < 20
-                        ? 'pill-warn'
-                        : 'pill-ok'
-                  }`}
-                >
-                  {tr(lang, `运行 ${gtSummary.machinesRunning}`, `Run ${gtSummary.machinesRunning}`)}
+                <span class="gd-pill pill-warn">
+                  {alertsSummary.failed ? tr(lang, '暂无数据', 'No Data') : tr(lang, '加载中', 'Loading')}
                 </span>
               </div>
-            )}
-
-            {alertsSummary.recent.length === 0 ? (
+            ) : alertsSummary.failed ? (
+              <div
+                class="gd-status-strip"
+                role="button"
+                tabIndex={0}
+                onClick={() => onNavigate?.('alerts')}
+                onKeyDown={(e) => onTileKeyDown(e, () => onNavigate?.('alerts'))}
+                style="margin-bottom:0;padding:9px 12px;cursor:pointer;border-left:3.5px solid var(--amber);background:rgba(240, 173, 56, 0.12)"
+              >
+                <span class="gd-status-strip-item" style="font-weight:600">
+                  {alertsSummary.lastOkAt > 0
+                    ? tr(
+                        lang,
+                        `告警历史读数已过期（最后成功 ${formatTime(alertsSummary.lastOkAt)}）`,
+                        `Alert History Stale (Last OK ${formatTime(alertsSummary.lastOkAt)})`
+                      )
+                    : tr(lang, '告警历史读数已过期', 'Alert History Stale')}
+                </span>
+                <span class="gd-pill pill-warn">{tr(lang, '已过期', 'Stale')}</span>
+              </div>
+            ) : alertsSummary.recent.length === 0 ? (
               <div
                 class="gd-status-strip"
                 style="margin-bottom:0;padding:9px 12px;border-left:3.5px solid var(--green);background:rgba(61, 214, 140, 0.1)"

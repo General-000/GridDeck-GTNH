@@ -70,6 +70,12 @@ export interface AeSummary {
 
 export interface GtSummary {
   loaded: boolean;
+  powerLoaded: boolean;
+  powerFailed: boolean;
+  powerLastOkAt: number;
+  machinesLoaded: boolean;
+  machinesFailed: boolean;
+  machinesLastOkAt: number;
   wirelessAvailable: boolean;
   wirelessEu: string;
   wirelessDeltaEut: number;
@@ -115,6 +121,8 @@ export interface DashboardAlertItem {
 
 export interface AlertsSummary {
   loaded: boolean;
+  failed: boolean;
+  lastOkAt: number;
   unackedCount: number;
   total: number;
   recent: DashboardAlertItem[];
@@ -489,7 +497,9 @@ export function deriveDashboardMetrics(input: {
         ? formatBigEu(gtSummary.wirelessEu, 'EU')
         : gtSummary.lscCount > 0
           ? `LSC ${gtSummary.lscFillPct.toFixed(1)}%`
-          : `${gtSummary.machinesTotal} ${isEn ? 'Units' : '台机器'}`;
+          : gtSummary.machinesLoaded
+            ? `${gtSummary.machinesTotal} ${isEn ? 'Units' : '台机器'}`
+            : '—';
 
   const questPct =
     questSummary.total > 0 ? Math.min(100, Math.round((questSummary.completed / questSummary.total) * 100)) : 0;

@@ -256,9 +256,21 @@ export function DashboardClassicView({
           </div>
           <div class="gd-gauge-sub">
             {activeExtIds.has('gt')
-              ? isEn
-                ? `Run ${gtSummary.machinesRunning} · Issue ${gtSummary.machinesIssue}${gtHasWireless && gtSummary.lscCount > 0 ? ` · LSC ${gtSummary.lscFillPct.toFixed(0)}%` : ''}`
-                : `运行 ${gtSummary.machinesRunning} · 异常 ${gtSummary.machinesIssue}${gtHasWireless && gtSummary.lscCount > 0 ? ` · LSC ${gtSummary.lscFillPct.toFixed(0)}%` : ''}`
+              ? !gtSummary.loaded && (gtSummary.powerFailed || gtSummary.machinesFailed)
+                ? tr(lang, 'GT 遥测读取失败', 'GT telemetry failed')
+                : !gtSummary.loaded
+                  ? tr(lang, '正在读取 GT 遥测…', 'Loading GT telemetry…')
+                  : `${
+                      gtSummary.machinesLoaded
+                        ? isEn
+                          ? `Run ${gtSummary.machinesRunning} · Issue ${gtSummary.machinesIssue}`
+                          : `运行 ${gtSummary.machinesRunning} · 异常 ${gtSummary.machinesIssue}`
+                        : tr(lang, '机器状态暂不可用', 'Machines unavailable')
+                    }${gtHasWireless && gtSummary.lscCount > 0 ? ` · LSC ${gtSummary.lscFillPct.toFixed(0)}%` : ''}${
+                      gtSummary.powerFailed || gtSummary.machinesFailed
+                        ? tr(lang, ' · 已降级', ' · Degraded')
+                        : ''
+                    }`
               : isEn
                 ? 'GT5U extension offline'
                 : 'GT5U 扩展未启用'}
@@ -369,7 +381,13 @@ export function DashboardClassicView({
         <div
           role="button"
           tabIndex={0}
-          class={`gd-gauge-tile ${alertsSummary.unackedCount > 0 ? 'tier-err' : 'tier-ok'}`}
+          class={`gd-gauge-tile ${
+            alertsSummary.unackedCount > 0
+              ? 'tier-err'
+              : activeExtIds.has('alerts') && alertsSummary.failed
+                ? 'tier-warn'
+                : 'tier-ok'
+          }`}
           title={
             alertsSummary.unackedCount > 0
               ? isEn
@@ -414,9 +432,15 @@ export function DashboardClassicView({
             )}
           </div>
           <div class="gd-gauge-sub">
-            {isEn
-              ? `Alerts ${alertsSummary.unackedCount} · Online ${playersSummary.onlineCount}${playersSummary.maxPlayers > 0 ? `/${playersSummary.maxPlayers}` : ''}`
-              : `活跃告警 ${alertsSummary.unackedCount} · 在线玩家 ${playersSummary.onlineCount}${playersSummary.maxPlayers > 0 ? `/${playersSummary.maxPlayers}` : ''}`}
+            {activeExtIds.has('alerts') && !alertsSummary.loaded && alertsSummary.failed
+              ? tr(
+                  lang,
+                  `告警遥测暂不可用 · 在线玩家 ${playersSummary.onlineCount}${playersSummary.maxPlayers > 0 ? `/${playersSummary.maxPlayers}` : ''}`,
+                  `Alerts unavailable · Online ${playersSummary.onlineCount}${playersSummary.maxPlayers > 0 ? `/${playersSummary.maxPlayers}` : ''}`
+                )
+              : isEn
+                ? `Alerts ${alertsSummary.unackedCount}${alertsSummary.failed ? ' (stale)' : ''} · Online ${playersSummary.onlineCount}${playersSummary.maxPlayers > 0 ? `/${playersSummary.maxPlayers}` : ''}`
+                : `活跃告警 ${alertsSummary.unackedCount}${alertsSummary.failed ? ' (已过期)' : ''} · 在线玩家 ${playersSummary.onlineCount}${playersSummary.maxPlayers > 0 ? `/${playersSummary.maxPlayers}` : ''}`}
           </div>
         </div>
       </div>
