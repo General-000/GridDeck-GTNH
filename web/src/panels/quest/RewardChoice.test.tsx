@@ -18,18 +18,26 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it.each([false, true])('keeps the second reward when claiming (switch networks = %s)', async (change) => {
+it.each([
+  { change: false, failRefresh: false },
+  { change: true, failRefresh: false },
+  { change: true, failRefresh: true }
+])('reward selection (switch = $change, refresh failed = $failRefresh)', async ({ change, failRefresh }) => {
   document.body.appendChild(root);
   const quest = { questId: 'q1', title: 'Delivery', state: 'UNCLAIMED', x: 24, y: 24 };
   const rewards = [{ rewardIndex: 0, type: 'choice', choices: [
     { key: 'iron', displayName: 'Iron' }, { key: 'gold', displayName: 'Gold' }
   ] }];
+  let detailCalls = 0;
   const request = vi.spyOn(socket, 'request').mockImplementation(async (type) => {
     switch (type) {
       case 'ext.ae.networks.list': return { payload: { networks: [{ bridgeId: 'A' }, { bridgeId: 'B' }] } };
       case 'ext.quest.lines.list': return { payload: { lines: [{ lineId: 'line1', title: 'Test' }] } };
       case 'ext.quest.line.graph': return { payload: { nodes: [quest] } };
-      case 'ext.quest.detail': return { payload: { ...quest, rewards, canClaimToAe: true } };
+      case 'ext.quest.detail':
+        detailCalls++;
+        if (failRefresh && detailCalls === 2) throw new Error('B detail unavailable');
+        return { payload: { ...quest, rewards, canClaimToAe: true } };
       case 'ext.quest.claim': return { payload: { ok: true } };
       default: throw new Error('Unexpected request ' + type);
     }
@@ -54,6 +62,18 @@ it.each([false, true])('keeps the second reward when claiming (switch networks =
       menu.dispatchEvent(new Event('change', { bubbles: true }));
     });
     await vi.waitFor(() => expect(request.mock.calls.filter(([type]) => type === 'ext.quest.detail')).toHaveLength(2));
+  }
+  if (failRefresh) {
+    await vi.waitFor(() => expect(root.textContent).toContain('B detail unavailable'));
+    const oldButton = Array.from(root.querySelectorAll('button')).find((b) => b.textContent === 'Claim to AE Network');
+    if (oldButton && !oldButton.disabled) {
+      await act(async () => {
+        oldButton.click();
+      });
+    }
+    const claims = request.mock.calls.filter(([type]) => type === 'ext.quest.claim');
+    expect(claims, 'Stale details from A cannot authorize a claim on B').toEqual([]);
+    return;
   }
   const claim = Array.from(root.querySelectorAll('button')).find((b) => b.textContent === 'Claim to AE Network');
   expect(claim?.disabled).toBe(false);

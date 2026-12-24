@@ -888,6 +888,8 @@ export default function QuestbookPanel({
   // Right fixed detail sidebar
   const [selectedQuestId, setSelectedQuestId] = useState('');
   const [detail, setDetail] = useState<QuestDetailData | null>(null);
+  const [detailContext, setDetailContext] = useState<{ questId: string; bridgeId: string } | null>(null);
+  const [detailError, setDetailError] = useState('');
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [chainPrereqs, setChainPrereqs] = useState(false);
   const [choiceSelectionQuestId, setChoiceSelectionQuestId] = useState('');
@@ -1022,18 +1024,23 @@ export default function QuestbookPanel({
 
   async function loadDetail(questId: string, targetBridge = bridgeId) {
     const seq = ++detailReqSeqRef.current;
+    const normalizedBridge = targetBridge || '';
     if (!questId) {
       setDetail(null);
+      setDetailContext(null);
+      setDetailError('');
       setChoiceSelectionQuestId('');
       setChoiceSelections({});
       setInvalidChoiceGroups({});
       return;
     }
     setLoadingDetail(true);
+    setDetailContext(null);
+    setDetailError('');
     try {
       const res = await socket.request(
         'ext.quest.detail',
-        { payload: { questId, bridgeId: targetBridge || undefined } },
+        { payload: { questId, bridgeId: normalizedBridge || undefined } },
         10000
       );
       if (seq !== detailReqSeqRef.current) return;
@@ -1046,12 +1053,17 @@ export default function QuestbookPanel({
         parsed
       );
       setDetail(parsed);
+      setDetailContext({ questId: parsed.questId, bridgeId: normalizedBridge });
+      setDetailError('');
       setChoiceSelectionQuestId(parsed.questId);
       setChoiceSelections(reconciled.selections);
       setInvalidChoiceGroups(reconciled.invalidGroups);
     } catch (e) {
       if (seq === detailReqSeqRef.current) {
-        setErr((e as Error).message);
+        const msg = (e as Error).message || String(e);
+        setDetailContext(null);
+        setDetailError(msg);
+        setErr(msg);
       }
     } finally {
       if (seq === detailReqSeqRef.current) {
@@ -1320,8 +1332,18 @@ export default function QuestbookPanel({
     setSelectedQuestId(node.questId);
   }
 
+  const isDetailActionable = Boolean(
+    detail &&
+      !loadingDetail &&
+      !detailError &&
+      detailContext !== null &&
+      detail.questId === selectedQuestId &&
+      detailContext.questId === selectedQuestId &&
+      detailContext.bridgeId === (bridgeId || '')
+  );
+
   async function handleSubmitTask(taskIndex: number, isCheckbox = false) {
-    if (!canMutate || !detail || loadingDetail || detail.questId !== selectedQuestId || submittingTask !== null) return;
+    if (!canMutate || !isDetailActionable || !detail || submittingTask !== null) return;
     setSubmittingTask(taskIndex);
     setErr('');
     try {
@@ -1374,9 +1396,8 @@ export default function QuestbookPanel({
   async function handleClaimToAe() {
     if (
       !canMutate ||
+      !isDetailActionable ||
       !detail ||
-      loadingDetail ||
-      detail.questId !== selectedQuestId ||
       !detail.canClaimToAe ||
       hasMissingChoiceSelection ||
       claiming
@@ -2534,6 +2555,7 @@ export default function QuestbookPanel({
                                 style="background:linear-gradient(180deg,#15803d,#166534);border-color:var(--green);color:#f0fdf4;flex-shrink:0"
                                 disabled={
                                   browsingMode ||
+                                  !isDetailActionable ||
                                   task.completed ||
                                   submittingTask !== null ||
                                   (!chainPrereqs && detail.status === 'LOCKED')
@@ -2641,6 +2663,7 @@ export default function QuestbookPanel({
                                   class="btn btn-xs primary"
                                   disabled={
                                     browsingMode ||
+                                    !isDetailActionable ||
                                     task.completed ||
                                     !task.canSubmitFromAe ||
                                     submittingTask !== null ||
@@ -2839,8 +2862,7 @@ export default function QuestbookPanel({
                     style="width:100%"
                     disabled={
                       browsingMode ||
-                      loadingDetail ||
-                      detail.questId !== selectedQuestId ||
+                      !isDetailActionable ||
                       !detail.canClaimToAe ||
                       detail.status !== 'UNCLAIMED' ||
                       hasMissingChoiceSelection ||
