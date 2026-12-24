@@ -12,7 +12,15 @@ import {
   setBrowserNotifyEnabled
 } from '../notify';
 import { asArr, asBool, asNum, asRec, asStr, safeId } from '../parse';
-import { applyThemeToDocument, DEFAULT_CUSTOM_COLORS, defaultUiPrefs, sanitizeUiPrefs } from '../uiPrefs';
+import {
+  applyThemeToDocument,
+  applyThemeWithStylePack,
+  DEFAULT_CUSTOM_COLORS,
+  defaultUiPrefs,
+  sanitizeUiPrefs,
+  THEME_PRESETS,
+  ThemePresetId
+} from '../uiPrefs';
 
 describe('parse.ts utilities', () => {
   it('narrows objects and arrays safely', () => {
@@ -115,7 +123,7 @@ describe('uiPrefs.ts sanitization and document syncing', () => {
     expect(clean.lang).toBe('en');
     expect(clean.theme).toBe(def.theme);
     expect(clean.surfaceStyle).toBe('industrial');
-    expect(clean.borderRadius).toBe(12);
+    expect(clean.borderRadius).toBe(20);
     expect(clean.fontSize).toBe(12.5);
     expect(clean.customFontName).not.toContain(';');
     expect(clean.customFontName).not.toContain('{');
@@ -126,18 +134,134 @@ describe('uiPrefs.ts sanitization and document syncing', () => {
     expect(clean.dashboardWidgets).toEqual([{ id: 'w1', type: 'vitals', span: 2 }]);
   });
 
-  it('syncs document lang and title in applyThemeToDocument', () => {
+  it('accepts all 16 built-in themes (10 classic + 6 studio) and custom in sanitizeUiPrefs', () => {
+    expect(THEME_PRESETS.length).toBe(16);
+    expect(THEME_PRESETS.filter((p) => p.category === 'studio').length).toBe(6);
+
+    const allThemeIds: ThemePresetId[] = [...THEME_PRESETS.map((p) => p.id), 'custom'];
+    for (const id of allThemeIds) {
+      const sanitized = sanitizeUiPrefs({ theme: id });
+      expect(sanitized.theme).toBe(id);
+    }
+  });
+
+  it('validates new layout/dashboard/backdrop/glass fields and safely falls back on invalid values', () => {
+    const def = defaultUiPrefs();
+    expect(def.navLayout).toBe('classic');
+    expect(def.dashboardStyle).toBe('classic');
+    expect(def.aiCopilotOpen).toBe(false);
+    expect(def.glassBackdrop).toBe('auto');
+
+    const invalid = sanitizeUiPrefs({
+      navLayout: 'sidebar-evil',
+      dashboardStyle: 'masonry',
+      glassBackdrop: 'url(https://evil.invalid)',
+      surfaceStyle: 'chrome',
+      aiCopilotOpen: 'yes',
+      borderRadius: -5
+    });
+    expect(invalid.navLayout).toBe('classic');
+    expect(invalid.dashboardStyle).toBe('classic');
+    expect(invalid.glassBackdrop).toBe('auto');
+    expect(invalid.surfaceStyle).toBe('soft');
+    expect(invalid.aiCopilotOpen).toBe(true);
+    expect(invalid.borderRadius).toBe(0);
+
+    const valid = sanitizeUiPrefs({
+      theme: 'studio-glass-cobalt',
+      navLayout: 'floating_dock',
+      dashboardStyle: 'bento',
+      glassBackdrop: 'studio-warm',
+      surfaceStyle: 'glass',
+      aiCopilotOpen: true,
+      borderRadius: 16
+    });
+    expect(valid.theme).toBe('studio-glass-cobalt');
+    expect(valid.navLayout).toBe('floating_dock');
+    expect(valid.dashboardStyle).toBe('bento');
+    expect(valid.glassBackdrop).toBe('studio-warm');
+    expect(valid.surfaceStyle).toBe('glass');
+    expect(valid.aiCopilotOpen).toBe(true);
+    expect(valid.borderRadius).toBe(16);
+  });
+
+  it('applies Studio style pack defaults when applyLayoutDefaults=true, preserves layout when false, and restores classic cleanly', () => {
+    const base = defaultUiPrefs();
+
+    // Industrial Smart Hub enables topnav, soft, radius 12, bento, copilot true, clean backdrop
+    const hub = applyThemeWithStylePack(base, 'studio-industrial-light', true);
+    expect(hub.theme).toBe('studio-industrial-light');
+    expect(hub.navLayout).toBe('topnav');
+    expect(hub.surfaceStyle).toBe('soft');
+    expect(hub.borderRadius).toBe(12);
+    expect(hub.dashboardStyle).toBe('bento');
+    expect(hub.aiCopilotOpen).toBe(true);
+    expect(hub.glassBackdrop).toBe('clean');
+
+    // Cobalt Dock enables floating_dock, glass, radius 16, bento, ambient-dark
+    const cobalt = applyThemeWithStylePack(hub, 'studio-glass-cobalt', true);
+    expect(cobalt.theme).toBe('studio-glass-cobalt');
+    expect(cobalt.navLayout).toBe('floating_dock');
+    expect(cobalt.surfaceStyle).toBe('glass');
+    expect(cobalt.borderRadius).toBe(16);
+    expect(cobalt.dashboardStyle).toBe('bento');
+    expect(cobalt.aiCopilotOpen).toBe(false);
+    expect(cobalt.glassBackdrop).toBe('ambient-dark');
+
+    // applyLayoutDefaults=false only swaps theme and keeps existing layout/surface/radius/dashboard/copilot/backdrop
+    const keepLayout = applyThemeWithStylePack(cobalt, 'studio-aurora-ai', false);
+    expect(keepLayout.theme).toBe('studio-aurora-ai');
+    expect(keepLayout.navLayout).toBe('floating_dock');
+    expect(keepLayout.surfaceStyle).toBe('glass');
+    expect(keepLayout.borderRadius).toBe(16);
+    expect(keepLayout.dashboardStyle).toBe('bento');
+    expect(keepLayout.glassBackdrop).toBe('ambient-dark');
+
+    // Switching back to a classic GTNH preset with applyLayoutDefaults=true cleanly restores classic defaults
+    const restoredClassic = applyThemeWithStylePack(hub, 'gtnh-soft-slate', true);
+    expect(restoredClassic.theme).toBe('gtnh-soft-slate');
+    expect(restoredClassic.navLayout).toBe('classic');
+    expect(restoredClassic.surfaceStyle).toBe('soft');
+    expect(restoredClassic.borderRadius).toBe(4);
+    expect(restoredClassic.dashboardStyle).toBe('classic');
+    expect(restoredClassic.aiCopilotOpen).toBe(false);
+    expect(restoredClassic.glassBackdrop).toBe('auto');
+  });
+
+  it('syncs document lang, title, data-nav-layout, data-studio, data-scheme, and resolved data-backdrop in applyThemeToDocument', () => {
     const enPrefs = sanitizeUiPrefs({ lang: 'en', theme: 'gtnh-daylight' });
     applyThemeToDocument(enPrefs);
     expect(document.documentElement.lang).toBe('en');
     expect(document.title).toBe('GridDeck — GTNH 2.9.0 Command Platform');
     expect(document.documentElement.getAttribute('data-scheme')).toBe('light');
+    expect(document.documentElement.getAttribute('data-studio')).toBe('0');
+    expect(document.documentElement.getAttribute('data-nav-layout')).toBe('classic');
+    expect(document.documentElement.getAttribute('data-backdrop')).toBe('none');
 
     const zhPrefs = sanitizeUiPrefs({ lang: 'zh', theme: 'gtnh-soft-slate' });
     applyThemeToDocument(zhPrefs);
     expect(document.documentElement.lang).toBe('zh-CN');
     expect(document.title).toBe('GridDeck 网格中枢 — GTNH 2.9.0 指挥平台');
     expect(document.documentElement.getAttribute('data-scheme')).toBe('dark');
+    expect(document.documentElement.getAttribute('data-studio')).toBe('0');
+
+    // Studio Light theme resolves data-scheme="light", data-studio="1", data-backdrop="aurora-grid"
+    const aurora = applyThemeWithStylePack(defaultUiPrefs(), 'studio-aurora-ai', true);
+    applyThemeToDocument(aurora);
+    expect(document.documentElement.getAttribute('data-scheme')).toBe('light');
+    expect(document.documentElement.getAttribute('data-studio')).toBe('1');
+    expect(document.documentElement.getAttribute('data-nav-layout')).toBe('topnav');
+    expect(document.documentElement.getAttribute('data-backdrop')).toBe('aurora-grid');
+    expect(document.documentElement.style.getPropertyValue('--radius-md')).toBe('14px');
+
+    // Studio Warm Glass resolves data-scheme="dark", data-surface="glass", data-backdrop="studio-warm"
+    const warmGlass = applyThemeWithStylePack(defaultUiPrefs(), 'studio-glass-warm', true);
+    applyThemeToDocument(warmGlass);
+    expect(document.documentElement.getAttribute('data-scheme')).toBe('dark');
+    expect(document.documentElement.getAttribute('data-studio')).toBe('1');
+    expect(document.documentElement.getAttribute('data-surface')).toBe('glass');
+    expect(document.documentElement.getAttribute('data-backdrop')).toBe('studio-warm');
+    expect(document.documentElement.style.getPropertyValue('--radius-md')).toBe('16px');
   });
 });
 

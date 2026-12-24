@@ -1,9 +1,42 @@
 # Changelog
 
 > **TL;DR（最近 3 版速览）**
-> - **`v2.6.0`**：全栈生产级安全与工程大升级——上线**永久严格多人隔离模型**（非可伪造 `guest:<owner>:<alias>` + 声明式 `AccessMode` + 全站无主资源默认仅 OP + 个人 AI 密钥无落盘服务端透传代理）、**反代/SSRF/SecretVault 纵深加固**、**Core API `v4` 与共享 `core.util.*` 工具集**（`LoadedChunkTeScanner` 跨维度非 Tick TE 公平扫描、`AtomicJsonStore` 原子落盘、`OutboundUrlGuard` DNS SSRF 防护）、**TypeScript 零 `any` 严格校验 + Vitest 前端测试套件**、**Gradle `buildWebSpa` 自动构建与发布流水线**及完整双语运维/SPI 文档。
+> - **`v2.7.0`**：上线 **全新 UI 视觉风格工作室**——新增 **6 套现代参考级视觉风格包**（哑光炭黑监控台 / 暗夜黑曜石 SaaS / 空间毛玻璃·暖橙 / 空间毛玻璃·钴蓝悬浮 / 浅色工业智能中枢 / 紫白轻盈 AI 工作台）、**3 种可混搭导航布局**（经典侧栏 / 顶部双行导航 / 左侧悬浮胶囊 Dock）、**纯 SVG Bento 视觉驾驶舱**与**可折叠右侧 AI 工业副驾驶**，同时 **100% 完整保留全部 10 套经典主题、经典侧栏与经典仪表盘卡片**并支持一键恢复经典外观。
+> - **`v2.6.0`**：全栈生产级安全与工程大升级——上线**永久严格多人隔离模型**（非可伪造 `guest:<owner>:<alias>` + 声明式 `AccessMode` + 全站无主资源默认仅 OP + 个人 AI 密钥无落盘服务端透传代理）、**反代/SSRF/SecretVault 纵深加固**、**Core API `v4` 与共享 `core.util.*` 工具集**、**TypeScript 零 `any` 严格校验 + Vitest 前端测试套件**与全自动构建发布流水线。
 > - **`v2.5.1 (Beta)`**：彻底打通 `compat.serverOnlyMode = true` 纯服务端模式下的 **AE2 无方块自动电网发现**与 **3D RTS 沙盘虚拟坐标锚点**；落盘 20 条实机反射桥与 14 个拓展模组兼容矩阵。
-> - **`v2.5.0 (Beta)`**：上线 **Wave A–D 可选社区拓展生态全家桶（8 个零硬依赖扩展、覆盖 14 个大型/中大型 GTNH 拓展模组）**——装了自动激活、没装自动休眠隐藏，零影响纯原版 GTNH 2.9.0。
+
+---
+
+## [2.7.0] - 2026-12-24 (全新视觉风格工作室 · 6 套现代风格包 · 3 种导航布局 · 纯 SVG Bento 驾驶舱 · 右侧 AI 副驾驶 · 100% 保留经典 UI)
+
+### Added — UI Studio & 6 Curated Reference Visual Style Packs
+- **全新视觉风格工作室 (`web/src/core/uiPrefs.ts` + `web/src/styles.css` + `SettingsPanel.tsx`)**：
+  - 在 **100% 完整保留全部 10 套原有经典主题 (`gtnh-*`)、自定义调色盘、经典侧栏与经典仪表盘卡片** 的前提下，新增 **6 套现代参考级视觉风格包**，均支持 **「一键应用整套风格（含推荐布局/材质/背景）」** 与 **「仅换配色」**，并提供一键 **「恢复经典 GridDeck 外观」** 复位入口：
+    1. **哑光炭黑监控台 (`studio-charcoal`)**：深炭黑低边框卡片、极细大字号 KPI、琥珀/青色高反差（默认搭配经典侧栏 + Bento 驾驶舱）。
+    2. **暗夜黑曜石 SaaS (`studio-obsidian`)**：深蓝黑氛围光背景、顶边高光卡片与靛蓝高亮（默认搭配顶部双行导航 + Bento 驾驶舱）。
+    3. **空间毛玻璃·暖橙 (`studio-glass-warm`)**：纯 CSS 暖焦糖/珊瑚光晕背景 + `glass` 空间毛玻璃材质与高光描边（默认搭配顶部导航 + Bento 驾驶舱）。
+    4. **空间毛玻璃·钴蓝悬浮 (`studio-glass-cobalt`)**：深海钴蓝氛围背景 + 空间毛玻璃 + **左侧悬浮圆角胶囊 Dock**（点击分组图标展开防裁切高对比毛玻璃子菜单弹窗）。
+    5. **浅色工业智能中枢 (`studio-industrial-light`)**：纯白立体轻盈卡片 + 内联等距工业底座线框 Banner + **默认展开右侧 AI 工业副驾驶**。
+    6. **紫白轻盈 AI 工作台 (`studio-aurora-ai`)**：淡紫极光氛围背景 + 紫罗兰渐变高亮按钮与分段控件（默认搭配顶部导航 + Bento 驾驶舱）。
+  - **严格离线零外部依赖**：全部氛围光背景、空间毛玻璃（`backdrop-filter` 严格限定在容器与卡片层，不作用于大表行以保持 60 FPS 流畅滚动）与圆角令牌（支持 `0px–20px` 连续调节）均由纯 CSS 驱动，零外部 CDN / 字体 / 图片请求，完整保留离线严格 CSP。
+
+### Added — 3 Switchable Navigation Layouts & Right AI Industrial Copilot
+- **3 种自由混搭导航布局 (`web/src/App.tsx`)**：
+  - **`classic`（经典侧栏）**：原有 212px 工业侧栏与折叠/简洁模式 100% 保留。
+  - **`topnav`（顶部双行导航）**：第一行 6 大主分组药丸 Tab + 网络/状态/AI 副驾/快捷菜单，第二行当前分组上下文子导航药丸。
+  - **`floating_dock`（左侧悬浮胶囊 Dock）**：仿空间计算悬浮圆角图标栏，点击分组弹出高对比毛玻璃子菜单，支持宽屏无侧栏沉浸式指挥。
+- **右侧可折叠 AI 工业副驾驶 (`web/src/shell/AiCopilotDrawer.tsx`)**：
+  - 顶栏与悬浮 Dock 均提供一键展开/收起入口；**按需动态懒加载**（关闭时不挂载、不加载模块、零额外轮询），宽屏下与主工作区左右并排自适应，窄屏自动切换为带模糊遮罩的抽屉浮层。
+  - 内置基地综合健康度半圆仪表盘（打开时按需拉取一次 `ext.ai.briefing` 并支持手动刷新）、4 个一键工业诊断芯片（全服健康体检 / 查异常 GT 机器 / 查 AE 合成堵塞 / 分析电网供需）与内联对话流，自动复用 `v2.6.0` 的服务端共享 AI 或个人临时密钥无落盘代理。
+
+### Added — Pure-SVG Bento Visual Cockpit & Responsive Polish
+- **纯 SVG Bento 视觉驾驶舱 (`web/src/components/BentoCharts.tsx` + `DashboardPanel.tsx`)**：
+  - 零第三方图表库，新增 6 个主题自适应纯 SVG 组件：`AreaSparkline`（单调三次贝塞尔面积曲线 + 悬停数值浮层）、`CapsuleBarChart`（圆角胶囊柱状图，支持堆叠）、`SemiGauge`（半圆仪表盘）、`RingDonut`（环形占比甜甜圈）、`MilestoneTrack`（分段进度轨道）与 `<3 KB` 内联 `IsometricFactoryHero`。
+  - 仪表盘顶栏支持在 **`Bento 驾驶舱`** 与 **`经典卡片`** 之间一键无损切换；复用 6 秒增量遥测在浏览器内存滚动累计 16 点历史趋势，零额外服务端 RPC。
+- **快捷偏好菜单与宽屏体验优化**：
+  - 顶栏右上角齿轮弹出面板升级为支持 6 套风格包一键切换、10 套经典主题色块快选、导航布局 / 仪表盘风格 / 表面材质快速切换与一键恢复经典外观。
+  - 解除 `.gd-content` 旧版 `1560px` 左对齐宽度上限改为全宽自适应，修复 1920px+ 宽屏顶部导航模式下右侧留白问题；窄屏顶栏按钮全面防折行。
+- **前端单元测试补充 (`web/src/core/__tests__/utils.test.ts`)**：新增 3 项风格包 / 布局 / 经典还原持久化与校验测试（前端 Vitest 总计 **24/24 通过**）。
 
 ---
 

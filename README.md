@@ -14,7 +14,7 @@
 [![Zero Mixin](https://img.shields.io/badge/%E9%9B%B6%20Mixin-%E5%8D%95%E5%8C%85%E5%8F%8C%E7%AB%AF%2F%E7%BA%AF%E6%9C%8D%E5%8A%A1%E7%AB%AF-f59e0b?style=flat-square)](#-核心架构)
 
 > **核心理念**：主体只是稳定的微内核平台，所有业务能力均以零耦合扩展热插拔运行。  
-> **纯 GTNH 2.9.0 原版零干扰 + 可选社区拓展「装即启用、缺即休眠隐藏」** · 零 Mixin · 零外部 CDN · 内置预压缩 PWA 前端 · 单端口 HTTP + WebSocket 双帧复用 · `v2.6.0` 永久严格多人隔离
+> **纯 GTNH 2.9.0 原版零干扰 + 可选社区拓展「装即启用、缺即休眠隐藏」** · 零 Mixin · 零外部 CDN · 内置预压缩 PWA 前端 · 单端口 HTTP + WebSocket 双帧复用 · **`v2.7.0` 全新视觉风格工作室（6 套现代风格 + 10 套经典保留 + 3 种导航布局 + Bento 驾驶舱 + AI 副驾驶）** · 永久严格多人隔离
 
 [快速安装](#-快速上手) · [内置扩展](#-全站-12-大内置扩展与功能矩阵) · [可选社区拓展](#-可选社区拓展生态装了自动启用没装自动休眠隐藏) · [安全与隔离模型](#-永久严格隔离与安全模型op--owner--guest) · [命令手册](#-游戏内命令) · [反向代理部署](docs/DEPLOYMENT_REVERSE_PROXY.md) · [排障手册](docs/TROUBLESHOOTING.md) · [扩展 SPI](docs/EXTENSION_SPI.md) · [文档中心](docs/README.md) · [更新日志](CHANGELOG.md)
 
@@ -36,7 +36,7 @@
 
 ### 实测兼容矩阵
 
-当前 `v2.6.0` 版本（Core API `v4` · 协议 `1.3`）面向以下 **GTNH 2.9.0** 环境完成字节码与实机测试（其他版本暂未实测，若降级可在「管理控制台 → 状态」查看反射桥自检报告）：
+当前 `v2.7.0` 版本（Core API `v4` · 协议 `1.3`）面向以下 **GTNH 2.9.0** 环境完成字节码与实机测试（其他版本暂未实测，若降级可在「管理控制台 → 状态」查看反射桥自检报告）：
 
 | 组件 | 实测版本 / 说明 |
 |---|---|
@@ -51,7 +51,7 @@
 ### 两种部署方式（双端完整模式 vs 服务端 Only 模式）
 
 1. **双端完整模式（默认，`compat.serverOnlyMode = false`）**：
-   - 将 `griddeck-2.6.0.jar` 放入服务端与客户端 `mods/`，解锁全部功能（含 32×32 像素物品图标、`zh_CN` 自动回传、游戏内 `ae_bridge` / `rts_node` 实体方块与实验性载具实体）。
+   - 将 `griddeck-2.7.0.jar` 放入服务端与客户端 `mods/`，解锁全部功能（含 32×32 像素物品图标、`zh_CN` 自动回传、游戏内 `ae_bridge` / `rts_node` 实体方块与实验性载具实体）。
 2. **服务端 Only 模式（允许无 Mod 原版客户端直接进服）**：
    - 仅将 JAR 放入服务端 `mods/`，在 `config/griddeck.cfg` 中设置 `compat.serverOnlyMode = true` 后重启；
    - 服务端将自动跳过全部自定义方块/物品/载具实体注册并放行无 Mod 客户端，对无 Mod 玩家静默跳过客户端同步包；
@@ -62,7 +62,7 @@
    - ⚠️ 仅建议对**尚未放置过 GridDeck 自定义方块或载具的存档**开启 `serverOnlyMode = true`。
 
 ### 三步启用
-1. 前往 [**Releases**](https://github.com/General-000/GridDeck-GTNH/releases/latest) 下载最新的 `griddeck-2.6.0.jar`（可对照同发布页 `SHA256SUMS.txt` 校验完整性）。
+1. 前往 [**Releases**](https://github.com/General-000/GridDeck-GTNH/releases/latest) 下载最新的 `griddeck-2.7.0.jar`（可对照同发布页 `SHA256SUMS.txt` 校验完整性）。
 2. 放入 `mods/` 启动游戏（默认仅监听回环 `http://127.0.0.1:8090`；如经反代域名或局域网访问，请在 `config/griddeck.cfg` 中配置 `core.network.publicHosts` 与 `core.network.trustedProxyIps`，执行 `/gd config reload` 热生效，详见 [反向代理与公网部署指南](docs/DEPLOYMENT_REVERSE_PROXY.md)）。
 3. 在游戏内或服务端控制台输入 `/gd code [玩家名]` 获取 6 位一次性登录码，打开 **`http://127.0.0.1:8090`** 登录；也可使用 `/gd passwd <密码>`（建议登录后在 Web 界面改密）或 `/gd token` 长期访问。
 
@@ -72,7 +72,7 @@
 
 ## 🧩 全站 12 大内置扩展与功能矩阵
 
-GridDeck 2.6 提供 **22 个常驻 + 4 个按需可选扩展侧边栏入口（共 26 个）**（另含管理控制台按需动态注入的第 10 标签页「DH 远景运维」；支持全站中文/英文双语、10 套浅色/柔灰/工业主题 + 自定义调色盘、轻盈/立体/扁平三档质感、字体与字号 `rem` 全局缩放、自由拖拽仪表盘、浏览模式与离线 PWA）：
+GridDeck 2.7 提供 **22 个常驻 + 4 个按需可选扩展侧边栏入口（共 26 个）**（另含管理控制台按需动态注入的第 10 标签页「DH 远景运维」；支持全站中文/英文双语、**全新视觉风格工作室 6 套现代风格 + 10 套经典主题完整保留 + 自定义调色盘**、**经典侧栏 / 顶部导航 / 悬浮 Dock 三种布局**、**轻盈 / 立体 / 扁平 / 空间毛玻璃四种材质**、**纯 SVG Bento 驾驶舱 ↔ 经典卡片一键切换**、**可折叠右侧 AI 工业副驾驶**、字体与字号 `rem` 全局缩放、浏览模式与离线 PWA）：
 
 | 分类 | 扩展 ID | 核心能力 |
 |---|---|---|

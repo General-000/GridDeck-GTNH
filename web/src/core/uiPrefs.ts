@@ -11,9 +11,18 @@ export type ThemePresetId =
   | 'gtnh-bronze'
   | 'gtnh-ae2'
   | 'gtnh-uv'
+  | 'studio-charcoal'
+  | 'studio-obsidian'
+  | 'studio-glass-warm'
+  | 'studio-glass-cobalt'
+  | 'studio-industrial-light'
+  | 'studio-aurora-ai'
   | 'custom';
 
-export type SurfaceStyleId = 'soft' | 'industrial' | 'flat';
+export type SurfaceStyleId = 'soft' | 'industrial' | 'flat' | 'glass';
+export type NavLayoutId = 'classic' | 'topnav' | 'floating_dock';
+export type DashboardStyleId = 'classic' | 'bento';
+export type GlassBackdropId = 'auto' | 'ambient-dark' | 'studio-warm' | 'aurora-grid' | 'clean';
 export type FontPresetId = 'system' | 'yahei' | 'serif' | 'mono' | 'custom';
 export type MonoPresetId = 'default' | 'cascadia' | 'jetbrains' | 'consolas';
 export type DensityId = 'compact' | 'normal' | 'relaxed';
@@ -53,12 +62,16 @@ export interface UiPrefs {
   theme: ThemePresetId;
   customColors: CustomThemeColors;
   surfaceStyle: SurfaceStyleId;
-  borderRadius: number; // 2 | 4 | 6 | 10
+  borderRadius: number; // 0 ~ 20 px
   showGrid: boolean;
+  navLayout: NavLayoutId;
+  dashboardStyle: DashboardStyleId;
+  aiCopilotOpen: boolean;
+  glassBackdrop: GlassBackdropId;
   fontPreset: FontPresetId;
   customFontName: string;
   monoPreset: MonoPresetId;
-  fontSize: number; // 12 ~ 18 px
+  fontSize: number; // 12.5 ~ 20 px
   density: DensityId;
   browsingMode: boolean;
   simpleNavMode: boolean;
@@ -70,7 +83,7 @@ export interface UiPrefs {
 
 export interface ThemePresetMeta {
   id: Exclude<ThemePresetId, 'custom'>;
-  category: 'light' | 'soft' | 'dark';
+  category: 'studio' | 'light' | 'soft' | 'dark';
   labelZh: string;
   labelEn: string;
   descZh: string;
@@ -78,9 +91,194 @@ export interface ThemePresetMeta {
   accent: string;
   swatches: [string, string, string];
   palette: CustomThemeColors;
+  recommendedLayout?: NavLayoutId;
+  recommendedSurface?: SurfaceStyleId;
+  recommendedRadius?: number;
+  recommendedDashboard?: DashboardStyleId;
+  recommendedCopilot?: boolean;
+  recommendedBackdrop?: GlassBackdropId;
+  badgeZh?: string;
+  badgeEn?: string;
 }
 
 export const THEME_PRESETS: ThemePresetMeta[] = [
+  // ---- Studio Style Packs (Modern Cockpit / Ambient SaaS / Spatial Glass / Smart Hub) ----
+  {
+    id: 'studio-charcoal',
+    category: 'studio',
+    labelZh: '哑光炭黑监控台',
+    labelEn: 'Matte Charcoal Cockpit',
+    descZh: '无边框哑光深炭灰卡片 + 琥珀与青蓝强对比，极简数字仪控舱',
+    descEn: 'Borderless matte charcoal cockpit with crisp amber & cyan telemetry',
+    badgeZh: '极简仪控',
+    badgeEn: 'Cockpit',
+    accent: '#f59e0b',
+    swatches: ['#16181c', '#1f2228', '#f59e0b'],
+    recommendedLayout: 'classic',
+    recommendedSurface: 'flat',
+    recommendedRadius: 10,
+    recommendedDashboard: 'bento',
+    recommendedBackdrop: 'clean',
+    palette: {
+      isLight: false,
+      bg: '#16181c',
+      panel: '#1f2228',
+      panelAlt: '#1a1d22',
+      slotBg: '#131519',
+      border: '#2d313a',
+      text: '#f3f5f8',
+      muted: '#969eab',
+      accent: '#f59e0b',
+      cyan: '#22d3ee'
+    }
+  },
+  {
+    id: 'studio-obsidian',
+    category: 'studio',
+    labelZh: '暗夜黑曜石 SaaS',
+    labelEn: 'Obsidian Ambient SaaS',
+    descZh: '深邃黑曜石底 + 顶部冷蓝微光晕染与靛蓝边框高光，现代工程监控终端',
+    descEn: 'Deep obsidian canvas with ambient top bloom & luminous indigo accents',
+    badgeZh: '微光黑曜',
+    badgeEn: 'Ambient',
+    accent: '#818cf8',
+    swatches: ['#090c14', '#121726', '#818cf8'],
+    recommendedLayout: 'topnav',
+    recommendedSurface: 'soft',
+    recommendedRadius: 14,
+    recommendedDashboard: 'bento',
+    recommendedBackdrop: 'ambient-dark',
+    palette: {
+      isLight: false,
+      bg: '#090c14',
+      panel: '#121726',
+      panelAlt: '#0e121f',
+      slotBg: '#0b0e18',
+      border: '#232c42',
+      text: '#f1f5f9',
+      muted: '#8f9db8',
+      accent: '#818cf8',
+      cyan: '#60a5fa'
+    }
+  },
+  {
+    id: 'studio-glass-warm',
+    category: 'studio',
+    labelZh: '空间毛玻璃·暖橙',
+    labelEn: 'Spatial Glass · Warm Coral',
+    descZh: '建筑暖焦糖光斑底景 + 高透磨砂玻璃镜面棱边 + 暖珊瑚橙强调',
+    descEn: 'Warm architectural studio bokeh with frosted specular glass & coral highlights',
+    badgeZh: '毛玻璃',
+    badgeEn: 'Glass',
+    accent: '#ff6b3d',
+    swatches: ['#2c2927', '#3c3936', '#ff6b3d'],
+    recommendedLayout: 'topnav',
+    recommendedSurface: 'glass',
+    recommendedRadius: 16,
+    recommendedDashboard: 'bento',
+    recommendedBackdrop: 'studio-warm',
+    palette: {
+      isLight: false,
+      bg: '#2c2927',
+      panel: '#3c3936',
+      panelAlt: '#322f2d',
+      slotBg: '#242220',
+      border: '#66605a',
+      text: '#fafaf9',
+      muted: '#c7c1ba',
+      accent: '#ff6b3d',
+      cyan: '#34d399'
+    }
+  },
+  {
+    id: 'studio-glass-cobalt',
+    category: 'studio',
+    labelZh: '空间毛玻璃·钴蓝悬浮',
+    labelEn: 'Spatial Glass · Cobalt Dock',
+    descZh: '冷调毛玻璃浮层 + 左侧悬浮胶囊停靠栏，释放全宽工业画布视野',
+    descEn: 'Frosted cobalt glass panels with floating pill dock for maximum viewport width',
+    badgeZh: '悬浮坞',
+    badgeEn: 'Pill Dock',
+    accent: '#3b82f6',
+    swatches: ['#232730', '#323743', '#3b82f6'],
+    recommendedLayout: 'floating_dock',
+    recommendedSurface: 'glass',
+    recommendedRadius: 16,
+    recommendedDashboard: 'bento',
+    recommendedBackdrop: 'ambient-dark',
+    palette: {
+      isLight: false,
+      bg: '#232730',
+      panel: '#323743',
+      panelAlt: '#2a2f3a',
+      slotBg: '#1d2129',
+      border: '#555e70',
+      text: '#f8fafc',
+      muted: '#b4bfd2',
+      accent: '#3b82f6',
+      cyan: '#60a5fa'
+    }
+  },
+  {
+    id: 'studio-industrial-light',
+    category: 'studio',
+    labelZh: '浅色工业智能中枢',
+    labelEn: 'Industrial Smart Hub',
+    descZh: '纯净冷白浮卡 + 工业线框英雄横幅 + 钴蓝仪表与右侧 AI 伴随助手',
+    descEn: 'Crisp light industrial cards, wireframe hero banner, cobalt telemetry & AI copilot',
+    badgeZh: '智能中枢',
+    badgeEn: 'Smart Hub',
+    accent: '#2563eb',
+    swatches: ['#f2f5fa', '#ffffff', '#2563eb'],
+    recommendedLayout: 'topnav',
+    recommendedSurface: 'soft',
+    recommendedRadius: 12,
+    recommendedDashboard: 'bento',
+    recommendedCopilot: true,
+    recommendedBackdrop: 'clean',
+    palette: {
+      isLight: true,
+      bg: '#f2f5fa',
+      panel: '#ffffff',
+      panelAlt: '#f7f9fc',
+      slotBg: '#e8eef6',
+      border: '#dce4f0',
+      text: '#111827',
+      muted: '#64748b',
+      accent: '#2563eb',
+      cyan: '#0ea5e9'
+    }
+  },
+  {
+    id: 'studio-aurora-ai',
+    category: 'studio',
+    labelZh: '紫白轻盈 AI 工作台',
+    labelEn: 'Aurora Lavender AI',
+    descZh: '薰衣草极光柔白画布 + 悬浮白卡 + 紫罗兰流光操作按钮',
+    descEn: 'Airy lavender aurora backdrop with crisp white cards & luminous violet AI accents',
+    badgeZh: 'AI 极光',
+    badgeEn: 'Aurora AI',
+    accent: '#7c3aed',
+    swatches: ['#f7f5ff', '#ffffff', '#7c3aed'],
+    recommendedLayout: 'topnav',
+    recommendedSurface: 'soft',
+    recommendedRadius: 14,
+    recommendedDashboard: 'bento',
+    recommendedBackdrop: 'aurora-grid',
+    palette: {
+      isLight: true,
+      bg: '#f7f5ff',
+      panel: '#ffffff',
+      panelAlt: '#f4f1ff',
+      slotBg: '#ece7ff',
+      border: '#ddd6fe',
+      text: '#1e1b4b',
+      muted: '#6b6593',
+      accent: '#7c3aed',
+      cyan: '#6366f1'
+    }
+  },
+
   // ---- Light / Airy Themes ----
   {
     id: 'gtnh-daylight',
@@ -368,7 +566,9 @@ export const MONO_PRESETS: Array<{ id: MonoPresetId; labelZh: string; labelEn: s
   }
 ];
 
-export const DEFAULT_CUSTOM_COLORS: CustomThemeColors = { ...THEME_PRESETS[3].palette };
+const SOFT_SLATE_PRESET = THEME_PRESETS.find((p) => p.id === 'gtnh-soft-slate') ?? THEME_PRESETS[0];
+
+export const DEFAULT_CUSTOM_COLORS: CustomThemeColors = { ...SOFT_SLATE_PRESET.palette };
 
 export const DEFAULT_DASHBOARD_WIDGETS: DashboardWidgetConfig[] = [
   { id: 'w-vitals', type: 'vitals', span: 2 },
@@ -399,6 +599,10 @@ export function defaultUiPrefs(): UiPrefs {
     surfaceStyle: 'soft',
     borderRadius: 4,
     showGrid: true,
+    navLayout: 'classic',
+    dashboardStyle: 'classic',
+    aiCopilotOpen: false,
+    glassBackdrop: 'auto',
     fontPreset: 'system',
     customFontName: '',
     monoPreset: 'default',
@@ -413,8 +617,64 @@ export function defaultUiPrefs(): UiPrefs {
   };
 }
 
+/**
+ * Applies a theme preset and optionally adopts its recommended Studio style pack layout/surface/radius/dashboard/copilot defaults
+ * (or restores classic defaults cleanly when switching back to a classic GTNH preset).
+ */
+export function applyThemeWithStylePack(
+  prefs: UiPrefs,
+  themeId: Exclude<ThemePresetId, 'custom'>,
+  applyLayoutDefaults: boolean
+): UiPrefs {
+  if (!applyLayoutDefaults) {
+    return {
+      ...prefs,
+      theme: themeId
+    };
+  }
+  const meta = THEME_PRESETS.find((p) => p.id === themeId);
+  if (meta && meta.category === 'studio') {
+    return {
+      ...prefs,
+      theme: themeId,
+      navLayout: meta.recommendedLayout ?? prefs.navLayout,
+      surfaceStyle: meta.recommendedSurface ?? prefs.surfaceStyle,
+      borderRadius: meta.recommendedRadius ?? prefs.borderRadius,
+      dashboardStyle: meta.recommendedDashboard ?? prefs.dashboardStyle,
+      aiCopilotOpen: meta.recommendedCopilot ?? false,
+      glassBackdrop: meta.recommendedBackdrop ?? 'auto'
+    };
+  }
+  return {
+    ...prefs,
+    theme: themeId,
+    navLayout: 'classic',
+    surfaceStyle: 'soft',
+    borderRadius: 4,
+    dashboardStyle: 'classic',
+    aiCopilotOpen: false,
+    glassBackdrop: 'auto'
+  };
+}
+
 function isValidTheme(id: unknown): id is ThemePresetId {
   return id === 'custom' || THEME_PRESETS.some((p) => p.id === id);
+}
+
+function isValidSurfaceStyle(v: unknown): v is SurfaceStyleId {
+  return v === 'soft' || v === 'industrial' || v === 'flat' || v === 'glass';
+}
+
+function isValidNavLayout(v: unknown): v is NavLayoutId {
+  return v === 'classic' || v === 'topnav' || v === 'floating_dock';
+}
+
+function isValidDashboardStyle(v: unknown): v is DashboardStyleId {
+  return v === 'classic' || v === 'bento';
+}
+
+function isValidGlassBackdrop(v: unknown): v is GlassBackdropId {
+  return v === 'auto' || v === 'ambient-dark' || v === 'studio-warm' || v === 'aurora-grid' || v === 'clean';
 }
 
 function isSafeHexColor(v: unknown): v is string {
@@ -515,7 +775,7 @@ export function sanitizeUiPrefs(raw: unknown): UiPrefs {
 
   const borderRadiusRaw = typeof parsed.borderRadius === 'number' ? parsed.borderRadius : Number(parsed.borderRadius);
   const borderRadius = Number.isFinite(borderRadiusRaw)
-    ? Math.max(0, Math.min(12, Math.round(borderRadiusRaw)))
+    ? Math.max(0, Math.min(20, Math.round(borderRadiusRaw)))
     : def.borderRadius;
 
   const fontPreset =
@@ -537,12 +797,13 @@ export function sanitizeUiPrefs(raw: unknown): UiPrefs {
     lang: parsed.lang === 'en' ? 'en' : 'zh',
     theme: isValidTheme(parsed.theme) ? parsed.theme : def.theme,
     customColors: sanitizeCustomColors(parsed.customColors),
-    surfaceStyle:
-      parsed.surfaceStyle === 'soft' || parsed.surfaceStyle === 'industrial' || parsed.surfaceStyle === 'flat'
-        ? parsed.surfaceStyle
-        : def.surfaceStyle,
+    surfaceStyle: isValidSurfaceStyle(parsed.surfaceStyle) ? parsed.surfaceStyle : def.surfaceStyle,
     borderRadius,
     showGrid: typeof parsed.showGrid === 'boolean' ? parsed.showGrid : def.showGrid,
+    navLayout: isValidNavLayout(parsed.navLayout) ? parsed.navLayout : def.navLayout,
+    dashboardStyle: isValidDashboardStyle(parsed.dashboardStyle) ? parsed.dashboardStyle : def.dashboardStyle,
+    aiCopilotOpen: Boolean(parsed.aiCopilotOpen),
+    glassBackdrop: isValidGlassBackdrop(parsed.glassBackdrop) ? parsed.glassBackdrop : def.glassBackdrop,
     fontPreset,
     customFontName,
     monoPreset,
@@ -633,13 +894,41 @@ const CUSTOM_CSS_VAR_KEYS = [
   '--btn-hover-bg',
   '--btn-hover-text',
   '--nav-active-text',
-  '--bg-grid'
+  '--bg-grid',
+  '--glass-panel',
+  '--glass-panel-alt',
+  '--glass-border'
 ];
+
+export type ResolvedBackdropId = Exclude<GlassBackdropId, 'auto'> | 'none';
+
+export function resolveBackdrop(prefs: UiPrefs): ResolvedBackdropId {
+  if (prefs.glassBackdrop && prefs.glassBackdrop !== 'auto') {
+    return prefs.glassBackdrop;
+  }
+  const presetMeta = THEME_PRESETS.find((p) => p.id === prefs.theme);
+  if (presetMeta?.recommendedBackdrop && presetMeta.recommendedBackdrop !== 'auto') {
+    return presetMeta.recommendedBackdrop;
+  }
+  const isLight =
+    prefs.theme === 'custom'
+      ? Boolean(prefs.customColors.isLight)
+      : Boolean(presetMeta?.palette.isLight);
+  if (prefs.surfaceStyle === 'glass') {
+    return isLight ? 'aurora-grid' : 'ambient-dark';
+  }
+  return 'none';
+}
 
 export function applyThemeToDocument(prefs: UiPrefs): void {
   const root = document.documentElement;
   const presetMeta = THEME_PRESETS.find((p) => p.id === prefs.theme);
-  const isLight = prefs.theme === 'custom' ? Boolean(prefs.customColors.isLight) : presetMeta?.category === 'light';
+  const isLight =
+    prefs.theme === 'custom'
+      ? Boolean(prefs.customColors.isLight)
+      : Boolean(presetMeta?.palette.isLight);
+  const isStudio = prefs.theme !== 'custom' && (prefs.theme.startsWith('studio-') || presetMeta?.category === 'studio');
+  const resolvedBackdrop = resolveBackdrop(prefs);
 
   root.lang = prefs.lang === 'en' ? 'en' : 'zh-CN';
   document.title =
@@ -652,6 +941,9 @@ export function applyThemeToDocument(prefs: UiPrefs): void {
   root.setAttribute('data-surface', prefs.surfaceStyle || 'soft');
   root.setAttribute('data-grid', prefs.showGrid ? 'on' : 'off');
   root.setAttribute('data-density', prefs.density || (prefs.compactDensity ? 'compact' : 'normal'));
+  root.setAttribute('data-nav-layout', prefs.navLayout || 'classic');
+  root.setAttribute('data-studio', isStudio ? '1' : '0');
+  root.setAttribute('data-backdrop', resolvedBackdrop);
 
   // Clear or apply custom theme inline variables
   if (prefs.theme === 'custom') {
@@ -679,6 +971,9 @@ export function applyThemeToDocument(prefs: UiPrefs): void {
     s.setProperty('--btn-hover-text', c.isLight ? c.text : '#ffffff');
     s.setProperty('--nav-active-text', c.isLight ? c.text : '#ffffff');
     s.setProperty('--bg-grid', c.isLight ? 'rgba(15,23,42,0.04)' : 'rgba(255,255,255,0.028)');
+    s.setProperty('--glass-panel', hexToRgba(c.panel, c.isLight ? 0.74 : 0.56));
+    s.setProperty('--glass-panel-alt', hexToRgba(c.panelAlt, c.isLight ? 0.8 : 0.66));
+    s.setProperty('--glass-border', c.isLight ? 'rgba(15,23,42,0.12)' : 'rgba(255,255,255,0.16)');
   } else {
     for (const k of CUSTOM_CSS_VAR_KEYS) {
       root.style.removeProperty(k);
@@ -695,8 +990,9 @@ export function applyThemeToDocument(prefs: UiPrefs): void {
     sansStack = FONT_PRESETS[0].stack;
   }
   const monoDef = MONO_PRESETS.find((m) => m.id === prefs.monoPreset) || MONO_PRESETS[0];
-  const rMd = Math.max(0, Math.min(12, prefs.borderRadius ?? 4));
+  const rMd = Math.max(0, Math.min(20, prefs.borderRadius ?? 4));
   const rSm = Math.max(0, Math.round(rMd * 0.75));
+  const rLg = Math.min(24, rMd + 4);
   const fSize = clampFontSize(prefs.fontSize, 14);
 
   root.style.setProperty('--font-sans', sansStack);
@@ -704,4 +1000,5 @@ export function applyThemeToDocument(prefs: UiPrefs): void {
   root.style.setProperty('--base-font-size', `${fSize}px`);
   root.style.setProperty('--radius-md', `${rMd}px`);
   root.style.setProperty('--radius-sm', `${rSm}px`);
+  root.style.setProperty('--radius-lg', `${rLg}px`);
 }

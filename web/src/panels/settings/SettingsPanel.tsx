@@ -5,18 +5,23 @@ import { PanelProps } from '../../core/panelRegistry';
 import { asBool, asRec, asStr } from '../../core/parse';
 import { TierPreset } from '../../core/protocol';
 import {
+  applyThemeWithStylePack,
   CustomThemeColors,
+  DashboardStyleId,
   DEFAULT_CUSTOM_COLORS,
   defaultUiPrefs,
   DensityId,
   FONT_PRESETS,
   FontPresetId,
+  GlassBackdropId,
   MONO_PRESETS,
   MonoPresetId,
+  NavLayoutId,
   sanitizeUiPrefs,
   SurfaceStyleId,
   THEME_PRESETS,
   ThemePresetId,
+  ThemePresetMeta,
   UiPrefs
 } from '../../core/uiPrefs';
 import { Icon } from '../../shell/icons';
@@ -54,6 +59,212 @@ const COLOR_FIELDS: Array<{ key: keyof Omit<CustomThemeColors, 'isLight'>; zh: s
   { key: 'accent', zh: '主强调色', en: 'Accent Color' },
   { key: 'cyan', zh: '辅助高亮色', en: 'Secondary Cyan' }
 ];
+
+const NAV_LAYOUT_OPTIONS: Array<{ id: NavLayoutId; zh: string; en: string }> = [
+  { id: 'classic', zh: '经典侧栏', en: 'Classic Sidebar' },
+  { id: 'topnav', zh: '顶部 6 分组导航', en: 'Top Bar (6 Groups)' },
+  { id: 'floating_dock', zh: '空间悬浮胶囊 Dock', en: 'Floating Dock' }
+];
+
+const DASHBOARD_STYLE_OPTIONS: Array<{ id: DashboardStyleId; zh: string; en: string }> = [
+  { id: 'bento', zh: 'Bento 图表驾驶舱', en: 'Bento Cockpit' },
+  { id: 'classic', zh: '经典信息卡片', en: 'Classic Cards' }
+];
+
+const SURFACE_STYLE_OPTIONS: Array<{ id: SurfaceStyleId; zh: string; en: string }> = [
+  { id: 'soft', zh: '柔和现代', en: 'Soft' },
+  { id: 'glass', zh: '空间毛玻璃', en: 'Glass' },
+  { id: 'industrial', zh: 'GTNH 像素工业', en: 'Industrial' },
+  { id: 'flat', zh: '极简扁平', en: 'Flat' }
+];
+
+const BACKDROP_OPTIONS: Array<{ id: GlassBackdropId; zh: string; en: string }> = [
+  { id: 'auto', zh: '跟随主题', en: 'Auto' },
+  { id: 'ambient-dark', zh: '暗夜星云光晕', en: 'Ambient Dark' },
+  { id: 'studio-warm', zh: '暖色建筑光影', en: 'Studio Warm' },
+  { id: 'aurora-grid', zh: '紫白极光渐变', en: 'Aurora Grid' },
+  { id: 'clean', zh: '纯净无干扰', en: 'Clean' }
+];
+
+const RADIUS_OPTIONS: Array<{ v: number; zh: string; en: string }> = [
+  { v: 2, zh: '2px 方正', en: '2px' },
+  { v: 4, zh: '4px 标准', en: '4px' },
+  { v: 6, zh: '6px 柔和', en: '6px' },
+  { v: 10, zh: '10px 圆润', en: '10px' },
+  { v: 12, zh: '12px 大圆角', en: '12px' },
+  { v: 16, zh: '16px 胶囊', en: '16px' }
+];
+
+function labelLayoutTag(layout: NavLayoutId | undefined, isEn: boolean): string {
+  if (layout === 'topnav') return isEn ? 'Top Bar' : '顶部导航';
+  if (layout === 'floating_dock') return isEn ? 'Floating Dock' : '悬浮 Dock';
+  return isEn ? 'Classic Sidebar' : '经典侧栏';
+}
+
+function labelSurfaceTag(surface: SurfaceStyleId | undefined, isEn: boolean): string {
+  if (surface === 'glass') return isEn ? 'Glass' : '空间毛玻璃';
+  if (surface === 'flat') return isEn ? 'Flat Matte' : '极简哑光';
+  if (surface === 'industrial') return isEn ? 'Industrial' : '像素工业';
+  return isEn ? 'Soft' : '柔和现代';
+}
+
+function previewCanvasBackground(tp: ThemePresetMeta): string {
+  const { bg, accent, cyan } = tp.palette;
+  if (tp.recommendedBackdrop === 'studio-warm') {
+    return `radial-gradient(circle at 20% 25%, rgba(255,107,61,0.34), transparent 55%), radial-gradient(circle at 82% 78%, rgba(245,158,11,0.28), transparent 58%), ${bg}`;
+  }
+  if (tp.recommendedBackdrop === 'aurora-grid') {
+    return `radial-gradient(circle at 18% 20%, rgba(124,58,237,0.18), transparent 52%), radial-gradient(circle at 85% 25%, rgba(99,102,241,0.15), transparent 50%), ${bg}`;
+  }
+  if (tp.recommendedBackdrop === 'ambient-dark') {
+    return `radial-gradient(ellipse at 50% -10%, ${accent}44, transparent 62%), radial-gradient(circle at 85% 90%, ${cyan}28, transparent 52%), ${bg}`;
+  }
+  return `linear-gradient(135deg, ${bg}, ${tp.palette.panelAlt})`;
+}
+
+function StudioMiniPreview({ tp }: { tp: ThemePresetMeta }) {
+  const p = tp.palette;
+  const layout = tp.recommendedLayout ?? 'classic';
+  const isGlass = tp.recommendedSurface === 'glass';
+  const hasCopilot = Boolean(tp.recommendedCopilot);
+  const cardRadius = Math.max(3, Math.min(8, Math.round((tp.recommendedRadius ?? 10) * 0.55)));
+  const cardBg = isGlass
+    ? p.isLight
+      ? 'rgba(255,255,255,0.72)'
+      : 'rgba(255,255,255,0.09)'
+    : p.panel;
+  const cardBorder = isGlass
+    ? p.isLight
+      ? 'rgba(15,23,42,0.14)'
+      : 'rgba(255,255,255,0.22)'
+    : p.border;
+  const barHeights = [34, 56, 44, 78, 62, 88];
+
+  return (
+    <div
+      class="gd-style-pack-preview"
+      aria-hidden="true"
+      style={`height:102px;border-radius:${cardRadius}px;border-color:${p.border};background:${previewCanvasBackground(tp)};box-sizing:border-box`}
+    >
+      {/* Mini Top Navigation Bar (when topnav) */}
+      {layout === 'topnav' && (
+        <div
+          style={`height:14px;border-radius:${Math.min(5, cardRadius)}px;background:${cardBg};border:1px solid ${cardBorder};display:flex;align-items:center;justify-content:space-between;padding:0 6px;flex-shrink:0`}
+        >
+          <div style="display:flex;align-items:center;gap:4px">
+            <span style={`width:7px;height:7px;border-radius:2px;background:${p.accent};display:inline-block`} />
+            <span style={`width:20px;height:3px;border-radius:2px;background:${p.text};opacity:0.75;display:inline-block`} />
+            <span style={`width:14px;height:3px;border-radius:2px;background:${p.muted};opacity:0.55;display:inline-block`} />
+            <span style={`width:14px;height:3px;border-radius:2px;background:${p.muted};opacity:0.45;display:inline-block`} />
+          </div>
+          <span style={`width:18px;height:5px;border-radius:99px;background:${p.accent};opacity:0.85;display:inline-block`} />
+        </div>
+      )}
+
+      {/* Main Preview Body */}
+      <div style="flex:1;min-height:0;display:flex;gap:5px;align-items:stretch">
+        {/* Classic Sidebar */}
+        {layout === 'classic' && (
+          <div
+            style={`width:28px;border-radius:${Math.min(5, cardRadius)}px;background:${p.panelAlt};border:1px solid ${cardBorder};padding:5px 4px;display:flex;flex-direction:column;gap:4px;flex-shrink:0`}
+          >
+            <span style={`width:100%;height:5px;border-radius:2px;background:${p.accent};display:block`} />
+            <span style={`width:80%;height:3px;border-radius:2px;background:${p.muted};opacity:0.55;display:block`} />
+            <span style={`width:90%;height:3px;border-radius:2px;background:${p.muted};opacity:0.45;display:block`} />
+            <span style={`width:70%;height:3px;border-radius:2px;background:${p.muted};opacity:0.35;display:block`} />
+          </div>
+        )}
+
+        {/* Spatial Floating Pill Dock */}
+        {layout === 'floating_dock' && (
+          <div
+            style={`width:16px;align-self:center;height:78%;border-radius:99px;background:${cardBg};border:1px solid ${cardBorder};padding:4px 3px;display:flex;flex-direction:column;align-items:center;justify-content:space-around;flex-shrink:0`}
+          >
+            <span style={`width:7px;height:7px;border-radius:99px;background:${p.accent};display:block`} />
+            <span style={`width:6px;height:6px;border-radius:99px;background:${p.muted};opacity:0.6;display:block`} />
+            <span style={`width:6px;height:6px;border-radius:99px;background:${p.muted};opacity:0.5;display:block`} />
+            <span style={`width:6px;height:6px;border-radius:99px;background:${p.cyan};opacity:0.75;display:block`} />
+          </div>
+        )}
+
+        {/* Bento Cards Area */}
+        <div style="flex:1;min-width:0;display:grid;grid-template-columns:1.15fr 1fr;grid-template-rows:1fr 1fr;gap:5px">
+          {/* Card 1: Mini Sparkline KPI */}
+          <div
+            style={`border-radius:${cardRadius}px;background:${cardBg};border:1px solid ${cardBorder};padding:4px 6px;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden`}
+          >
+            <div style="display:flex;align-items:center;justify-content:space-between">
+              <span style={`width:24px;height:3px;border-radius:2px;background:${p.text};opacity:0.8;display:inline-block`} />
+              <span style={`width:10px;height:4px;border-radius:99px;background:${p.cyan};display:inline-block`} />
+            </div>
+            <svg viewBox="0 0 80 22" style="width:100%;height:18px;display:block">
+              <polyline
+                fill="none"
+                stroke={p.accent}
+                stroke-width="2.2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                points="2,17 16,13 30,15 44,7 58,10 78,4"
+              />
+            </svg>
+          </div>
+
+          {/* Card 2: Mini Capsule Bars */}
+          <div
+            style={`border-radius:${cardRadius}px;background:${cardBg};border:1px solid ${cardBorder};padding:4px 6px;display:flex;align-items:flex-end;justify-content:space-between;gap:3px`}
+          >
+            {barHeights.map((h, i) => (
+              <span
+                key={i}
+                style={`flex:1;height:${h}%;border-radius:99px;background:${i === 3 || i === 5 ? p.accent : p.cyan};opacity:${i === 3 || i === 5 ? 0.95 : 0.45};display:block`}
+              />
+            ))}
+          </div>
+
+          {/* Card 3: Wide Bottom Telemetry Strip */}
+          <div
+            style={`grid-column:1 / -1;border-radius:${cardRadius}px;background:${cardBg};border:1px solid ${cardBorder};padding:4px 6px;display:flex;align-items:center;justify-content:space-between;gap:6px`}
+          >
+            <div style="display:flex;flex-direction:column;gap:3px;flex:1">
+              <span style={`width:58%;height:3px;border-radius:2px;background:${p.text};opacity:0.72;display:block`} />
+              <div style={`width:100%;height:4px;border-radius:99px;background:${p.slotBg};overflow:hidden`}>
+                <span style={`display:block;width:68%;height:100%;border-radius:99px;background:linear-gradient(90deg, ${p.accent}, ${p.cyan})`} />
+              </div>
+            </div>
+            <svg viewBox="0 0 24 24" style="width:18px;height:18px;flex-shrink:0">
+              <circle cx="12" cy="12" r="8" fill="none" stroke={p.slotBg} stroke-width="3" />
+              <circle
+                cx="12"
+                cy="12"
+                r="8"
+                fill="none"
+                stroke={p.accent}
+                stroke-width="3"
+                stroke-dasharray="35 50"
+                stroke-linecap="round"
+                transform="rotate(-90 12 12)"
+              />
+            </svg>
+          </div>
+        </div>
+
+        {/* Right AI Copilot Rail (when recommended) */}
+        {hasCopilot && (
+          <div
+            style={`width:26px;border-radius:${Math.min(5, cardRadius)}px;background:${cardBg};border:1px solid ${p.accent}66;padding:4px 3px;display:flex;flex-direction:column;justify-content:space-between;flex-shrink:0`}
+          >
+            <span style={`width:100%;height:4px;border-radius:2px;background:${p.accent};opacity:0.9;display:block`} />
+            <div style="display:flex;flex-direction:column;gap:3px">
+              <span style={`width:100%;height:7px;border-radius:3px;background:${p.slotBg};display:block`} />
+              <span style={`width:85%;height:7px;border-radius:3px;background:${p.accent}33;align-self:flex-end;display:block`} />
+            </div>
+            <span style={`width:100%;height:5px;border-radius:99px;background:${p.cyan}55;display:block`} />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
 
 export default function SettingsPanel({
   hello,
@@ -94,7 +305,7 @@ export default function SettingsPanel({
   }
 
   useEffect(() => {
-    loadTokens();
+    void loadTokens();
   }, []);
 
   async function issueToken() {
@@ -124,6 +335,34 @@ export default function SettingsPanel({
     }
   }
 
+  function restoreClassicGridDeck() {
+    onUpdatePrefs(applyThemeWithStylePack(prefs, 'gtnh-soft-slate', true));
+    setStatusMsg(
+      tr(
+        lang,
+        '已一键恢复经典 GridDeck 外观（柔雾石板 + 经典侧栏 + 经典信息卡片）。',
+        'Restored classic GridDeck look (Soft Mist Slate + Classic Sidebar + Classic Dashboard).'
+      )
+    );
+  }
+
+  function applyStudioPack(tp: ThemePresetMeta, withLayout: boolean) {
+    onUpdatePrefs(applyThemeWithStylePack(prefs, tp.id, withLayout));
+    setStatusMsg(
+      withLayout
+        ? tr(
+            lang,
+            `已应用整套视觉风格「${tp.labelZh}」（含推荐导航布局、材质圆角与仪表盘视图）。`,
+            `Applied full style pack "${tp.labelEn}" with recommended layout, material & dashboard view.`
+          )
+        : tr(
+            lang,
+            `已切换至「${tp.labelZh}」配色方案（保留当前导航布局与材质设置）。`,
+            `Switched colors to "${tp.labelEn}" while keeping your current layout & surface.`
+          )
+    );
+  }
+
   function updateCustomColor<K extends keyof CustomThemeColors>(key: K, value: CustomThemeColors[K]) {
     onUpdatePrefs({
       ...prefs,
@@ -144,9 +383,11 @@ export default function SettingsPanel({
       customColors: { ...found.palette }
     });
     setStatusMsg(
-      isEn
-        ? `Copied "${found.labelEn}" palette into Custom Theme.`
-        : `已将「${found.labelZh}」的配色复制到自定义主题，可继续微调。`
+      tr(
+        lang,
+        `已将「${found.labelZh}」的配色复制到自定义主题，可继续微调。`,
+        `Copied "${found.labelEn}" palette into Custom Theme.`
+      )
     );
   }
 
@@ -158,7 +399,13 @@ export default function SettingsPanel({
     a.download = `griddeck-ui-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    setStatusMsg(isEn ? 'Exported UI preferences JSON.' : '已导出界面主题、字体与仪表盘布局 JSON 备份。');
+    setStatusMsg(
+      tr(
+        lang,
+        '已导出界面主题、布局、字体与仪表盘 JSON 备份。',
+        'Exported UI preferences JSON.'
+      )
+    );
   }
 
   async function updatePassword(e: Event) {
@@ -243,11 +490,17 @@ export default function SettingsPanel({
     }
   }
 
-  const themeGroups: Array<{ cat: 'light' | 'soft' | 'dark'; zh: string; en: string }> = [
+  const studioPresets = THEME_PRESETS.filter((tp) => tp.category === 'studio');
+  const classicThemeGroups: Array<{ cat: 'light' | 'soft' | 'dark'; zh: string; en: string }> = [
     { cat: 'light', zh: '浅色清爽系（明亮通透、低视觉负担）', en: 'Light & Airy Themes' },
     { cat: 'soft', zh: '柔灰轻暗系（柔和均衡、护眼推荐）', en: 'Soft Dark Themes' },
     { cat: 'dark', zh: '经典 GTNH 工业深色系', en: 'Classic GTNH Industrial Dark' }
   ];
+
+  const isClassicDefault =
+    prefs.theme === 'gtnh-soft-slate' &&
+    prefs.navLayout === 'classic' &&
+    prefs.dashboardStyle === 'classic';
 
   return (
     <div>
@@ -260,6 +513,19 @@ export default function SettingsPanel({
           <div class="muted">{t(lang, 'set.subtitle')}</div>
         </div>
         <div class="row" style="gap:6px">
+          <button
+            type="button"
+            class={`btn btn-xs ${isClassicDefault ? '' : 'primary'}`}
+            onClick={restoreClassicGridDeck}
+            title={tr(
+              lang,
+              '一键恢复柔雾石板主题 + 经典左侧栏 + 经典信息卡片仪表盘',
+              'One-click restore to Soft Mist Slate + Classic Sidebar + Classic Dashboard'
+            )}
+          >
+            <Icon name="refresh" size={12} />
+            <span>{tr(lang, '恢复经典 GridDeck 外观', 'Restore Classic GridDeck')}</span>
+          </button>
           <span class="badge b-info">v{hello.modVersion}</span>
           <span class="badge">{isEn ? `Core API v${hello.coreApiVersion}` : `核心协议 v${hello.coreApiVersion}`}</span>
           <span class="badge b-ok">
@@ -274,14 +540,275 @@ export default function SettingsPanel({
           style="border-color:var(--accent);border-left:3px solid var(--accent);padding:9px 13px;display:flex;justify-content:space-between;align-items:center"
         >
           <span>{statusMsg}</span>
-          <button type="button" class="btn btn-xs" onClick={() => setStatusMsg('')}>✕</button>
+          <button type="button" class="btn btn-xs" onClick={() => setStatusMsg('')}>
+            ✕
+          </button>
         </div>
       )}
 
-      {/* ---- Full-Width Theme Gallery & Custom Theme Studio ---- */}
+      {/* ---- Featured Top Section: Studio Style Gallery (6 Reference Designs) ---- */}
+      <div class="card">
+        <div class="row" style="justify-content:space-between;align-items:flex-start;margin-bottom:6px;gap:10px">
+          <div>
+            <h3 style="margin:0 0 3px">
+              {tr(lang, '全新视觉风格工作室（6 套参考设计）', 'Visual Style Studio (6 Reference Designs)')}
+            </h3>
+            <div class="muted">
+              {tr(
+                lang,
+                '每套风格均支持「一键应用整套风格（含推荐导航、毛玻璃/柔和材质、圆角与 Bento 驾驶舱）」或「仅换配色」，所有经典主题均完整保留。',
+                'Apply a full curated style pack (layout, glass/soft material, radius & Bento cockpit) in one click, or switch colors only.'
+              )}
+            </div>
+          </div>
+          <span class="badge b-info">
+            {tr(lang, `${studioPresets.length} 套设计方案`, `${studioPresets.length} Style Packs`)}
+          </span>
+        </div>
+
+        <div class="gd-style-pack-grid">
+          {studioPresets.map((tp) => {
+            const isActive = prefs.theme === tp.id;
+            return (
+              <div
+                key={tp.id}
+                class={`gd-style-pack-card ${isActive ? 'active' : ''}`}
+                style="min-width:0;cursor:default"
+              >
+                <StudioMiniPreview tp={tp} />
+
+                <div class="gd-style-pack-meta" style="min-width:0">
+                  <div class="row" style="gap:6px;min-width:0;flex:1">
+                    <strong style="font-size:0.96rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                      {isEn ? tp.labelEn : tp.labelZh}
+                    </strong>
+                    {(tp.badgeZh || tp.badgeEn) && (
+                      <span class="gd-style-pack-badge">
+                        {isEn ? tp.badgeEn : tp.badgeZh}
+                      </span>
+                    )}
+                  </div>
+                  <span class="row" style="gap:3px;flex-shrink:0">
+                    {tp.swatches.map((hex, idx) => (
+                      <span key={`${tp.id}-${idx}`} class="gd-swatch" style={`background:${hex}`} />
+                    ))}
+                  </span>
+                </div>
+
+                <div class="muted" style="font-size:0.83rem;line-height:1.4;min-height:2.35em">
+                  {isEn ? tp.descEn : tp.descZh}
+                </div>
+
+                <div class="row" style="gap:4px">
+                  <span class="badge" style="font-size:0.76rem">
+                    {labelLayoutTag(tp.recommendedLayout, isEn)}
+                  </span>
+                  <span class="badge" style="font-size:0.76rem">
+                    {labelSurfaceTag(tp.recommendedSurface, isEn)}
+                  </span>
+                  {tp.recommendedDashboard === 'bento' && (
+                    <span class="badge b-info" style="font-size:0.76rem">
+                      {tr(lang, 'Bento 驾驶舱', 'Bento')}
+                    </span>
+                  )}
+                  {tp.recommendedCopilot && (
+                    <span class="badge b-ok" style="font-size:0.76rem">
+                      {tr(lang, '+ AI 副驾驶', '+ AI Copilot')}
+                    </span>
+                  )}
+                  {isActive && (
+                    <span class="badge b-warn" style="font-size:0.76rem;margin-left:auto">
+                      {tr(lang, '当前使用', 'Active')}
+                    </span>
+                  )}
+                </div>
+
+                <div class="row" style="gap:6px;margin-top:auto;padding-top:2px">
+                  <button
+                    type="button"
+                    class={`btn btn-xs ${isActive ? 'accent' : 'primary'}`}
+                    style="flex:1"
+                    onClick={() => applyStudioPack(tp, true)}
+                  >
+                    {tr(lang, '一键应用整套风格', 'Apply Style Pack')}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-xs"
+                    onClick={() => applyStudioPack(tp, false)}
+                  >
+                    {tr(lang, '仅换配色', 'Colors Only')}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* ---- Dedicated Layout, Material & Backdrop Controls Card ---- */}
+      <div class="card">
+        <div class="row" style="justify-content:space-between;margin-bottom:10px">
+          <div>
+            <h3 style="margin:0 0 2px">
+              {tr(lang, '导航布局、驾驶舱视图与空间材质控制', 'Layout, Dashboard View & Material Controls')}
+            </h3>
+            <div class="muted" style="font-size:0.86rem">
+              {tr(
+                lang,
+                '任意主题均可自由混搭导航栏形态、毛玻璃氛围背景、圆角尺度与右侧 AI 副驾驶侧栏。',
+                'Mix and match navigation shell, Bento cockpit, frosted glass backdrop, corner radius, and AI Copilot rail with any theme.'
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div class="gd-settings-grid">
+          {/* Left column: Nav Layout, Dashboard Style, AI Copilot */}
+          <div style="display:flex;flex-direction:column;gap:12px">
+            <div class="field" style="margin-bottom:0">
+              <label class="muted" style="font-weight:600">
+                {tr(lang, '导航布局 (Nav Layout)', 'Navigation Layout')}
+              </label>
+              <div class="gd-seg" style="width:100%">
+                {NAV_LAYOUT_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    class={`gd-seg-btn ${prefs.navLayout === opt.id ? 'active' : ''}`}
+                    style="flex:1"
+                    onClick={() => onUpdatePrefs({ ...prefs, navLayout: opt.id })}
+                  >
+                    {isEn ? opt.en : opt.zh}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div class="field" style="margin-bottom:0">
+              <label class="muted" style="font-weight:600">
+                {tr(lang, '仪表盘视图 (Dashboard View)', 'Dashboard View Mode')}
+              </label>
+              <div class="gd-seg" style="width:100%">
+                {DASHBOARD_STYLE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    class={`gd-seg-btn ${prefs.dashboardStyle === opt.id ? 'active' : ''}`}
+                    style="flex:1"
+                    onClick={() => onUpdatePrefs({ ...prefs, dashboardStyle: opt.id })}
+                  >
+                    {isEn ? opt.en : opt.zh}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div
+              class="row"
+              style="justify-content:space-between;padding:8px 10px;border-radius:var(--radius-sm,4px);border:1px solid var(--border);background:var(--slot-bg)"
+            >
+              <div style="min-width:0">
+                <div style="font-weight:600;font-size:0.92rem">
+                  {tr(lang, '右侧 AI 副驾驶侧栏', 'Right AI Copilot Sidebar')}
+                </div>
+                <div class="muted" style="font-size:0.81rem">
+                  {tr(
+                    lang,
+                    '在页面右侧常驻可折叠 AI 助手，随时分析产线与配方',
+                    'Dock a collapsible AI Copilot rail on the right edge across all panels'
+                  )}
+                </div>
+              </div>
+              <div class="gd-seg" style="flex-shrink:0">
+                <button
+                  type="button"
+                  class={`gd-seg-btn ${prefs.aiCopilotOpen ? 'active' : ''}`}
+                  onClick={() => onUpdatePrefs({ ...prefs, aiCopilotOpen: true })}
+                >
+                  {tr(lang, '开启', 'On')}
+                </button>
+                <button
+                  type="button"
+                  class={`gd-seg-btn ${!prefs.aiCopilotOpen ? 'active' : ''}`}
+                  onClick={() => onUpdatePrefs({ ...prefs, aiCopilotOpen: false })}
+                >
+                  {tr(lang, '关闭', 'Off')}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Right column: Surface Material, Glass Backdrop, Corner Radius */}
+          <div style="display:flex;flex-direction:column;gap:12px">
+            <div class="field" style="margin-bottom:0">
+              <label class="muted" style="font-weight:600">
+                {tr(lang, '界面材质 (Surface Material)', 'Surface Material')}
+              </label>
+              <div class="gd-seg" style="width:100%">
+                {SURFACE_STYLE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    class={`gd-seg-btn ${prefs.surfaceStyle === opt.id ? 'active' : ''}`}
+                    style="flex:1"
+                    onClick={() => onUpdatePrefs({ ...prefs, surfaceStyle: opt.id })}
+                  >
+                    {isEn ? opt.en : opt.zh}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div class="field" style="margin-bottom:0">
+              <label class="muted" style="font-weight:600">
+                {tr(lang, '背景氛围 (Ambient Backdrop)', 'Ambient Backdrop')}
+              </label>
+              <div class="row" style="gap:5px">
+                {BACKDROP_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    class={`btn btn-xs ${prefs.glassBackdrop === opt.id ? 'active' : ''}`}
+                    onClick={() => onUpdatePrefs({ ...prefs, glassBackdrop: opt.id })}
+                  >
+                    {isEn ? opt.en : opt.zh}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div class="field" style="margin-bottom:0">
+              <label class="muted" style="font-weight:600">
+                {tr(lang, '圆角大小 (Corner Radius)', 'Corner Radius')}：<code>{prefs.borderRadius}px</code>
+              </label>
+              <div class="row" style="gap:5px">
+                {RADIUS_OPTIONS.map((r) => (
+                  <button
+                    key={r.v}
+                    type="button"
+                    class={`btn btn-xs ${prefs.borderRadius === r.v ? 'active' : ''}`}
+                    onClick={() => onUpdatePrefs({ ...prefs, borderRadius: r.v })}
+                  >
+                    {isEn ? r.en : r.zh}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* ---- Classic Preserved Themes (10 Original Presets) + Custom Palette Studio ---- */}
       <div class="card">
         <div class="row" style="justify-content:space-between;margin-bottom:6px">
-          <h3 style="margin:0">{isEn ? 'Theme Gallery & Custom Color Studio' : '主题画廊与自定义配色工坊'}</h3>
+          <h3 style="margin:0">
+            {tr(
+              lang,
+              '经典保留主题（浅色 / 柔暗 / 经典暗色）与自定义调色盘',
+              'Classic Preserved Themes (Light / Soft Dark / Industrial Dark) & Custom Palette'
+            )}
+          </h3>
           <button
             type="button"
             class={`btn btn-xs ${prefs.theme === 'custom' ? 'accent' : ''}`}
@@ -291,12 +818,14 @@ export default function SettingsPanel({
           </button>
         </div>
         <div class="muted" style="margin-bottom:6px">
-          {isEn
-            ? '10 built-in presets across Light, Soft Dark, and GTNH Industrial Dark — plus full custom color pickers.'
-            : '提供 10 套精选预设（涵盖浅色清爽、柔灰轻暗与经典工业深色），并支持自由调色定制专属主题。'}
+          {tr(
+            lang,
+            '完整保留全部 10 套经典 GridDeck 预设主题，并支持 9 项自定义调色盘精调。',
+            'All 10 classic GridDeck presets preserved intact — plus full 9-color custom palette studio.'
+          )}
         </div>
 
-        {themeGroups.map((grp) => (
+        {classicThemeGroups.map((grp) => (
           <div key={grp.cat}>
             <div class="gd-theme-group-title">{isEn ? grp.en : grp.zh}</div>
             <div class="gd-theme-grid">
@@ -310,12 +839,14 @@ export default function SettingsPanel({
                   <div class="row" style="justify-content:space-between;width:100%">
                     <strong style="font-size:0.93rem">{isEn ? tp.labelEn : tp.labelZh}</strong>
                     <span class="row" style="gap:3px">
-                      {tp.swatches.map((hex) => (
-                        <span key={hex} class="gd-swatch" style={`background:${hex}`} />
+                      {tp.swatches.map((hex, idx) => (
+                        <span key={`${tp.id}-${idx}`} class="gd-swatch" style={`background:${hex}`} />
                       ))}
                     </span>
                   </div>
-                  <span class="muted" style="font-size:0.82rem">{isEn ? tp.descEn : tp.descZh}</span>
+                  <span class="muted" style="font-size:0.82rem">
+                    {isEn ? tp.descEn : tp.descZh}
+                  </span>
                 </button>
               ))}
             </div>
@@ -406,7 +937,9 @@ export default function SettingsPanel({
                   />
                   <div style="min-width:0">
                     <div style="font-size:0.86rem;font-weight:600">{isEn ? cf.en : cf.zh}</div>
-                    <div class="muted mono-sm" style="font-size:0.78rem">{prefs.customColors[cf.key]}</div>
+                    <div class="muted mono-sm" style="font-size:0.78rem">
+                      {prefs.customColors[cf.key]}
+                    </div>
                   </div>
                 </label>
               ))}
@@ -415,64 +948,17 @@ export default function SettingsPanel({
         )}
       </div>
 
-      {/* ---- Two-Column Studio: Visual Weight & Typography | Bandwidth & Backup ---- */}
+      {/* ---- Two-Column Studio: Typography & Display | Bandwidth & Backup ---- */}
       <div class="gd-settings-grid">
         <div class="card">
-          <h3>{isEn ? 'Surface Weight, Shape & Typography' : '质感轻重、圆角与字体字号'}</h3>
-
-          {/* Surface Style */}
-          <div class="field">
-            <label class="muted" style="font-weight:600">
-              {isEn ? 'Surface Weight (Lighten or Emphasize Casing)' : '界面视觉质感（调整沉重 / 轻盈度）'}
-            </label>
-            <div class="gd-seg">
-              {([
-                ['soft', '轻盈柔和（推荐）', 'Soft & Airy'],
-                ['industrial', '像素立体机壳', '3D Industrial'],
-                ['flat', '极简扁平', 'Minimal Flat']
-              ] as Array<[SurfaceStyleId, string, string]>).map(([id, zh, en]) => (
-                <button
-                  key={id}
-                  type="button"
-                  class={`gd-seg-btn ${prefs.surfaceStyle === id ? 'active' : ''}`}
-                  style="flex:1"
-                  onClick={() => onUpdatePrefs({ ...prefs, surfaceStyle: id })}
-                >
-                  {isEn ? en : zh}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Corner Radius & Density */}
-          <div class="row" style="justify-content:space-between;margin-bottom:12px">
-            <div>
-              <div style="font-weight:600;font-size:0.92rem">{isEn ? 'Corner Radius' : '卡片与按钮圆角'}</div>
-              <div class="muted" style="font-size:0.82rem">{isEn ? 'From sharp MC pixel to rounded' : '从方正像素到柔和圆润'}</div>
-            </div>
-            <div class="gd-seg">
-              {[
-                { v: 2, zh: '方正', en: '2px' },
-                { v: 4, zh: '标准', en: '4px' },
-                { v: 6, zh: '柔和', en: '6px' },
-                { v: 10, zh: '圆润', en: '10px' }
-              ].map((r) => (
-                <button
-                  key={r.v}
-                  type="button"
-                  class={`gd-seg-btn ${prefs.borderRadius === r.v ? 'active' : ''}`}
-                  onClick={() => onUpdatePrefs({ ...prefs, borderRadius: r.v })}
-                >
-                  {isEn ? r.en : r.zh}
-                </button>
-              ))}
-            </div>
-          </div>
+          <h3>{tr(lang, '字体字号、间距密度与界面偏好', 'Typography, Spacing Density & Display')}</h3>
 
           <div class="row" style="justify-content:space-between;margin-bottom:12px">
             <div>
               <div style="font-weight:600;font-size:0.92rem">{isEn ? 'Layout Spacing Density' : '间距与表格密度'}</div>
-              <div class="muted" style="font-size:0.82rem">{isEn ? 'Adjust card & table breathing room' : '控制卡片和表格留白松紧'}</div>
+              <div class="muted" style="font-size:0.82rem">
+                {isEn ? 'Adjust card & table breathing room' : '控制卡片和表格留白松紧'}
+              </div>
             </div>
             <div class="gd-seg">
               {([
@@ -496,7 +982,9 @@ export default function SettingsPanel({
 
           {/* Font Family */}
           <div class="field">
-            <label class="muted" style="font-weight:600">{isEn ? 'UI Font Family' : '界面主字体'}</label>
+            <label class="muted" style="font-weight:600">
+              {isEn ? 'UI Font Family' : '界面主字体'}
+            </label>
             <div class="row" style="gap:6px">
               {FONT_PRESETS.map((fp) => (
                 <button
@@ -527,8 +1015,12 @@ export default function SettingsPanel({
           {/* Monospace Font */}
           <div class="row" style="justify-content:space-between;margin-bottom:12px">
             <div>
-              <div style="font-weight:600;font-size:0.92rem">{isEn ? 'Numbers & Code Font' : '数字与代码等宽字体'}</div>
-              <div class="muted" style="font-size:0.82rem">{isEn ? 'Used for EU/t, TPS, coords & IDs' : '用于 EU/t、TPS、坐标与终端计数'}</div>
+              <div style="font-weight:600;font-size:0.92rem">
+                {isEn ? 'Numbers & Code Font' : '数字与代码等宽字体'}
+              </div>
+              <div class="muted" style="font-size:0.82rem">
+                {isEn ? 'Used for EU/t, TPS, coords & IDs' : '用于 EU/t、TPS、坐标与终端计数'}
+              </div>
             </div>
             <select
               style="max-width:190px"
@@ -649,7 +1141,9 @@ export default function SettingsPanel({
                 checked={prefs.browsingMode}
                 onChange={(e) => onUpdatePrefs({ ...prefs, browsingMode: (e.target as HTMLInputElement).checked })}
               />
-              <span>{isEn ? 'Read-Only Browsing Mode (hide write & edit controls)' : '只读浏览模式（隐藏下单、改样板与布局编辑按钮）'}</span>
+              <span>
+                {isEn ? 'Read-Only Browsing Mode (hide write & edit controls)' : '只读浏览模式（隐藏下单、改样板与布局编辑按钮）'}
+              </span>
             </label>
 
             {onToggleFullscreen && (
@@ -690,11 +1184,11 @@ export default function SettingsPanel({
           </div>
 
           <hr style="border:none;border-top:1px solid var(--border);margin:14px 0" />
-          <h3>{isEn ? 'UI Preferences Backup (JSON)' : '主题、字体与布局 JSON 备份 / 恢复'}</h3>
+          <h3>{isEn ? 'UI Preferences Backup (JSON)' : '主题、布局、字体与仪表盘 JSON 备份 / 恢复'}</h3>
           <p class="muted" style="margin-top:0">
             {isEn
-              ? 'Exports your theme, custom palette, font settings, and dashboard layout into a portable JSON file.'
-              : '一键导出当前主题、自定义调色盘、字体字号及仪表盘布局配置，方便跨浏览器或更换设备快速同步。'}
+              ? 'Exports your theme, style pack layout, custom palette, font settings, and dashboard widgets into a portable JSON file.'
+              : '一键导出当前主题、导航布局、自定义调色盘、字体字号及仪表盘布局配置，方便跨浏览器或更换设备快速同步。'}
           </p>
           <div class="row" style="margin-bottom:8px">
             <button type="button" class="btn" onClick={exportJson}>
@@ -785,7 +1279,10 @@ export default function SettingsPanel({
               : '访客令牌严格只读，无法下单、改样板或执行写操作；明文仅签发时展示一次，服务端仅存 SHA-256 哈希。'}
           </p>
           <div class="row" style="margin-bottom:10px">
-            <select value={newRole} onChange={(e) => setNewRole((e.target as HTMLSelectElement).value as 'OWNER' | 'GUEST')}>
+            <select
+              value={newRole}
+              onChange={(e) => setNewRole((e.target as HTMLSelectElement).value as 'OWNER' | 'GUEST')}
+            >
               <option value="GUEST">{isEn ? 'Guest (Read-Only)' : '访客只读令牌'}</option>
               <option value="OWNER">{isEn ? 'Owner (Full)' : '主人完全令牌'}</option>
             </select>
@@ -822,7 +1319,11 @@ export default function SettingsPanel({
             <div class="card" style="border-color:var(--green);background:rgba(61,214,140,0.08)">
               <div class="row" style="justify-content:space-between">
                 <strong>{isEn ? 'New Token (shown once):' : '新签发令牌（仅此一次展示，请立即复制）：'}</strong>
-                <button type="button" class="btn btn-xs" onClick={() => navigator.clipboard?.writeText(issuedPlaintext)}>
+                <button
+                  type="button"
+                  class="btn btn-xs"
+                  onClick={() => navigator.clipboard?.writeText(issuedPlaintext)}
+                >
                   {isEn ? 'Copy' : '复制'}
                 </button>
               </div>
@@ -844,7 +1345,9 @@ export default function SettingsPanel({
               <tbody>
                 {tokens.map((tk) => (
                   <tr key={tk.id}>
-                    <td><code>{tk.id}</code></td>
+                    <td>
+                      <code>{tk.id}</code>
+                    </td>
                     <td>
                       <span class={`badge ${tk.role === 'GUEST' ? 'b-warn' : 'b-info'}`}>
                         {labelRole(lang, tk.role)}

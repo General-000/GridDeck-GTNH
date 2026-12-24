@@ -1,10 +1,27 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
+import {
+  AreaSparkline,
+  CapsuleBarChart,
+  CapsuleBarItem,
+  IsometricFactoryHero,
+  MilestoneStage,
+  MilestoneTrack,
+  RingDonut,
+  RingDonutSegment,
+  SemiGauge
+} from '../../components/BentoCharts';
 import { socket } from '../../core/GridDeckSocket';
 import { formatCompact, formatCompactBig, formatDuration, formatTime } from '../../core/format';
 import { labelExtName, labelExtState, labelNetStatus, t, tr } from '../../core/i18n';
 import { PanelProps } from '../../core/panelRegistry';
 import { asArr, asBool, asNum, asRec, asStr } from '../../core/parse';
-import { DashboardWidgetConfig, DEFAULT_DASHBOARD_WIDGETS } from '../../core/uiPrefs';
+import {
+  DashboardStyleId,
+  DashboardWidgetConfig,
+  DEFAULT_DASHBOARD_WIDGETS,
+  THEME_PRESETS,
+  UiPrefs
+} from '../../core/uiPrefs';
 import { usePolling } from '../../core/usePolling';
 import { Icon } from '../../shell/icons';
 
@@ -111,9 +128,21 @@ interface FleetSummary {
   vehiclesTotal: number;
 }
 
+interface TelemetryHistory {
+  labels: string[];
+  tpsHistory: number[];
+  msptHistory: number[];
+  heapHistory: number[];
+  powerNetHistory: number[];
+}
+
+type TrendMetricKey = 'mspt' | 'tps' | 'heap' | 'power';
+
 interface DashboardProps extends PanelProps {
   widgets: DashboardWidgetConfig[];
   onChangeWidgets: (next: DashboardWidgetConfig[]) => void;
+  prefs?: UiPrefs;
+  onUpdatePrefs?: (next: UiPrefs) => void;
 }
 
 interface WidgetCatalogDef {
@@ -158,6 +187,8 @@ const QUICK_LAUNCH_TILES: QuickLaunchDef[] = [
   { navId: 'rts', extId: 'rts', icon: 'rts', colorVar: '--gt-uv', subZh: '俯视 3D 沙盘', subEn: '3D Tactical Map', labelZh: '3D 指挥沙盘', labelEn: '3D RTS Map' },
   { navId: 'chat', extId: 'social', icon: 'chat', colorVar: '--gt-luv', subZh: '游戏互通与截图', subEn: 'In-Game & Media', labelZh: '聊天与截图', labelEn: 'Chat & Media' }
 ];
+
+const HISTORY_LIMIT = 16;
 
 function fmtUptime(sec: number, isEn: boolean): string {
   if (isEn) {
@@ -289,15 +320,24 @@ function segmentedBarStyle(pct: number, colorVar: string): string {
   return `width:${clamped}%;background:repeating-linear-gradient(90deg, ${colorVar} 0px, ${colorVar} 10px, rgba(0,0,0,0.24) 10px, rgba(0,0,0,0.24) 12px)`;
 }
 
+function computeVitalsHealth(tps: number, mspt: number): number {
+  const tpsScore = Math.max(0, Math.min(1, tps / 20)) * 65;
+  const msptScore = Math.max(0, Math.min(1, (55 - Math.max(0, mspt)) / 50)) * 35;
+  return Math.max(0, Math.min(100, Math.round(tpsScore + msptScore)));
+}
+
 export default function DashboardPanel({
   hello,
   lang,
   browsingMode,
   selectedNetworkId,
+  networks,
   onNavigate,
   onSelectNetwork,
   widgets,
-  onChangeWidgets
+  onChangeWidgets,
+  prefs,
+  onUpdatePrefs
 }: DashboardProps) {
   const [vitals, setVitals] = useState<VitalsPayload | null>(null);
   const [aeSummary, setAeSummary] = useState<AeSummary>({
@@ -357,6 +397,18 @@ export default function DashboardPanel({
     vehiclesTotal: 0
   });
 
+  // In-memory rolling telemetry history buffer (last 16 samples, zero extra RPCs)
+  const [history, setHistory] = useState<TelemetryHistory>({
+    labels: [],
+    tpsHistory: [],
+    msptHistory: [],
+    heapHistory: [],
+    powerNetHistory: []
+  });
+  const [trendMetric, setTrendMetric] = useState<TrendMetricKey>('mspt');
+  const [localStyle, setLocalStyle] = useState<DashboardStyleId>('classic');
+  const [showWidgetsInBento, setShowWidgetsInBento] = useState(false);
+
   const [editMode, setEditMode] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
   const [dragId, setDragId] = useState<string | null>(null);
@@ -367,6 +419,9 @@ export default function DashboardPanel({
   const [lastUpdatedAt, setLastUpdatedAt] = useState(0);
   const [degradedSources, setDegradedSources] = useState<string[]>([]);
 
+  const dashboardStyle: DashboardStyleId = prefs?.dashboardStyle ?? localStyle;
+  const isBento = dashboardStyle === 'bento';
+
   const mountedRef = useRef(true);
   const helloRef = useRef(hello);
   helloRef.current = hello;
@@ -374,12 +429,40 @@ export default function DashboardPanel({
   selectedNetRef.current = selectedNetworkId;
   const widgetsRef = useRef(widgets);
   widgetsRef.current = widgets;
+  const dashboardStyleRef = useRef<DashboardStyleId>(dashboardStyle);
+  dashboardStyleRef.current = dashboardStyle;
+  const vitalsRef = useRef<VitalsPayload | null>(vitals);
+  vitalsRef.current = vitals;
+  const gtSummaryRef = useRef<GtSummary>(gtSummary);
+  gtSummaryRef.current = gtSummary;
 
   const isEn = lang === 'en';
   const effectiveEdit = editMode && !browsingMode;
   const activeExtIds = new Set((hello.extensions || []).filter((e) => e.state === 'ENABLED').map((e) => e.id));
   const activeExtSig = Array.from(activeExtIds).sort().join(',');
   const widgetTypeSig = Array.from(new Set(widgets.map((w) => w.type))).sort().join(',');
+
+  const isLightTheme = prefs
+    ? prefs.theme === 'custom'
+      ? Boolean(prefs.customColors.isLight)
+      : Boolean(THEME_PRESETS.find((p) => p.id === prefs.theme)?.palette.isLight)
+    : typeof document !== 'undefined' && document.documentElement.getAttribute('data-scheme') === 'light';
+
+  function setDashboardStyle(next: DashboardStyleId) {
+    if (prefs && onUpdatePrefs) {
+      onUpdatePrefs({ ...prefs, dashboardStyle: next });
+    } else {
+      setLocalStyle(next);
+    }
+  }
+
+  function handleToggleCopilot() {
+    if (prefs && onUpdatePrefs) {
+      onUpdatePrefs({ ...prefs, aiCopilotOpen: !prefs.aiCopilotOpen });
+    } else {
+      onNavigate?.('ai');
+    }
+  }
 
   function getEnabledExtSet(): Set<string> {
     return new Set((helloRef.current.extensions || []).filter((e) => e.state === 'ENABLED').map((e) => e.id));
@@ -388,19 +471,28 @@ export default function DashboardPanel({
   async function refreshFast(showSpinner = false) {
     if (showSpinner) setLoading(true);
     const degraded: string[] = [];
+    const snap: {
+      vitals: VitalsPayload | null;
+      gtPower: ReturnType<typeof parseGtPowerFields> | null;
+    } = { vitals: null, gtPower: null };
+
     try {
       const extSet = getEnabledExtSet();
       const targetNet = selectedNetRef.current;
       const mountedTypes = new Set(widgetsRef.current.map((w) => w.type));
+      const bentoActive = dashboardStyleRef.current === 'bento';
 
       const needVitals =
-        mountedTypes.has('vitals') || mountedTypes.has('networks') || mountedTypes.has('tick_budget');
-      const needAeNet = mountedTypes.has('ae_storage') || mountedTypes.has('ae_cpus');
-      const needAeCpu = mountedTypes.has('ae_cpus');
-      const needGt = mountedTypes.has('gt_power');
-      const needAlerts = mountedTypes.has('alerts_live');
-      const needPlayers = mountedTypes.has('vitals') || mountedTypes.has('alerts_live');
-      const needFleet = mountedTypes.has('rts_fleet');
+        bentoActive ||
+        mountedTypes.has('vitals') ||
+        mountedTypes.has('networks') ||
+        mountedTypes.has('tick_budget');
+      const needAeNet = bentoActive || mountedTypes.has('ae_storage') || mountedTypes.has('ae_cpus');
+      const needAeCpu = bentoActive || mountedTypes.has('ae_cpus');
+      const needGt = bentoActive || mountedTypes.has('gt_power');
+      const needAlerts = bentoActive || mountedTypes.has('alerts_live');
+      const needPlayers = bentoActive || mountedTypes.has('vitals') || mountedTypes.has('alerts_live');
+      const needFleet = bentoActive || mountedTypes.has('rts_fleet');
 
       const tasks: Array<Promise<void>> = [];
 
@@ -410,7 +502,8 @@ export default function DashboardPanel({
             try {
               const vRes = await socket.request('platform.vitals', {}, 5000);
               if (mountedRef.current && vRes.payload) {
-                setVitals(vRes.payload as VitalsPayload);
+                snap.vitals = vRes.payload as VitalsPayload;
+                setVitals(snap.vitals);
               }
             } catch (err) {
               console.warn('[Dashboard] platform.vitals failed:', err);
@@ -501,11 +594,14 @@ export default function DashboardPanel({
                   })
               ]);
               if (!mountedRef.current) return;
+              if (pRes) {
+                snap.gtPower = parseGtPowerFields(pRes.payload);
+              }
               if (pRes || mRes) {
                 setGtSummary((prev) => ({
                   ...prev,
                   loaded: true,
-                  ...(pRes ? parseGtPowerFields(pRes.payload) : {}),
+                  ...(snap.gtPower ?? {}),
                   ...(mRes ? parseGtMachineCounts(mRes.payload) : {})
                 }));
               }
@@ -604,8 +700,34 @@ export default function DashboardPanel({
 
       await Promise.all(tasks);
       if (mountedRef.current) {
+        const now = Date.now();
         setDegradedSources(degraded);
-        setLastUpdatedAt(Date.now());
+        setLastUpdatedAt(now);
+
+        // Append rolling telemetry sample from this poll tick (last 16 samples, zero extra RPCs)
+        const vSnap = snap.vitals ?? vitalsRef.current;
+        if (vSnap) {
+          const gtSnap = snap.gtPower ?? gtSummaryRef.current;
+          const tpsSample = Number(Math.max(0, Math.min(20, vSnap.tps)).toFixed(2));
+          const msptSample = Number(Math.max(0, vSnap.mspt).toFixed(2));
+          const heapSample = Math.min(
+            100,
+            Math.max(0, Math.round((vSnap.heapUsedMb / Math.max(1, vSnap.heapMaxMb)) * 100))
+          );
+          const powerSample =
+            gtSnap.wirelessAvailable && gtSnap.wirelessEu !== '0'
+              ? gtSnap.wirelessDeltaEut
+              : gtSnap.lscInputEut - gtSnap.lscOutputEut;
+          const sampleLabel = formatTime(now);
+
+          setHistory((prev) => ({
+            labels: [...prev.labels, sampleLabel].slice(-HISTORY_LIMIT),
+            tpsHistory: [...prev.tpsHistory, tpsSample].slice(-HISTORY_LIMIT),
+            msptHistory: [...prev.msptHistory, msptSample].slice(-HISTORY_LIMIT),
+            heapHistory: [...prev.heapHistory, heapSample].slice(-HISTORY_LIMIT),
+            powerNetHistory: [...prev.powerNetHistory, powerSample].slice(-HISTORY_LIMIT)
+          }));
+        }
       }
     } finally {
       if (showSpinner && mountedRef.current) setLoading(false);
@@ -697,18 +819,18 @@ export default function DashboardPanel({
     };
   }, []);
 
-  // Lightweight 6s visibility- & socket-aware telemetry polling (only queries mounted widget types)
+  // Lightweight 6s visibility- & socket-aware telemetry polling
   usePolling(() => refreshFast(false), 6000, { socket, enabled: true, immediate: true });
 
-  // Refresh immediately when selected network, active extensions, or mounted widget types change
+  // Refresh immediately when selected network, active extensions, mounted widgets, or dashboard style change
   const prevDepSigRef = useRef('');
   useEffect(() => {
-    const depSig = `${selectedNetworkId || ''}|${activeExtSig}|${widgetTypeSig}`;
+    const depSig = `${selectedNetworkId || ''}|${activeExtSig}|${widgetTypeSig}|${dashboardStyle}`;
     if (prevDepSigRef.current && prevDepSigRef.current !== depSig && socket.isOpen) {
       void refreshFast(false);
     }
     prevDepSigRef.current = depSig;
-  }, [selectedNetworkId, activeExtSig, widgetTypeSig]);
+  }, [selectedNetworkId, activeExtSig, widgetTypeSig, dashboardStyle]);
 
   // Heavy fetches (quest lines + NEI recipe meta) strictly on mount / extension activation (NOT on timer)
   useEffect(() => {
@@ -829,17 +951,23 @@ export default function DashboardPanel({
     return 'badge b-err';
   }
 
-  // Computed metrics for Status Ribbon
+  // Computed metrics shared by Classic & Bento views
   const tpsVal = vitals ? vitals.tps : 20.0;
   const msptVal = vitals ? vitals.mspt : 0.0;
   const heapPct = vitals ? Math.min(100, Math.round((vitals.heapUsedMb / Math.max(1, vitals.heapMaxMb)) * 100)) : 0;
   const tpsTier = tpsVal >= 19 ? 'tier-ok' : tpsVal >= 15 ? 'tier-warn' : 'tier-err';
   const tpsColorCls = tpsVal >= 19 ? 'c-ok' : tpsVal >= 15 ? 'c-warn' : 'c-err';
   const heapBarColor = heapPct >= 85 ? 'var(--red)' : heapPct >= 70 ? 'var(--amber)' : 'var(--green)';
+  const vitalsHealthPct = computeVitalsHealth(tpsVal, msptVal);
+  const vitalsHealthColor =
+    vitalsHealthPct >= 85 ? 'var(--green)' : vitalsHealthPct >= 60 ? 'var(--amber)' : 'var(--red)';
 
   const gtHasWireless = gtSummary.wirelessAvailable && gtSummary.wirelessEu !== '0';
+  const gtNetEut = gtHasWireless ? gtSummary.wirelessDeltaEut : gtSummary.lscInputEut - gtSummary.lscOutputEut;
   const gtMainText = !activeExtIds.has('gt')
-    ? isEn ? 'Disabled' : '未启用'
+    ? isEn
+      ? 'Disabled'
+      : '未启用'
     : !gtSummary.loaded
       ? '—'
       : gtHasWireless
@@ -850,6 +978,27 @@ export default function DashboardPanel({
 
   const questPct =
     questSummary.total > 0 ? Math.min(100, Math.round((questSummary.completed / questSummary.total) * 100)) : 0;
+
+  const allExts = vitals?.extensions || hello.extensions || [];
+  const enabledExtsCount = allExts.filter((e) => e.state === 'ENABLED').length;
+  const faultedExtsCount = allExts.filter(
+    (e) => e.state === 'FAULTED' || e.state === 'REJECTED' || e.state === 'TRIPPED'
+  ).length;
+  const totalExtsCount = allExts.length;
+  const extHealthPct = totalExtsCount > 0 ? Math.round((enabledExtsCount / totalExtsCount) * 100) : 0;
+
+  const reportedNetworks = vitals?.networks || [];
+  const aeNetsReported = reportedNetworks.filter((n) => !n.sourceExt || n.sourceExt === 'ae');
+  const aeOnlineNets = Math.max(
+    aeSummary.networks,
+    aeNetsReported.filter((n) => n.status === 'healthy' && !n.stale).length
+  );
+  const aeOfflineNets = aeNetsReported.filter((n) => n.status !== 'healthy' || n.stale).length;
+  const aeIdleCpus = Math.max(0, aeSummary.totalCpus - aeSummary.busyCpus);
+
+  const selectedNetMeta =
+    reportedNetworks.find((n) => n.networkId === selectedNetworkId) ||
+    (networks || []).find((n) => n.networkId === selectedNetworkId);
 
   const tile1Click = () => {
     if (hello.user.op && onNavigate) {
@@ -1288,6 +1437,1064 @@ export default function DashboardPanel({
     );
   }
 
+  function renderViewSwitcher() {
+    return (
+      <div class="gd-seg" role="group" aria-label={tr(lang, '仪表盘视图切换', 'Dashboard View Switcher')}>
+        <button
+          type="button"
+          class={`gd-seg-btn ${isBento ? 'active' : ''}`}
+          onClick={() => setDashboardStyle('bento')}
+        >
+          {tr(lang, 'Bento 驾驶舱', 'Bento')}
+        </button>
+        <button
+          type="button"
+          class={`gd-seg-btn ${!isBento ? 'active' : ''}`}
+          onClick={() => setDashboardStyle('classic')}
+        >
+          {tr(lang, '经典卡片', 'Classic')}
+        </button>
+      </div>
+    );
+  }
+
+  function renderEditControls() {
+    if (browsingMode) return null;
+    return (
+      <>
+        <button
+          type="button"
+          class={`btn ${effectiveEdit ? 'accent' : ''}`}
+          onClick={() => {
+            const nextEdit = !editMode;
+            setEditMode(nextEdit);
+            setShowAdd(false);
+            if (nextEdit && isBento) {
+              setShowWidgetsInBento(true);
+            }
+          }}
+        >
+          {effectiveEdit ? t(lang, 'dash.doneEdit') : t(lang, 'dash.edit')}
+        </button>
+        {effectiveEdit && (
+          <>
+            <button type="button" class="btn" onClick={() => setShowAdd((v) => !v)}>
+              + {t(lang, 'dash.addWidget')}
+            </button>
+            <button type="button" class="btn" disabled={undoStack.length === 0} onClick={undo}>
+              {isEn ? 'Undo' : '撤销'}
+            </button>
+            <button type="button" class="btn" disabled={redoStack.length === 0} onClick={redo}>
+              {isEn ? 'Redo' : '重做'}
+            </button>
+            <button
+              type="button"
+              class="btn"
+              onClick={() => commitWidgets(DEFAULT_DASHBOARD_WIDGETS.map((w) => ({ ...w })))}
+            >
+              {t(lang, 'dash.reset')}
+            </button>
+          </>
+        )}
+      </>
+    );
+  }
+
+  function renderAddWidgetCard() {
+    if (!effectiveEdit || !showAdd) return null;
+    return (
+      <div class="card" style="border-color:var(--accent);border-left:3px solid var(--accent)">
+        <div class="row" style="justify-content:space-between;margin-bottom:8px">
+          <strong>{isEn ? 'Add Dashboard Widget (9 Modular Types)' : '选择要添加的仪表盘模块（共 9 种）'}</strong>
+          <button type="button" class="btn btn-xs" onClick={() => setShowAdd(false)}>
+            ×
+          </button>
+        </div>
+        <div class="row" style="gap:6px">
+          {WIDGET_CATALOG.map((item) => (
+            <button key={item.type} type="button" class="btn" onClick={() => addWidget(item.type)}>
+              <span style={`color:var(${item.accentVar});display:inline-flex`}>
+                <Icon name={item.icon} size={13} />
+              </span>
+              <span>+ {isEn ? item.labelEn : item.labelZh}</span>
+              <span class="muted mono-sm" style="font-size:0.85rem">
+                {item.defaultSpan}x
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  function renderModularWidgetGrid() {
+    return (
+      <div class="gd-dash-grid">
+        {widgets.map((w) => {
+          const def = WIDGET_CATALOG.find((c) => c.type === w.type);
+          const title = def ? (isEn ? def.labelEn : def.labelZh) : w.type;
+          const isDropTarget = effectiveEdit && dragOverId === w.id && dragId !== w.id && !w.locked;
+          return (
+            <section
+              key={w.id}
+              class={`card gd-widget span-${w.span} ${effectiveEdit ? 'editable' : ''} ${w.locked ? 'locked' : ''}`}
+              style={`min-width:0;${isDropTarget ? 'border-color:var(--cyan);box-shadow:0 0 0 1px var(--cyan)' : ''}`}
+              draggable={effectiveEdit && !w.locked}
+              onDragStart={() => setDragId(w.id)}
+              onDragEnd={() => {
+                setDragId(null);
+                setDragOverId(null);
+              }}
+              onDragOver={(e) => {
+                if (effectiveEdit) {
+                  e.preventDefault();
+                  if (!w.locked && dragOverId !== w.id) setDragOverId(w.id);
+                }
+              }}
+              onDragLeave={() => {
+                if (dragOverId === w.id) setDragOverId(null);
+              }}
+              onDrop={() => onDropOn(w.id)}
+            >
+              <div class="gd-widget-hdr">
+                <div class="row" style="gap:6px;min-width:0">
+                  {effectiveEdit && !w.locked && (
+                    <span class="muted" style="cursor:grab;user-select:none">
+                      ⋮⋮
+                    </span>
+                  )}
+                  {def && (
+                    <span style={`color:var(${def.accentVar});display:inline-flex`}>
+                      <Icon name={def.icon} size={15} />
+                    </span>
+                  )}
+                  <h3 style="margin:0;font-size:1rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                    {title}
+                  </h3>
+                  {w.locked && (
+                    <span class="badge" style="font-size:0.85rem">
+                      {isEn ? 'Locked' : '已锁定'}
+                    </span>
+                  )}
+                </div>
+                {effectiveEdit && (
+                  <div class="row" style="gap:4px;flex-shrink:0">
+                    <button
+                      type="button"
+                      class="btn btn-xs"
+                      title={isEn ? 'Cycle column span (1x/2x/3x)' : '切换跨列宽度 (1x/2x/3x)'}
+                      onClick={() => cycleSpan(w.id)}
+                    >
+                      {w.span}x
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-xs"
+                      title={isEn ? 'Lock / Unlock' : '锁定 / 解锁'}
+                      onClick={() => toggleLock(w.id)}
+                    >
+                      {w.locked ? '🔓' : '🔒'}
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-xs danger"
+                      title={isEn ? 'Remove widget' : '移除组件'}
+                      onClick={() => removeWidget(w.id)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                )}
+              </div>
+              {renderWidgetBody(w)}
+            </section>
+          );
+        })}
+      </div>
+    );
+  }
+
+  // ============================================================================
+  // Bento Visual Cockpit View (`prefs.dashboardStyle === 'bento'`)
+  // ============================================================================
+  if (isBento) {
+    const msptSeries = history.msptHistory.length > 0 ? history.msptHistory : [msptVal];
+    const tpsSeries = history.tpsHistory.length > 0 ? history.tpsHistory : [tpsVal];
+    const heapSeries = history.heapHistory.length > 0 ? history.heapHistory : [heapPct];
+    const powerSeries = history.powerNetHistory.length > 0 ? history.powerNetHistory : [gtNetEut];
+    const seriesLabels =
+      history.labels.length > 0 ? history.labels : [lastUpdatedAt > 0 ? formatTime(lastUpdatedAt) : '--:--'];
+
+    const msptColor = msptVal < 35 ? 'var(--green)' : msptVal < 48 ? 'var(--amber)' : 'var(--red)';
+
+    // AE2 Donut segments: Online vs Offline networks + Busy vs Idle CPUs
+    const aeDonutSegments: RingDonutSegment[] = [
+      { label: tr(lang, '在线网络', 'Online Nets'), value: aeOnlineNets, color: 'var(--cyan)' },
+      { label: tr(lang, '离线网络', 'Offline Nets'), value: aeOfflineNets, color: 'var(--red)' },
+      { label: tr(lang, '繁忙 CPU', 'Busy CPUs'), value: aeSummary.busyCpus, color: 'var(--accent)' },
+      { label: tr(lang, '空闲 CPU', 'Idle CPUs'), value: aeIdleCpus, color: 'var(--green)' }
+    ];
+
+    // GT5U Machine capsule bars
+    const gtMachineBars: CapsuleBarItem[] = [
+      {
+        label: tr(lang, '运行', 'Run'),
+        value: gtSummary.machinesRunning,
+        active: gtSummary.machinesRunning > 0 && gtSummary.machinesIssue === 0,
+        color: 'var(--green)',
+        tooltip: `${tr(lang, '运行中机器', 'Running')}: ${gtSummary.machinesRunning}`
+      },
+      {
+        label: tr(lang, '待机', 'Idle'),
+        value: gtSummary.machinesIdle,
+        color: 'var(--cyan)',
+        tooltip: `${tr(lang, '待机机器', 'Idle')}: ${gtSummary.machinesIdle}`
+      },
+      {
+        label: tr(lang, '异常', 'Issue'),
+        value: gtSummary.machinesIssue,
+        active: gtSummary.machinesIssue > 0,
+        color: 'var(--red)',
+        tooltip: `${tr(lang, '异常/待维护', 'Issue')}: ${gtSummary.machinesIssue}`
+      },
+      {
+        label: tr(lang, '停机', 'Off'),
+        value: gtSummary.machinesDisabled,
+        color: 'var(--amber)',
+        tooltip: `${tr(lang, '停机/关闭', 'Stopped')}: ${gtSummary.machinesDisabled}`
+      }
+    ];
+
+    // Base Milestones stages
+    const recipeReadyPct = !activeExtIds.has('recipe')
+      ? 0
+      : recipeSummary.building
+        ? 55
+        : recipeSummary.totalRecipes > 0
+          ? 100
+          : recipeSummary.loaded
+            ? 15
+            : 0;
+    const fleetCount = fleetSummary.rtsAnchors + fleetSummary.vehiclesTotal;
+    const fleetPct =
+      !activeExtIds.has('rts') && !activeExtIds.has('vehicle')
+        ? 0
+        : fleetCount > 0
+          ? Math.min(100, 35 + fleetCount * 15)
+          : 20;
+
+    const milestoneStages: MilestoneStage[] = [
+      {
+        id: 'quest',
+        label: tr(lang, 'BetterQuesting 主线进度', 'BetterQuesting Progress'),
+        percent: activeExtIds.has('quest') ? questPct : 0,
+        status: !activeExtIds.has('quest')
+          ? 'pending'
+          : questSummary.unclaimed > 0
+            ? 'warn'
+            : questPct >= 100
+              ? 'done'
+              : 'active',
+        meta: !activeExtIds.has('quest')
+          ? tr(lang, '未启用', 'Off')
+          : questSummary.loaded
+            ? `${questSummary.completed}/${questSummary.total}`
+            : '…'
+      },
+      {
+        id: 'recipe',
+        label: tr(lang, 'NEI 配方索引库', 'NEI Recipe Index'),
+        percent: recipeReadyPct,
+        status: !activeExtIds.has('recipe')
+          ? 'pending'
+          : recipeSummary.building
+            ? 'warn'
+            : recipeSummary.totalRecipes > 0
+              ? 'done'
+              : 'pending',
+        meta: !activeExtIds.has('recipe')
+          ? tr(lang, '未启用', 'Off')
+          : recipeSummary.loaded
+            ? `${formatCompact(recipeSummary.totalRecipes)}`
+            : '…'
+      },
+      {
+        id: 'ext',
+        label: tr(lang, '扩展生态健康度', 'Active Extensions'),
+        percent: extHealthPct,
+        status: faultedExtsCount > 0 ? 'warn' : enabledExtsCount > 0 ? 'done' : 'pending',
+        meta: `${enabledExtsCount}/${totalExtsCount}`
+      },
+      {
+        id: 'fleet',
+        label: tr(lang, 'RTS 视野与载具编队', 'RTS & Vehicle Fleet'),
+        percent: fleetPct,
+        status: fleetCount > 0 ? 'active' : 'pending',
+        meta: `${fleetSummary.rtsAnchors} RTS · ${fleetSummary.vehiclesTotal} ${tr(lang, '载具', 'Units')}`
+      }
+    ];
+
+    // Wide trend card metric configuration
+    const activeTrend: {
+      values: number[];
+      color: string;
+      unit: string;
+      headline: string;
+      sub: string;
+    } =
+      trendMetric === 'tps'
+        ? {
+            values: tpsSeries,
+            color: tpsVal >= 19 ? 'var(--green)' : tpsVal >= 15 ? 'var(--amber)' : 'var(--red)',
+            unit: 'TPS',
+            headline: `${tpsVal.toFixed(2)} TPS`,
+            sub: tr(lang, '目标 20.0 TPS · 最近 16 次遥测采样', 'Target 20.0 TPS · Last 16 live samples')
+          }
+        : trendMetric === 'heap'
+          ? {
+              values: heapSeries,
+              color: heapBarColor,
+              unit: '%',
+              headline: vitals ? `${vitals.heapUsedMb} / ${vitals.heapMaxMb} MB (${heapPct}%)` : `${heapPct}%`,
+              sub: tr(lang, 'JVM 堆内存占用率实时轨迹', 'Live JVM heap occupancy trajectory')
+            }
+          : trendMetric === 'power'
+            ? {
+                values: powerSeries,
+                color: gtNetEut >= 0 ? 'var(--green)' : 'var(--red)',
+                unit: 'EU/t',
+                headline: formatNumRate(gtNetEut, 'EU/t', true),
+                sub: tr(lang, 'GT5U 无线电网 / LSC 净功率变化率', 'GT5U wireless / LSC net power delta')
+              }
+            : {
+                values: msptSeries,
+                color: msptColor,
+                unit: 'ms',
+                headline: `${msptVal.toFixed(2)} ms`,
+                sub: tr(lang, '50 ms 单 Tick 预算内越低越流畅', 'Lower is smoother within 50 ms tick budget')
+              };
+
+    // Stacked tick-budget & subsystem breakdown bars (all scaled 0..100%)
+    const tickMs = vitals?.lastTickUsedMs ?? 0;
+    const worldTickPct = Math.min(100, Math.round((Math.max(0, msptVal - tickMs) / 50) * 100));
+    const gdTickPct = Math.min(100, Math.round((tickMs / 50) * 100));
+    const cpuUtilPct =
+      aeSummary.totalCpus > 0 ? Math.min(100, Math.round((aeSummary.busyCpus / aeSummary.totalCpus) * 100)) : 0;
+    const gtRunPct =
+      gtSummary.machinesTotal > 0
+        ? Math.min(100, Math.round((gtSummary.machinesRunning / gtSummary.machinesTotal) * 100))
+        : 0;
+    const gtIssuePct =
+      gtSummary.machinesTotal > 0
+        ? Math.min(100, Math.round((gtSummary.machinesIssue / gtSummary.machinesTotal) * 100))
+        : 0;
+    const tasksLoadPct = Math.min(100, (vitals?.tasksThisTick ?? 0) * 6);
+    const queueBacklogPct = Math.min(100, (vitals?.queueDepth ?? 0) * 6);
+    const extFaultPct = totalExtsCount > 0 ? Math.round((faultedExtsCount / totalExtsCount) * 100) : 0;
+
+    const subsystemBars: CapsuleBarItem[] = [
+      {
+        label: 'Tick',
+        value: worldTickPct,
+        secondary: gdTickPct,
+        active: worldTickPct + gdTickPct >= 75,
+        color: msptColor,
+        tooltip: `World ${Math.max(0, msptVal - tickMs).toFixed(1)} ms + GridDeck ${tickMs.toFixed(2)} ms / 50 ms`
+      },
+      {
+        label: 'Heap',
+        value: heapPct,
+        active: heapPct >= 80,
+        color: heapBarColor,
+        tooltip: `${tr(lang, 'JVM 堆内存', 'JVM Heap')}: ${heapPct}%`
+      },
+      {
+        label: 'CPU',
+        value: cpuUtilPct,
+        color: 'var(--accent)',
+        tooltip: `${tr(lang, 'AE 合成 CPU 占用', 'AE CPU Utilization')}: ${aeSummary.busyCpus}/${aeSummary.totalCpus} (${cpuUtilPct}%)`
+      },
+      {
+        label: 'GT',
+        value: gtRunPct,
+        secondary: gtIssuePct,
+        active: gtIssuePct > 0,
+        color: 'var(--green)',
+        tooltip: `${tr(lang, 'GT 运行/异常', 'GT Run/Issue')}: ${gtSummary.machinesRunning}/${gtSummary.machinesIssue} (${gtSummary.machinesTotal})`
+      },
+      {
+        label: 'EXT',
+        value: extHealthPct,
+        secondary: extFaultPct,
+        color: 'var(--cyan)',
+        tooltip: `${tr(lang, '扩展启用/异常', 'EXT Enabled/Fault')}: ${enabledExtsCount}/${faultedExtsCount} (${totalExtsCount})`
+      },
+      {
+        label: 'Queue',
+        value: tasksLoadPct,
+        secondary: queueBacklogPct,
+        color: 'var(--indigo)',
+        tooltip: `${tr(lang, '本 Tick 任务', 'Tick Tasks')}: ${vitals?.tasksThisTick ?? 0} + ${tr(lang, '排队', 'Queue')}: ${vitals?.queueDepth ?? 0}`
+      }
+    ];
+
+    const bentoQuickPills = [
+      { navId: 'storage', extId: 'ae', icon: 'storage', labelZh: 'AE 终端', labelEn: 'AE Terminal' },
+      { navId: 'rts', extId: 'rts', icon: 'rts', labelZh: '3D 沙盘', labelEn: '3D RTS' },
+      { navId: 'power', extId: 'gt', icon: 'power', labelZh: 'GT 电力', labelEn: 'GT Power' },
+      { navId: 'recipes', extId: 'recipe', icon: 'recipes', labelZh: 'NEI 配方', labelEn: 'Recipes' },
+      { navId: 'quests', extId: 'quest', icon: 'quests', labelZh: '任务书', labelEn: 'Quests' },
+      { navId: 'chat', extId: 'social', icon: 'chat', labelZh: '聊天互通', labelEn: 'Chat' },
+      { navId: 'patterns', extId: 'ae', icon: 'patterns', labelZh: '样板台', labelEn: 'Patterns' },
+      { navId: 'ordering', extId: 'ae', icon: 'ordering', labelZh: '自动下单', labelEn: 'Order' }
+    ];
+
+    return (
+      <div class="gd-bento-root" style="min-width:0;max-width:100%">
+        {/* ---- Bento Hero Banner (Adapts to Industrial Smart Hub Light / Spatial Glass / Obsidian / Charcoal / Aurora) ---- */}
+        <section class="gd-bento-hero">
+          {isLightTheme && (
+            <div class="gd-bento-hero-bg" aria-hidden="true">
+              <IsometricFactoryHero isLight={true} />
+            </div>
+          )}
+
+          <div class="gd-bento-hero-content">
+            <div class="gd-page-title" style="margin-bottom:4px">
+              <Icon name="dashboard" size={19} />
+              <span>
+                {isLightTheme
+                  ? tr(lang, '工业智能中枢 · 基地驾驶舱', 'Industrial Smart Hub · Cockpit')
+                  : tr(lang, '基地总览 · Bento 视觉驾驶舱', 'Base Command · Bento Cockpit')}
+              </span>
+              <span class="gd-live-dot" title={isEn ? 'Live 6s Telemetry' : '6 秒实时遥测'} />
+              {lastUpdatedAt > 0 && (
+                <span class="badge" style="font-size:0.8rem">
+                  {formatTime(lastUpdatedAt)}
+                </span>
+              )}
+              {degradedSources.length > 0 && (
+                <span
+                  class="badge b-warn"
+                  style="font-size:0.8rem"
+                  title={tr(
+                    lang,
+                    `部分数据源读取异常：${degradedSources.join(', ')}`,
+                    `Partial telemetry degraded: ${degradedSources.join(', ')}`
+                  )}
+                >
+                  {tr(lang, `降级 ${degradedSources.length}`, `Degraded ${degradedSources.length}`)}
+                </span>
+              )}
+            </div>
+
+            <div class="muted" style="margin-bottom:10px">
+              {tr(
+                lang,
+                '实时汇聚 TPS/MSPT、AE2 物流与合成、GT5U 电力机器与主线里程碑，所有图表基于 6 秒增量遥测自动演化。',
+                'Live telemetry across TPS/MSPT, AE2 storage & crafting, GT5U power & machines, and base milestones.'
+              )}
+            </div>
+
+            <div class="gd-bento-pill-row">
+              <button
+                type="button"
+                class="gd-bento-pill"
+                style="cursor:pointer"
+                onClick={() => onNavigate?.('topology')}
+                title={tr(lang, '查看网络拓扑', 'Open Network Topology')}
+              >
+                <span style="color:var(--cyan);display:inline-flex">
+                  <Icon name="topology" size={12} />
+                </span>
+                <span>
+                  {selectedNetMeta
+                    ? selectedNetMeta.name
+                    : tr(lang, `全局网络 (${aeOnlineNets} 在线)`, `All Networks (${aeOnlineNets} online)`)}
+                </span>
+              </button>
+              <span class="gd-bento-pill">
+                <span style="color:var(--accent);display:inline-flex">
+                  <Icon name="activity" size={12} />
+                </span>
+                <span>
+                  {tr(lang, '运行', 'Up')} {fmtUptime(vitals?.uptimeSeconds ?? 0, isEn)}
+                </span>
+              </span>
+              <span class="gd-bento-pill">
+                <span style="color:var(--green);display:inline-flex">
+                  <Icon name="users" size={12} />
+                </span>
+                <span>
+                  {playersSummary.onlineCount}
+                  {playersSummary.maxPlayers > 0 ? `/${playersSummary.maxPlayers}` : ''}{' '}
+                  {tr(lang, '在线', 'Online')}
+                </span>
+              </span>
+              {alertsSummary.unackedCount > 0 && (
+                <button
+                  type="button"
+                  class="badge b-err"
+                  style="cursor:pointer"
+                  onClick={() => onNavigate?.('alerts')}
+                >
+                  <Icon name="alerts" size={12} />
+                  <span>
+                    {alertsSummary.unackedCount} {tr(lang, '条未确认告警', 'Unacked Alerts')}
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div class="row" style="position:relative;z-index:1;gap:7px;align-items:center;flex-shrink:0">
+            {renderViewSwitcher()}
+            {renderEditControls()}
+            <button type="button" class="btn" disabled={loading} onClick={handleManualRefresh}>
+              <Icon name="refresh" size={13} />
+              <span>{t(lang, 'dash.refresh')}</span>
+            </button>
+            <button
+              type="button"
+              class={`btn ${prefs?.aiCopilotOpen ? 'accent' : ''}`}
+              onClick={handleToggleCopilot}
+              title={tr(lang, '展开或收起右侧 AI 副驾驶', 'Toggle right AI Copilot drawer')}
+            >
+              <Icon name="ai" size={13} />
+              <span>{tr(lang, 'AI 副驾驶', 'AI Copilot')}</span>
+            </button>
+          </div>
+        </section>
+
+        {renderAddWidgetCard()}
+
+        {/* ---- Row 1: 4 High-Impact Bento KPI & Visual Cards (12-col responsive grid) ---- */}
+        <div class="gd-bento-grid">
+          {/* Bento Card 1: TPS & MSPT Vitals */}
+          <article class="gd-bento-card span-3">
+            <div class="gd-bento-card-hdr">
+              <div class="gd-bento-card-title">
+                <span style={`color:${vitalsHealthColor};display:inline-flex`}>
+                  <Icon name="activity" size={15} />
+                </span>
+                <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                  {tr(lang, 'TPS & MSPT 生命体征', 'TPS & MSPT Vitals')}
+                </span>
+              </div>
+              <button
+                type="button"
+                class={`badge ${vitalsHealthPct >= 85 ? 'b-ok' : vitalsHealthPct >= 60 ? 'b-warn' : 'b-err'}`}
+                style="cursor:pointer"
+                onClick={tile1Click}
+                title={hello.user.op ? tr(lang, '进入性能诊断', 'Open Diagnostics') : tr(lang, '刷新遥测', 'Refresh Vitals')}
+              >
+                {vitalsHealthPct >= 85
+                  ? tr(lang, '流畅', 'Healthy')
+                  : vitalsHealthPct >= 60
+                    ? tr(lang, '波动', 'Fair')
+                    : tr(lang, '过载', 'Heavy')}
+              </button>
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+              <div style="min-width:0">
+                <div class={`gd-bento-kpi-xl ${tpsColorCls}`}>
+                  {tpsVal.toFixed(1)}
+                  <span class="gd-kpi-unit" style="font-size:0.86rem">
+                    TPS
+                  </span>
+                </div>
+                <div class="muted mono-sm" style="margin-top:4px;font-size:0.84rem">
+                  {msptVal.toFixed(1)} ms · {tr(lang, '堆', 'Heap')} {heapPct}%
+                </div>
+                <div class="muted" style="font-size:0.8rem;margin-top:2px">
+                  {vitals ? `${vitals.heapUsedMb} / ${vitals.heapMaxMb} MB` : '—'}
+                </div>
+              </div>
+              <SemiGauge
+                percent={vitalsHealthPct}
+                valueText={`${vitalsHealthPct}%`}
+                label={tr(lang, '健康度', 'Health')}
+                color={vitalsHealthColor}
+                size={112}
+              />
+            </div>
+
+            <div style="margin-top:auto">
+              <div class="row" style="justify-content:space-between;margin-bottom:2px">
+                <span class="muted" style="font-size:0.78rem">
+                  {tr(lang, '近期 MSPT 脉搏', 'Recent MSPT Pulse')}
+                </span>
+                <span class="mono-sm" style="font-size:0.78rem;color:var(--muted)">
+                  {history.msptHistory.length}/{HISTORY_LIMIT}
+                </span>
+              </div>
+              <AreaSparkline values={msptSeries} labels={seriesLabels} color={msptColor} height={64} unit="ms" />
+            </div>
+          </article>
+
+          {/* Bento Card 2: AE2 Storage & Crafting Network */}
+          <article
+            class="gd-bento-card span-3"
+            style="cursor:pointer"
+            role="button"
+            tabIndex={0}
+            title={tr(lang, '点击前往 AE 存储终端', 'Click to open AE Storage Terminal')}
+            onClick={tile2Click}
+            onKeyDown={(e) => onTileKeyDown(e, tile2Click)}
+          >
+            <div class="gd-bento-card-hdr">
+              <div class="gd-bento-card-title">
+                <span style="color:var(--gt-ev);display:inline-flex">
+                  <Icon name="storage" size={15} />
+                </span>
+                <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                  {tr(lang, 'AE2 存储与合成网络', 'AE2 Storage & Crafting')}
+                </span>
+              </div>
+              <span class="badge b-info">
+                {aeSummary.busyCpus}/{aeSummary.totalCpus} CPU
+              </span>
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex:1">
+              <RingDonut
+                segments={activeExtIds.has('ae') ? aeDonutSegments : []}
+                centerValue={activeExtIds.has('ae') ? formatCompact(aeSummary.entries) : '—'}
+                centerLabel={tr(lang, '物品/流体', 'Items')}
+                size={120}
+                strokeWidth={13}
+              />
+              <div style="display:flex;flex-direction:column;gap:5px;flex:1;min-width:0">
+                <div class="row" style="justify-content:space-between;font-size:0.84rem">
+                  <span class="row" style="gap:5px">
+                    <span style="width:8px;height:8px;border-radius:99px;background:var(--cyan);display:inline-block" />
+                    <span class="muted">{tr(lang, '在线网络', 'Online Net')}</span>
+                  </span>
+                  <strong class="mono-sm">{aeOnlineNets}</strong>
+                </div>
+                <div class="row" style="justify-content:space-between;font-size:0.84rem">
+                  <span class="row" style="gap:5px">
+                    <span style="width:8px;height:8px;border-radius:99px;background:var(--red);display:inline-block" />
+                    <span class="muted">{tr(lang, '离线网络', 'Offline')}</span>
+                  </span>
+                  <strong class="mono-sm">{aeOfflineNets}</strong>
+                </div>
+                <div class="row" style="justify-content:space-between;font-size:0.84rem">
+                  <span class="row" style="gap:5px">
+                    <span style="width:8px;height:8px;border-radius:99px;background:var(--accent);display:inline-block" />
+                    <span class="muted">{tr(lang, '繁忙 CPU', 'Busy CPU')}</span>
+                  </span>
+                  <strong class="mono-sm">{aeSummary.busyCpus}</strong>
+                </div>
+                <div class="row" style="justify-content:space-between;font-size:0.84rem">
+                  <span class="row" style="gap:5px">
+                    <span style="width:8px;height:8px;border-radius:99px;background:var(--green);display:inline-block" />
+                    <span class="muted">{tr(lang, '空闲 CPU', 'Idle CPU')}</span>
+                  </span>
+                  <strong class="mono-sm">{aeIdleCpus}</strong>
+                </div>
+                {gtSummary.aeAvailable && gtSummary.aeAvgPowerUsage > 0 && (
+                  <div class="muted mono-sm" style="font-size:0.78rem;padding-top:2px;border-top:1px dashed var(--border)">
+                    {formatNumRate(gtSummary.aeAvgPowerUsage, 'AE/t')}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div class="row" style="gap:5px;margin-top:auto" onClick={(e) => e.stopPropagation()}>
+              <button type="button" class="btn btn-xs" onClick={() => onNavigate?.('storage')}>
+                {tr(lang, '存储终端', 'Storage')}
+              </button>
+              <button type="button" class="btn btn-xs" onClick={() => onNavigate?.('cpus')}>
+                {tr(lang, '合成 CPU', 'CPUs')}
+              </button>
+              <button type="button" class="btn btn-xs" onClick={() => onNavigate?.('ordering')}>
+                {tr(lang, '下单', 'Order')}
+              </button>
+            </div>
+          </article>
+
+          {/* Bento Card 3: GT5U Power & Machines */}
+          <article class="gd-bento-card span-3">
+            <div class="gd-bento-card-hdr">
+              <div class="gd-bento-card-title">
+                <span style="color:var(--gt-mv);display:inline-flex">
+                  <Icon name="power" size={15} />
+                </span>
+                <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                  {tr(lang, 'GT5U 电力与机器状态', 'GT5U Power & Machines')}
+                </span>
+              </div>
+              {gtSummary.machinesIssue > 0 ? (
+                <button
+                  type="button"
+                  class="badge b-err"
+                  style="cursor:pointer"
+                  onClick={() => onNavigate?.('gt')}
+                >
+                  {tr(lang, `异常 ${gtSummary.machinesIssue}`, `Issue ${gtSummary.machinesIssue}`)}
+                </button>
+              ) : (
+                <span class="badge b-ok">
+                  {gtSummary.lscCount > 0
+                    ? `LSC ${gtSummary.lscFillPct.toFixed(0)}%`
+                    : `${gtSummary.machinesRunning}/${gtSummary.machinesTotal}`}
+                </span>
+              )}
+            </div>
+
+            <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <div
+                class="gd-bento-kpi-xl"
+                style={`font-size:1.58rem;cursor:pointer;${gtHasWireless ? 'color:var(--gt-hv)' : ''}`}
+                onClick={tile3Click}
+              >
+                {gtMainText}
+              </div>
+              {activeExtIds.has('gt') && gtSummary.loaded && (
+                <span
+                  class="mono-sm"
+                  style={`font-size:0.84rem;font-weight:700;color:${gtNetEut >= 0 ? 'var(--green)' : 'var(--red)'}`}
+                >
+                  {formatNumRate(gtNetEut, 'EU/t', true)}
+                </span>
+              )}
+            </div>
+
+            <div style="flex:1;display:flex;align-items:center">
+              <CapsuleBarChart items={gtMachineBars} height={102} highlightColor="var(--accent)" />
+            </div>
+
+            <div class="row" style="gap:5px;margin-top:auto">
+              <button type="button" class="btn btn-xs" onClick={() => onNavigate?.('power')}>
+                {t(lang, 'nav.power')}
+              </button>
+              <button type="button" class="btn btn-xs" onClick={() => onNavigate?.('gt')}>
+                {t(lang, 'nav.gt')}
+              </button>
+              <span class="muted mono-sm" style="margin-left:auto;font-size:0.8rem">
+                {tr(lang, `共 ${gtSummary.machinesTotal} 台`, `${gtSummary.machinesTotal} units`)}
+              </span>
+            </div>
+          </article>
+
+          {/* Bento Card 4: Quests & Base Milestones */}
+          <article class="gd-bento-card span-3">
+            <div class="gd-bento-card-hdr">
+              <div class="gd-bento-card-title">
+                <span style="color:var(--gt-zpm);display:inline-flex">
+                  <Icon name="quests" size={15} />
+                </span>
+                <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                  {tr(lang, '任务进度与基地里程碑', 'Quests & Base Milestones')}
+                </span>
+              </div>
+              {questSummary.unclaimed > 0 ? (
+                <button
+                  type="button"
+                  class="badge b-warn"
+                  style="cursor:pointer"
+                  onClick={tile4Click}
+                >
+                  {tr(lang, `待领奖 ${questSummary.unclaimed}`, `Claim ${questSummary.unclaimed}`)}
+                </button>
+              ) : (
+                <span class="badge b-ok">
+                  {enabledExtsCount}/{totalExtsCount} EXT
+                </span>
+              )}
+            </div>
+
+            <div style="flex:1;display:flex;flex-direction:column;justify-content:center">
+              <MilestoneTrack stages={milestoneStages} compact={true} />
+            </div>
+
+            <div class="row" style="gap:5px;margin-top:auto">
+              <button type="button" class="btn btn-xs" onClick={tile4Click}>
+                {t(lang, 'nav.quests')}
+              </button>
+              <button type="button" class="btn btn-xs" onClick={tile5Click}>
+                {t(lang, 'nav.recipes')}
+              </button>
+              <button type="button" class="btn btn-xs" onClick={() => onNavigate?.('rts')}>
+                {tr(lang, '3D 沙盘', 'RTS')}
+              </button>
+            </div>
+          </article>
+        </div>
+
+        {/* ---- Row 2: Live Trend & Telemetry Bento Grid (7-col Wide + 5-col Side) ---- */}
+        <div class="gd-bento-grid">
+          {/* Wide Card: Server Tick & Memory Trend + Tick-Budget Breakdown */}
+          <article class="gd-bento-card span-7">
+            <div class="gd-bento-card-hdr" style="flex-wrap:wrap">
+              <div>
+                <div class="gd-bento-card-title" style="color:var(--text);font-size:0.98rem">
+                  <span style="color:var(--cyan);display:inline-flex">
+                    <Icon name="terminal" size={15} />
+                  </span>
+                  <span>{tr(lang, '服务器 Tick 与内存趋势', 'Server Tick & Memory Trend')}</span>
+                </div>
+                <div class="muted" style="font-size:0.82rem;margin-top:2px">
+                  {activeTrend.sub}
+                </div>
+              </div>
+
+              <div class="gd-seg">
+                {([
+                  ['mspt', 'MSPT', 'MSPT'],
+                  ['tps', 'TPS', 'TPS'],
+                  ['heap', '堆内存', 'Heap'],
+                  ['power', '净电力', 'Power']
+                ] as Array<[TrendMetricKey, string, string]>).map(([key, zh, en]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    class={`gd-seg-btn ${trendMetric === key ? 'active' : ''}`}
+                    onClick={() => setTrendMetric(key)}
+                  >
+                    {isEn ? en : zh}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div class="row" style="justify-content:space-between;align-items:baseline">
+              <div class="gd-bento-kpi-xl" style={`color:${activeTrend.color};font-size:1.52rem`}>
+                {activeTrend.headline}
+              </div>
+              <span class="muted mono-sm" style="font-size:0.82rem">
+                {tr(lang, 'GridDeck 耗时', 'GD Tick')}: <strong>{tickMs.toFixed(2)} ms</strong> ·{' '}
+                {tr(lang, '队列', 'Q')}: <strong>{vitals?.queueDepth ?? 0}</strong> ·{' '}
+                {tr(lang, '订阅', 'Subs')}: <strong>{vitals?.totalSubscriptions ?? 0}</strong>
+              </span>
+            </div>
+
+            <AreaSparkline
+              values={activeTrend.values}
+              labels={seriesLabels}
+              color={activeTrend.color}
+              height={134}
+              showAxes={true}
+              unit={activeTrend.unit}
+            />
+
+            <div style="border-top:1px solid var(--border);padding-top:10px">
+              <div class="row" style="justify-content:space-between;margin-bottom:4px">
+                <span style="font-size:0.86rem;font-weight:600">
+                  {tr(lang, '实时 Tick 预算与子系统负载分布 (%)', 'Live Tick-Budget & Subsystem Load (%)')}
+                </span>
+                {hello.user.op && (
+                  <button
+                    type="button"
+                    class="btn btn-xs"
+                    onClick={() => onNavigate?.('admin', { adminTab: 'diagnostics' })}
+                  >
+                    {tr(lang, '性能诊断', 'Diagnostics')}
+                  </button>
+                )}
+              </div>
+              <CapsuleBarChart
+                items={subsystemBars}
+                height={96}
+                highlightColor="var(--accent)"
+                stacked={true}
+              />
+            </div>
+          </article>
+
+          {/* Side Card: Recent Alerts & Vivid Status Strips + Quick Launch */}
+          <article class="gd-bento-card span-5">
+            <div class="gd-bento-card-hdr">
+              <div class="gd-bento-card-title" style="color:var(--text);font-size:0.98rem">
+                <span style="color:var(--accent);display:inline-flex">
+                  <Icon name="alerts" size={15} />
+                </span>
+                <span>{tr(lang, '实时告警与快捷指挥', 'Recent Alerts & Quick Launch')}</span>
+              </div>
+              <button type="button" class="btn btn-xs" onClick={() => onNavigate?.('alerts')}>
+                {tr(lang, '告警中心', 'All Alerts')}
+              </button>
+            </div>
+
+            {/* Vivid Status Strips (Ref 6d973f-style green / amber / red indicator strips) */}
+            <div style="display:flex;flex-direction:column;gap:7px">
+              <div
+                class="gd-status-strip"
+                role="button"
+                tabIndex={0}
+                onClick={tile1Click}
+                onKeyDown={(e) => onTileKeyDown(e, tile1Click)}
+                style={`margin-bottom:0;padding:9px 12px;cursor:pointer;border-left:3.5px solid ${
+                  tpsVal >= 19 ? 'var(--green)' : tpsVal >= 15 ? 'var(--amber)' : 'var(--red)'
+                };background:${
+                  tpsVal >= 19
+                    ? 'rgba(61, 214, 140, 0.11)'
+                    : tpsVal >= 15
+                      ? 'rgba(240, 173, 56, 0.13)'
+                      : 'rgba(239, 100, 97, 0.13)'
+                }`}
+              >
+                <span class="gd-status-strip-item" style="font-weight:600">
+                  {tpsVal >= 19
+                    ? tr(lang, '服务端主循环运行平稳', 'Server Tick Loop Nominal')
+                    : tpsVal >= 15
+                      ? tr(lang, '服务端 TPS 轻度波动', 'Server TPS Slight Dip')
+                      : tr(lang, '服务端 TPS 过载告警', 'Server TPS Overloaded')}
+                </span>
+                <span class={`gd-pill ${tpsVal >= 19 ? 'pill-ok' : tpsVal >= 15 ? 'pill-warn' : 'pill-err'}`}>
+                  {tpsVal.toFixed(1)} TPS · {msptVal.toFixed(1)} ms
+                </span>
+              </div>
+
+              {activeExtIds.has('gt') && (
+                <div
+                  class="gd-status-strip"
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => onNavigate?.(gtSummary.machinesIssue > 0 ? 'gt' : 'power')}
+                  onKeyDown={(e) => onTileKeyDown(e, () => onNavigate?.(gtSummary.machinesIssue > 0 ? 'gt' : 'power'))}
+                  style={`margin-bottom:0;padding:9px 12px;cursor:pointer;border-left:3.5px solid ${
+                    gtSummary.machinesIssue > 0
+                      ? 'var(--red)'
+                      : gtSummary.lscCount > 0 && gtSummary.lscFillPct < 20
+                        ? 'var(--amber)'
+                        : 'var(--green)'
+                  };background:${
+                    gtSummary.machinesIssue > 0
+                      ? 'rgba(239, 100, 97, 0.13)'
+                      : gtSummary.lscCount > 0 && gtSummary.lscFillPct < 20
+                        ? 'rgba(240, 173, 56, 0.13)'
+                        : 'rgba(61, 214, 140, 0.11)'
+                  }`}
+                >
+                  <span class="gd-status-strip-item" style="font-weight:600">
+                    {gtSummary.machinesIssue > 0
+                      ? tr(lang, `${gtSummary.machinesIssue} 台 GT 机器需要维护`, `${gtSummary.machinesIssue} GT Units Need Maintenance`)
+                      : tr(lang, 'GT5U 产线与电网状态正常', 'GT5U Grid & Machinery Healthy')}
+                  </span>
+                  <span
+                    class={`gd-pill ${
+                      gtSummary.machinesIssue > 0
+                        ? 'pill-err'
+                        : gtSummary.lscCount > 0 && gtSummary.lscFillPct < 20
+                          ? 'pill-warn'
+                          : 'pill-ok'
+                    }`}
+                  >
+                    {tr(lang, `运行 ${gtSummary.machinesRunning}`, `Run ${gtSummary.machinesRunning}`)}
+                  </span>
+                </div>
+              )}
+
+              {alertsSummary.recent.length === 0 ? (
+                <div
+                  class="gd-status-strip"
+                  style="margin-bottom:0;padding:9px 12px;border-left:3.5px solid var(--green);background:rgba(61, 214, 140, 0.1)"
+                >
+                  <span class="gd-status-strip-item" style="font-weight:600">
+                    {tr(lang, '暂无活跃告警事件', 'No Active Alert Events')}
+                  </span>
+                  <span class="gd-pill pill-ok">{tr(lang, '全部正常', 'All Clear')}</span>
+                </div>
+              ) : (
+                alertsSummary.recent.slice(0, 3).map((a) => {
+                  const borderCol =
+                    a.severity === 'error' ? 'var(--red)' : a.severity === 'warn' ? 'var(--amber)' : 'var(--green)';
+                  const bgCol =
+                    a.severity === 'error'
+                      ? 'rgba(239, 100, 97, 0.12)'
+                      : a.severity === 'warn'
+                        ? 'rgba(240, 173, 56, 0.12)'
+                        : 'rgba(61, 214, 140, 0.1)';
+                  const pillCls = a.severity === 'error' ? 'pill-err' : a.severity === 'warn' ? 'pill-warn' : 'pill-ok';
+                  return (
+                    <div
+                      key={a.id}
+                      class="gd-status-strip"
+                      role="button"
+                      tabIndex={0}
+                      style={`margin-bottom:0;padding:8px 12px;cursor:pointer;border-left:3.5px solid ${borderCol};background:${bgCol};opacity:${a.acked ? '0.72' : '1'}`}
+                      onClick={() => onNavigate?.('alerts')}
+                      onKeyDown={(e) => onTileKeyDown(e, () => onNavigate?.('alerts'))}
+                    >
+                      <div style="min-width:0;flex:1">
+                        <div style="font-weight:600;font-size:0.87rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                          {a.title}
+                        </div>
+                        {a.message && (
+                          <div class="muted" style="font-size:0.8rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                            {a.message}
+                          </div>
+                        )}
+                      </div>
+                      <span class={`gd-pill ${pillCls}`} style="flex-shrink:0">
+                        {formatTime(a.ts)}
+                      </span>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Quick Navigation Pills */}
+            <div style="border-top:1px solid var(--border);padding-top:10px;margin-top:auto">
+              <div class="muted" style="font-size:0.82rem;font-weight:600;margin-bottom:7px">
+                {tr(lang, '高频控制台直达', 'Quick Command Navigation')}
+              </div>
+              <div class="gd-bento-pill-row">
+                {bentoQuickPills.map((item) => {
+                  const enabled = activeExtIds.has(item.extId);
+                  return (
+                    <button
+                      key={item.navId}
+                      type="button"
+                      class="btn btn-xs"
+                      style={enabled ? '' : 'opacity:0.5'}
+                      onClick={() => onNavigate?.(item.navId)}
+                    >
+                      <Icon name={item.icon} size={13} />
+                      <span>{isEn ? item.labelEn : item.labelZh}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </article>
+        </div>
+
+        {/* ---- Accessible Drag-and-Drop Custom Widget Grid inside Bento Mode ---- */}
+        <div
+          class="gd-status-strip"
+          style="padding:9px 14px;margin-bottom:12px"
+        >
+          <div class="gd-status-strip-item">
+            <Icon name="patterns" size={14} />
+            <strong style="font-size:0.93rem">
+              {tr(lang, '自定义拖拽组件区（含网络列表与基地便签）', 'Custom Modular Widgets (Drag-and-Drop & Notes)')}
+            </strong>
+            <span class="badge">{widgets.length}</span>
+          </div>
+          <button
+            type="button"
+            class="btn btn-xs"
+            onClick={() => setShowWidgetsInBento((v) => !v)}
+          >
+            {showWidgetsInBento || effectiveEdit
+              ? tr(lang, '收起组件区', 'Collapse Grid')
+              : tr(lang, '展开组件区', 'Expand Widgets')}
+          </button>
+        </div>
+
+        {(showWidgetsInBento || effectiveEdit) && renderModularWidgetGrid()}
+      </div>
+    );
+  }
+
+  // ============================================================================
+  // Classic Dashboard View (`prefs.dashboardStyle === 'classic'`) — 100% Preserved
+  // ============================================================================
   return (
     <div style="min-width:0;max-width:100%">
       {/* Industrial Page Banner */}
@@ -1319,40 +2526,8 @@ export default function DashboardPanel({
           <div class="muted">{t(lang, 'dash.subtitle')}</div>
         </div>
         <div class="row">
-          {!browsingMode && (
-            <>
-              <button
-                type="button"
-                class={`btn ${effectiveEdit ? 'accent' : ''}`}
-                onClick={() => {
-                  setEditMode((v) => !v);
-                  setShowAdd(false);
-                }}
-              >
-                {effectiveEdit ? t(lang, 'dash.doneEdit') : t(lang, 'dash.edit')}
-              </button>
-              {effectiveEdit && (
-                <>
-                  <button type="button" class="btn" onClick={() => setShowAdd((v) => !v)}>
-                    + {t(lang, 'dash.addWidget')}
-                  </button>
-                  <button type="button" class="btn" disabled={undoStack.length === 0} onClick={undo}>
-                    {isEn ? 'Undo' : '撤销'}
-                  </button>
-                  <button type="button" class="btn" disabled={redoStack.length === 0} onClick={redo}>
-                    {isEn ? 'Redo' : '重做'}
-                  </button>
-                  <button
-                    type="button"
-                    class="btn"
-                    onClick={() => commitWidgets(DEFAULT_DASHBOARD_WIDGETS.map((w) => ({ ...w })))}
-                  >
-                    {t(lang, 'dash.reset')}
-                  </button>
-                </>
-              )}
-            </>
-          )}
+          {renderViewSwitcher()}
+          {renderEditControls()}
           <button type="button" class="btn" disabled={loading} onClick={handleManualRefresh}>
             <Icon name="refresh" size={13} />
             <span>{t(lang, 'dash.refresh')}</span>
@@ -1361,29 +2536,7 @@ export default function DashboardPanel({
       </div>
 
       {/* Add Widget Selector Card */}
-      {effectiveEdit && showAdd && (
-        <div class="card" style="border-color:var(--accent);border-left:3px solid var(--accent)">
-          <div class="row" style="justify-content:space-between;margin-bottom:8px">
-            <strong>{isEn ? 'Add Dashboard Widget (9 Modular Types)' : '选择要添加的仪表盘模块（共 9 种）'}</strong>
-            <button type="button" class="btn btn-xs" onClick={() => setShowAdd(false)}>
-              ×
-            </button>
-          </div>
-          <div class="row" style="gap:6px">
-            {WIDGET_CATALOG.map((item) => (
-              <button key={item.type} type="button" class="btn" onClick={() => addWidget(item.type)}>
-                <span style={`color:var(${item.accentVar});display:inline-flex`}>
-                  <Icon name={item.icon} size={13} />
-                </span>
-                <span>+ {isEn ? item.labelEn : item.labelZh}</span>
-                <span class="muted mono-sm" style="font-size:0.85rem">
-                  {item.defaultSpan}x
-                </span>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
+      {renderAddWidgetCard()}
 
       {/* 1. Top GTNH Base Status Ribbon (6 Clickable Industrial Gauges) */}
       <div class="gd-status-ribbon">
@@ -1695,88 +2848,7 @@ export default function DashboardPanel({
       </div>
 
       {/* 3. Customizable Modular Widget Grid */}
-      <div class="gd-dash-grid">
-        {widgets.map((w) => {
-          const def = WIDGET_CATALOG.find((c) => c.type === w.type);
-          const title = def ? (isEn ? def.labelEn : def.labelZh) : w.type;
-          const isDropTarget = effectiveEdit && dragOverId === w.id && dragId !== w.id && !w.locked;
-          return (
-            <section
-              key={w.id}
-              class={`card gd-widget span-${w.span} ${effectiveEdit ? 'editable' : ''} ${w.locked ? 'locked' : ''}`}
-              style={`min-width:0;${isDropTarget ? 'border-color:var(--cyan);box-shadow:0 0 0 1px var(--cyan)' : ''}`}
-              draggable={effectiveEdit && !w.locked}
-              onDragStart={() => setDragId(w.id)}
-              onDragEnd={() => {
-                setDragId(null);
-                setDragOverId(null);
-              }}
-              onDragOver={(e) => {
-                if (effectiveEdit) {
-                  e.preventDefault();
-                  if (!w.locked && dragOverId !== w.id) setDragOverId(w.id);
-                }
-              }}
-              onDragLeave={() => {
-                if (dragOverId === w.id) setDragOverId(null);
-              }}
-              onDrop={() => onDropOn(w.id)}
-            >
-              <div class="gd-widget-hdr">
-                <div class="row" style="gap:6px;min-width:0">
-                  {effectiveEdit && !w.locked && (
-                    <span class="muted" style="cursor:grab;user-select:none">
-                      ⋮⋮
-                    </span>
-                  )}
-                  {def && (
-                    <span style={`color:var(${def.accentVar});display:inline-flex`}>
-                      <Icon name={def.icon} size={15} />
-                    </span>
-                  )}
-                  <h3 style="margin:0;font-size:1rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
-                    {title}
-                  </h3>
-                  {w.locked && (
-                    <span class="badge" style="font-size:0.85rem">
-                      {isEn ? 'Locked' : '已锁定'}
-                    </span>
-                  )}
-                </div>
-                {effectiveEdit && (
-                  <div class="row" style="gap:4px;flex-shrink:0">
-                    <button
-                      type="button"
-                      class="btn btn-xs"
-                      title={isEn ? 'Cycle column span (1x/2x/3x)' : '切换跨列宽度 (1x/2x/3x)'}
-                      onClick={() => cycleSpan(w.id)}
-                    >
-                      {w.span}x
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn-xs"
-                      title={isEn ? 'Lock / Unlock' : '锁定 / 解锁'}
-                      onClick={() => toggleLock(w.id)}
-                    >
-                      {w.locked ? '🔓' : '🔒'}
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn-xs danger"
-                      title={isEn ? 'Remove widget' : '移除组件'}
-                      onClick={() => removeWidget(w.id)}
-                    >
-                      ×
-                    </button>
-                  </div>
-                )}
-              </div>
-              {renderWidgetBody(w)}
-            </section>
-          );
-        })}
-      </div>
+      {renderModularWidgetGrid()}
     </div>
   );
 }
