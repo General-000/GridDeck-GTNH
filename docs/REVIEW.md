@@ -136,29 +136,33 @@
 
 ---
 
-## 4. `v2.7.1` 复评边界缺陷整改（`v2.7.2` 候选，基线 `6defb40`）
+## 4. `v2.7.1` 复评边界缺陷整改（`v2.7.2`，基线 `6defb40`）
 
 > 复评来源：针对 `v2.7.1`（`6defb40`）开展独立对抗复评后确认的 4 项真实边界缺陷，按 `AGENTS.md` 规范逐项先复现 RED 再落盘独立原子提交（代码修复 + 永久回归测试同行）。
 
 | 编号 | 优先级 | 复评边界问题 | 适用条款 | 源码入口 | 修复提交 | 自动化验证 | 实机验证 | 状态 |
 |---|---|---|---|---|---|---|---|---|
-| **GD-01 边界** | **P0** | 执行中超时后迟到 BQ 回执确认部分消耗（`ok=true`，实耗 40 / 余料 24），未退还余料即直接标记 `COMPLETED` | W1–W4 | `QuestCoordinatorService.java` | `fa68723` | 通过（`QuestContractTimeoutRegressionTest` 新增 3 项：同步余料退还、迟到回执余料退还、迟到退还缺口保持 `UNCERTAIN` + 重复查询幂等，238/238 JUnit 全绿） | 未测（真实存档实际扣料/迟到部分退款待独立测试存档补测） | `[~]` |
-| **GD-02 边界** | **P1** | 切换 AE 网络 A → B 且 B 的 `ext.quest.detail` 失败时保留了 A 的旧 `detail`，旧详情仍允许向 B 发起 `ext.quest.claim` | U1 | `QuestbookPanel.tsx` | `23bfbbf` | 通过（`RewardChoice.test.tsx` 增至 5/5，覆盖 `{ change: true, failRefresh: true }` 断言 `ext.quest.claim` 调用为 0；50/50 Vitest 全绿） | 未测（纯前端状态与 DOM 回归覆盖） | `[x]` |
-| **GD-03 边界** | **P1** | AE 适配器返回空映射（桥接离线 / `storageGrid == null`）或单批漏键时，`AeNetworkManager` 预填 0 并返回 `ok=true`，导致 `PlannerService` 把缺失库存误判为已确认 0 | D2 | `AeNetworkManager.java` · `PlannerService.java` | `1aa52a6` | 通过（`PlannerBatchQueryRegressionTest` 新增 3 项：第二批空响应标 `unknown`、第二批显式 0 标 `known`、单批部分漏键保留已知且漏键标 `unknown`；241/241 JUnit 全绿） | 未测（核心路径由真实 `ContractBus` + `AeExtension` + `PlannerService` 集成测试覆盖） | `[x]` |
-| **GD-04 边界** | **P1** | `platform.vitals` 正常但 GT 电力、GT 机器、告警历史均失败时，Bento 驾驶舱顶部显示「降级 3」，下方却同时渲染绿色「GT5U 产线与电网状态正常」「暂无活跃告警事件」「全部正常」 | D1 | `dashboardMetrics.ts` · `DashboardPanel.tsx` · `DashboardBentoView.tsx` · `DashboardClassicView.tsx` · `DashboardWidgets.tsx` | `2fbce7c` | 通过（`DashboardTelemetry.test.tsx` 新增 4 项：3 源全失败/全成功对照、GT 半降级不报正常、成功后二次轮询失败标「已过期」并恢复；54/54 Vitest 全绿） | 未测（纯前端多态遥测与组件回归覆盖） | `[x]` |
+| **GD-01 边界** | **P0** | 执行中超时后迟到 BQ 回执确认部分消耗（`ok=true`，实耗 40 / 余料 24），未退还余料即直接标记 `COMPLETED` | W1–W4 | `QuestCoordinatorService.java` | `fa68723` | 通过（`QuestContractTimeoutRegressionTest` 新增 3 项：同步余料退还、迟到回执余料退还、迟到退还缺口保持 `UNCERTAIN` + 重复查询幂等，238/238 JUnit 全绿） | 实机验证 `ext.quest.operation.status` 只读端点正常；真实存档实际扣料/迟到部分退款未测 | `[~]` |
+| **GD-02 边界** | **P1** | 切换 AE 网络 A → B 且 B 的 `ext.quest.detail` 失败时保留了 A 的旧 `detail`，旧详情仍允许向 B 发起 `ext.quest.claim` | U1 | `QuestbookPanel.tsx` | `23bfbbf` | 通过（`RewardChoice.test.tsx` 增至 5/5，覆盖 `{ change: true, failRefresh: true }` 断言 `ext.quest.claim` 调用为 0；50/50 Vitest 全绿） | 实机浏览器任务书 49 章节与切网 `测试二号 → 测试一号` 刷新正常（只读）；刷新失败阻断领奖由 Vitest 覆盖 | `[x]` |
+| **GD-03 边界** | **P1** | AE 适配器返回空映射（桥接离线 / `storageGrid == null`）或单批漏键时，`AeNetworkManager` 预填 0 并返回 `ok=true`，导致 `PlannerService` 把缺失库存误判为已确认 0 | D2 | `AeNetworkManager.java` · `PlannerService.java` | `1aa52a6` | 通过（`PlannerBatchQueryRegressionTest` 新增 3 项：第二批空响应标 `unknown`、第二批显式 0 标 `known`、单批部分漏键保留已知且漏键标 `unknown`；241/241 JUnit 全绿） | 通过（隔离 GTNH 2.9.0 实测：活跃桥 `测试一号` 返回 `diamond_block have=230/known` 与 `dragon_egg have=0/known`；离线/不存在桥返回 `aeAvailable=false/unknown`，临时计划已清理） | `[x]` |
+| **GD-04 边界** | **P1** | `platform.vitals` 正常但 GT 电力、GT 机器、告警历史均失败时，Bento 驾驶舱顶部显示「降级 3」，下方却同时渲染绿色「GT5U 产线与电网状态正常」「暂无活跃告警事件」「全部正常」 | D1 | `dashboardMetrics.ts` · `DashboardPanel.tsx` · `DashboardBentoView.tsx` · `DashboardClassicView.tsx` · `DashboardWidgets.tsx` | `2fbce7c` | 通过（`DashboardTelemetry.test.tsx` 新增 4 项：3 源全失败/全成功对照、GT 半降级不报正常、成功后二次轮询失败标「已过期」并恢复；54/54 Vitest 全绿） | 实机浏览器 Bento 驾驶舱正常展示实时 TPS/AE/GT/告警（0 控制台错误）；3 源降级与二次轮询过期由 Vitest 覆盖 | `[x]` |
 
-### `v2.7.2` 候选本地全量门禁记录
+### `v2.7.2` 本地全量门禁与隔离实机复测记录
 ```text
-提交区间          6defb40 (v2.7.1) → fa68723 (GD-01) → 23bfbbf (GD-02) → 1aa52a6 (GD-03) → 2fbce7c (GD-04)
+提交区间          6defb40 (v2.7.1) → fa68723 (GD-01) → 23bfbbf (GD-02) → 1aa52a6 (GD-03) → 2fbce7c (GD-04) → a6f6518 → v2.7.2
 前端门禁          npm --prefix web run typecheck && npm --prefix web test && npm --prefix web run build
                   → tsc 0 错误；11 文件 54/54 Vitest 全绿；web/src 显式 any = 0；Vite 生产构建 + 预压缩通过。
 Java 与普通 JAR   .\gradlew.bat verifyCoreBoundary test build -PskipWebBuild -x spotlessCheck --no-daemon
                   → verifyCoreBoundary(false) 通过；241/241 JUnit（0 失败/错误）；checkstyleMain/Test 通过；
-                  → griddeck-2.7.1.jar：index.html=2（含 .gz）、GridDeckMod.class=1、LICENSE=1、THIRD-PARTY-NOTICES.txt=1、FaultTestExtension.class=0；
+                  → griddeck-2.7.2.jar：index.html=2（含 .gz）、GridDeckMod.class=1、LICENSE=1、THIRD-PARTY-NOTICES.txt=1、FaultTestExtension.class=0；
                   → javap TileAeBridge：getAnchorWorld=1、getWorldObj=0。
 FaultTest 与恢复  .\gradlew.bat verifyCoreBoundary jar reobfJar -PenableFaultTest -PskipWebBuild -x spotlessCheck --no-daemon
                   → verifyCoreBoundary(true) 通过，FaultTestExtension.class=1；
-                  → 随后重跑普通 reobfJar 恢复 build/libs/griddeck-2.7.1.jar，确认 FaultTestExtension.class=0。
-未验证项声明      1. 真实 GTNH 2.9.0 存档下 BetterQuesting 真实 AE 扣料提交与迟到部分退款/断线恢复仍未在实机存档触发（仅由确定性 JUnit 模拟测试覆盖）。
-                  2. 本次 4 项边界修复均已在本地原子提交并通过全部离线自动化与双 JAR 门禁，尚未升级版本号至 2.7.2、未更新 CHANGELOG、未推送至 GitHub 或打 tag。
+                  → 随后重跑普通 reobfJar 恢复 build/libs/griddeck-2.7.2.jar，确认 FaultTestExtension.class=0。
+隔离实机复测      隔离 GTNH 2.9.0 测试服（Forge 10.13.4.1614 · lwjgl3ify · JDK 25）：
+                  - 20/20 扩展 ENABLED，20/20 反射桥 ACTIVE（0 FALLBACK / 0 FAILED），latest.log 零 ERROR / Exception / AbstractMethodError。
+                  - GD-08 复测：真实「测试一号」ext.ae.craft.simulate（钻石块 x64）返回 byteTotal=192 / canSubmit=true；浏览器模拟下单 1 个 3 B / 16 个 48 B（未下单）正常。
+                  - GD-03 实机：真实「测试一号」返回 diamond_block known(230) & dragon_egg known(0)；不存在/离线桥接器返回 unknown / aeAvailable=false（临时计划已删除）。
+                  - 浏览器实机：Bento 驾驶舱、任务书 49 章与切网刷新、AE 存储与合成模拟、计划器全链路 0 控制台报错、0 未捕获异常；验证后已优雅停服释放内存。
+未验证项声明      1. 真实 GTNH 2.9.0 存档下 BetterQuesting 真实 AE 扣料提交与迟到部分退款/断线恢复仍未在实机存档触发（仅由确定性 JUnit 模拟测试 + 实机只读端点覆盖）。
 ```

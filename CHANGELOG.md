@@ -1,9 +1,33 @@
 # Changelog
 
 > **TL;DR（最近 3 版速览）**
-> - **`v2.7.1`**：稳定性与数据一致性加固版本——修复 **MC 1.7.10 SRG 混淆导致 `TileAeBridge.getWorldObj()` 报 `AbstractMethodError`**（AE 下单合成/工作台/样板编码/拓扑回退）、修复 **契约总线排队超时后延迟扣料与任务退款差额核算**、**计划器超 512 键分批查询与未知库存展示**、**任务多选一奖励切网保活**、**仪表盘首帧遥测失败防伪造与 AE 网络去重计数**、**AI 副驾驶简报告警解析**、**三套导航布局切换保留未提交表单**，并完成关键路径静默异常清理与 `DashboardPanel` / `App` 纯重构拆分。
+> - **`v2.7.2`**：`v2.7.1` 独立对抗复评边界加固版本——补齐 **任务执行中超时后迟到部分消耗回执的余料异步退还与逐项守恒核算**、**任务书切网刷新详情失败时阻断旧详情领奖/提交**、**AE 批量/单键库存查询按 key 追踪桥接器应答完整性（严格区分离线/漏键 `unknown` 与显式零库存）**，以及 **仪表盘 GT 电力/机器/告警历史独立降级与过期状态展示（不再在降级时同时误报「全部正常」）**。
+> - **`v2.7.1`**：稳定性与数据一致性加固版本——修复 **MC 1.7.10 SRG 混淆导致 `TileAeBridge.getWorldObj()` 报 `AbstractMethodError`**、修复契约超时延迟扣料与任务退款差额核算、计划器超 512 键分批、任务多选一奖励切网保活、仪表盘首帧防伪造与 AE 去重、AI 副驾驶简报告警解析、三套导航切换保活，以及静默异常清理与前端纯重构拆分。
 > - **`v2.7.0`**：上线 **全新 UI 视觉风格工作室**——新增 **6 套现代参考级视觉风格包**、**3 种可混搭导航布局**、**纯 SVG Bento 视觉驾驶舱**与**可折叠右侧 AI 工业副驾驶**，同时 **100% 完整保留全部 10 套经典主题、经典侧栏与经典仪表盘卡片**。
-> - **`v2.6.0`**：全栈生产级安全与工程大升级——上线**永久严格多人隔离模型**、**反代/SSRF/SecretVault 纵深加固**、**Core API `v4` 与共享 `core.util.*` 工具集**、**TypeScript 零 `any` + Vitest 测试套件**与全自动构建发布流水线。
+
+---
+
+## [2.7.2] - 2026-12-24 (边界稳定性加固 · 迟到部分消耗余料退还 · 切网失效领奖拦截 · AE 逐键完整度 · 仪表盘 GT/告警降级真实性)
+
+### Fixed — Critical Anti-Loss & Settlement Consistency
+- **修复任务执行中超时后迟到回执部分消耗漏退余料（GD-01 边界 · P0）**：
+  - 统一 `QuestCoordinatorService` 同步与迟到回执的托管余料结算路径（`settleAppliedEscrowAsync` + 非阻塞 `transferAeAsync`），杜绝在 `whenComplete` 回调中阻塞 Minecraft 主线程。
+  - 引入基于 `(operationId, taskSettlementKey)` 的任务结算幂等锁，防止状态轮询或重复回调触发二次退款。
+  - 强制逐项执行守恒核算 `extracted == consumed + refunded + pendingShortfall` 并持久化写入操作账本（通过 `ext.quest.operation.status` 与 `submitQuestTask` 返回）；若迟到余料退还出现缺口或不确定状态，保持 `UNCERTAIN`（`uncertain=true`）绝不误标 `COMPLETED`。
+
+### Fixed — Data Accuracy, Stale UI Action Guard & Telemetry Honesty
+- **修复任务书切网刷新失败后仍用旧网络详情领奖/提交（GD-02 边界 · P1）**：
+  - `QuestbookPanel` 为 `detail` 显式绑定 `{ questId, bridgeId }` 上下文并在 `loadDetail` 发起时立即失效旧上下文，派生 `isDetailActionable` 统一门控提交与领奖处理函数及按钮；切换网络 A → B 且 B 的 `ext.quest.detail` 失败时，保留用户多选一草稿但彻底阻断用 A 的旧详情向 B 发起 `ext.quest.claim` / `ext.quest.submit`。
+- **修复 AE 离线/空映射与单批漏键被误判为已确认零库存（GD-03 边界 · P1）**：
+  - `AeNetworkManager.queryStorageBatchContractOnMainThread` 与 `queryStorageContractOnMainThread` 按 key 统计目标桥接器实际应答数量，仅在全部目标均应答时输出 `known=true / stockStatus="known"`；离线空映射或部分漏键不再预填 0，而是记入 `missingKeys` 并从 `results` 中排除。
+  - `PlannerService` 严格区分显式零库存（`stockStatus="known", have=0`）与未应答/未知库存（`stockStatus="unknown", aeAvailable=false`），同时优化流体键前缀回退逻辑并防止未知项被误计为已满足目标。
+- **修复仪表盘 GT 与告警读取失败时仍展示绿色「正常/全部正常」（GD-04 边界 · P1）**：
+  - 在 `dashboardMetrics.ts` 与 `DashboardPanel.tsx` 中为 GT 电网（`ext.gt.power.snapshot`）、GT 机器（`ext.gt.machines.list`）与告警历史（`ext.alerts.history.list`）独立追踪 `loaded` / `failed` / `lastOkAt` 状态。
+  - 更新 `DashboardBentoView`、`DashboardClassicView` 与 `DashboardWidgets`：首次读取失败显示「暂无数据 / 部分降级」，历史成功后二次轮询失败标明「已过期（最后成功时间）」，仅在全部对应数据源最新拉取成功且无异常时才展示绿色健康/「全部正常」状态。
+
+### Verification
+- **自动化回归扩充**：Java JUnit 增至 **241 项**（新增迟到部分消耗余料退还/缺口/幂等 3 项 + AE 逐键空响应/显式零/部分漏键 3 项），前端 Vitest 增至 **54 项**（新增切网失败阻断领奖 1 项 + GT/告警全失败/半降级/过期恢复 4 项），`web/src` 显式 `any` = **0**，Checkstyle 与普通包 / FaultTest 双 JAR 门禁及 `TileAeBridge` SRG 字节码核验全绿。
+- **隔离 GTNH 2.9.0 实机复测**：20/20 扩展 `ENABLED` & 20/20 反射桥 `ACTIVE`，实机验证真实 AE2 活跃网显式零库存 vs 离线/不存在桥接器返回 `stockStatus="unknown"`、AE 钻石块合成模拟（`byteTotal=192, canSubmit=true`）及浏览器 Bento 驾驶舱 / 任务书 / AE 下单 / 计划器零控制台报错。
 
 ---
 
