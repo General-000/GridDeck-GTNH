@@ -181,16 +181,16 @@ FaultTest 与恢复  .\gradlew.bat verifyCoreBoundary jar reobfJar -PenableFault
 | **4** | 统一前端扩展能力状态机（未安装/已关闭/缺依赖/故障/缺能力/可用）并在管理控制台展示来源 JAR 与发现异常表 | `navConfig.ts` · `App.tsx` · `AdminConsolePanel.tsx` | `9625441` | 通过（`navConfig.test.ts` 增至 5 项，覆盖 6 种能力状态与未知面板安全跳过；56/56 Vitest，0 显式 `any`） | 通过（实机浏览器访问「管理控制台 → 状态」截屏确认 `spi_trial` 显示 `griddeck-spi-trial-1.0.0.jar` 徽章与「运行中」，`扩展发现异常隔离报告 (1)` 显示 `aaa-broken-spi-test.jar`，0 控制台错误） | `[x]` |
 | **5** | 修订 `EXTENSION_SPI.md`（重启生命周期、信任边界、按操作契约降级矩阵、修正过时 `TopicActivityListener` 示例） | `docs/EXTENSION_SPI.md` | `2717bad` | 文档核对一致 | — | `[x]` |
 
-### `v2.8` 本地全量门禁与隔离实机生命周期记录
+### `v2.8.0` 本地全量门禁与隔离实机生命周期记录
 ```text
-提交区间          f9dde4e (v2.7.2) → 0a72eb0 → 1547e82 → 27027aa → 9625441 → 2717bad
+提交区间          f9dde4e (v2.7.2) → 0a72eb0 → 1547e82 → 27027aa → 9625441 → 2717bad → 4dc127e → v2.8.0
 前端门禁          npm --prefix web run typecheck && npm --prefix web test && npm --prefix web run build
                   → tsc 0 错误；11 文件 56/56 Vitest 全绿；web/src 显式 any = 0；Vite 生产构建 + 预压缩通过。
 Java 与制品门禁   .\gradlew.bat verifyCoreBoundary griddeckApiJar test build -PskipWebBuild -x spotlessCheck --no-daemon
                   → verifyCoreBoundary(false) 通过；245/245 JUnit（0 失败/错误）；checkstyleMain/Test 通过；
-                  → griddeck-2.7.2.jar：index.html=2、GridDeckMod.class=1、LICENSE=1、THIRD-PARTY-NOTICES.txt=1、FaultTestExtension.class=0；
+                  → griddeck-2.8.0.jar：index.html=2、GridDeckMod.class=1、LICENSE=1、THIRD-PARTY-NOTICES.txt=1、FaultTestExtension.class=0；
                   → javap TileAeBridge：getAnchorWorld=1、getWorldObj=0；
-                  → griddeck-api-2.7.2.jar：仅含 24 个 com/general000/griddeck/core/spi/*.class + LICENSE（0 非 SPI 类）；
+                  → griddeck-api-2.8.0.jar：仅含 24 个 com/general000/griddeck/core/spi/*.class + LICENSE（0 非 SPI 类）；
                   → FaultTest 门禁确认 FaultTestExtension.class=1，随后恢复为普通包（FaultTestExtension.class=0）。
 GTNH 实机生命周期 隔离 GTNH 2.9.0 测试服（Forge 10.13.4.1614 · lwjgl3ify · JDK 25）：
                   - Phase A+B（装入 griddeck-spi-trial-1.0.0.jar + 故障测试包 aaa-broken-spi-test.jar）：
@@ -200,5 +200,4 @@ GTNH 实机生命周期 隔离 GTNH 2.9.0 测试服（Forge 10.13.4.1614 · lwjg
                   - Phase C（移出两个测试 JAR 并重启）：
                     · 干净回归 20/20 ACTIVE 基线，0 发现异常，0 Missing-Block 警告，随后优雅停服释放内存。
 未验证项声明      1. 真实 GTNH 2.9.0 存档下 BetterQuesting 真实 AE 扣料提交与迟到部分退款仍未在实机存档触发（仅由确定性 JUnit 覆盖）。
-                  2. 以上提交目前位于本地 main，尚未升级版本号至 2.8.0、未更新 CHANGELOG、未推送至 GitHub 或打 tag。
 ```

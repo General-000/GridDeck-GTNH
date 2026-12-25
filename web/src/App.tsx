@@ -126,7 +126,7 @@ registerPanel({
   render: (props) => <ExamplePanel {...props} />
 });
 
-const UI_BUNDLE_VERSION = typeof __APP_VERSION__ === 'string' && __APP_VERSION__ ? __APP_VERSION__ : '2.7.2';
+const UI_BUNDLE_VERSION = typeof __APP_VERSION__ === 'string' && __APP_VERSION__ ? __APP_VERSION__ : '2.8.0';
 
 interface AuthMeResponse {
   authenticated?: boolean;

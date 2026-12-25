@@ -14,7 +14,7 @@
 [![Zero Mixin](https://img.shields.io/badge/Zero%20Mixin-Dual--Side%20%2F%20Server--Only-f59e0b?style=flat-square)](#-core-architecture)
 
 > **Core Philosophy**: A rock-solid, zero-mod-dependency microkernel hosting hot-pluggable, bulkhead-isolated extensions.  
-> **Pure Vanilla GTNH 2.9.0 + Optional Addon Auto-Discovery (`WAITING_DEP` Zero-Overhead Hibernation)** · Zero Mixin · Zero External CDN · Embedded Pre-Compressed PWA · Single-Port HTTP + WebSocket · **`v2.7.2` Edge Stability Hardening & UI Style Studio (6 Studio Packs + 10 Preserved Classic Themes + 3 Nav Layouts + Bento Cockpit + AI Copilot)** · Permanent Strict Multiplayer Isolation
+> **Pure Vanilla GTNH 2.9.0 + Optional Addon Auto-Discovery (`WAITING_DEP` Zero-Overhead Hibernation)** · Zero Mixin · Zero External CDN · Embedded Pre-Compressed PWA · Single-Port HTTP + WebSocket · **`v2.8.0` Single-JAR Release + Isolated External Extension Foundation & UI Style Studio (6 Studio Packs + 10 Preserved Classic Themes + 3 Nav Layouts + Bento Cockpit + AI Copilot)** · Permanent Strict Multiplayer Isolation
 
 [Quick Start](#-quick-start) · [Built-In Extensions](#-12-built-in-extensions-feature-matrix) · [Optional Community Addons](#-optional-community-addon-ecosystem) · [Strict Isolation & Security](#-permanent-strict-isolation--security-model) · [Commands](#-in-game-commands) · [Reverse Proxy Guide](docs/DEPLOYMENT_REVERSE_PROXY.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) · [Extension SPI](docs/EXTENSION_SPI.md) · [Docs](docs/README.md) · [Changelog](CHANGELOG.md)
 
@@ -36,7 +36,7 @@
 
 ### Verified Compatibility Matrix
 
-`v2.7.2` (Core API `v4` · Protocol `1.3`) is bytecode- and runtime-verified against **GT New Horizons 2.9.0**:
+`v2.8.0` (Core API `v4` · Protocol `1.3`) is bytecode- and runtime-verified against **GT New Horizons 2.9.0**:
 
 | Component | Verified Version / Notes |
 |---|---|
@@ -51,7 +51,7 @@
 ### Deployment Modes (Dual-Side Full Mode vs. Server-Only Mode)
 
 1. **Dual-Side Full Mode (default, `compat.serverOnlyMode = false`)**:
-   - Place `griddeck-2.7.2.jar` into both server and client `mods/` folders for the full feature set (32×32 item/block icons, client lang sync, physical `ae_bridge` / `rts_node` blocks, and optional experimental vehicles).
+   - Place `griddeck-2.8.0.jar` into both server and client `mods/` folders for the full feature set (32×32 item/block icons, client lang sync, physical `ae_bridge` / `rts_node` blocks, and optional experimental vehicles).
 2. **Server-Only Mode (vanilla GTNH clients connect without installing GridDeck)**:
    - Place the JAR only in the server `mods/` folder, set `compat.serverOnlyMode = true` in `config/griddeck.cfg`, and restart.
    - GridDeck skips all custom block/item/entity registrations, accepts vanilla clients via `@NetworkCheckHandler`, and silently skips client sync packets for non-mod players.
@@ -61,7 +61,7 @@
    - ⚠️ Enable `serverOnlyMode = true` only on worlds that have **never** placed GridDeck custom blocks or vehicle entities.
 
 ### 3-Step Setup
-1. Download `griddeck-2.7.2.jar` (and verify against `SHA256SUMS.txt`) from [**Releases**](https://github.com/General-000/GridDeck-GTNH/releases/latest).
+1. Download `griddeck-2.8.0.jar` (and verify against `SHA256SUMS.txt`) from [**Releases**](https://github.com/General-000/GridDeck-GTNH/releases/latest).
 2. Drop it into `mods/` and start the server. By default GridDeck binds only to loopback `http://127.0.0.1:8090`. For LAN or reverse-proxy access, configure `core.network.publicHosts` and `core.network.trustedProxyIps` in `config/griddeck.cfg` and apply live with `/gd config reload` — see the [Reverse Proxy Deployment Guide](docs/DEPLOYMENT_REVERSE_PROXY.md).
 3. Run `/gd code [player]` in-game or from the server console to get a 6-digit single-use login code, then open **`http://127.0.0.1:8090`**. You can also set a long-term password via `/gd passwd <password>` (or change it securely inside the Web UI) or issue API tokens via `/gd token`.
 

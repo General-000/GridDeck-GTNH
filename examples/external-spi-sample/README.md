@@ -22,7 +22,7 @@
 2. 独立编译并打包本示例扩展（将 `<gson.jar>` 替换为本地或服务端 `libraries/com/google/code/gson/.../gson-*.jar`，不把 `griddeck-api` 打入产物）：
    ```powershell
    mkdir build\spi-trial-classes -Force
-   javac --release 8 -cp "build\libs\griddeck-api-2.7.2.jar;<gson.jar>" -d build\spi-trial-classes `
+   javac --release 8 -cp "build\libs\griddeck-api-2.8.0.jar;<gson.jar>" -d build\spi-trial-classes `
      examples\external-spi-sample\src\main\java\com\example\griddeck\sample\SpiTrialExtension.java
    Copy-Item -Recurse -Force examples\external-spi-sample\src\main\resources\* build\spi-trial-classes\
    jar cf build\libs\griddeck-spi-trial-1.0.0.jar -C build\spi-trial-classes .

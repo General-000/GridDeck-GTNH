@@ -1,9 +1,37 @@
 # Changelog
 
 > **TL;DR（最近 3 版速览）**
-> - **`v2.7.2`**：`v2.7.1` 独立对抗复评边界加固版本——补齐 **任务执行中超时后迟到部分消耗回执的余料异步退还与逐项守恒核算**、**任务书切网刷新详情失败时阻断旧详情领奖/提交**、**AE 批量/单键库存查询按 key 追踪桥接器应答完整性（严格区分离线/漏键 `unknown` 与显式零库存）**，以及 **仪表盘 GT 电力/机器/告警历史独立降级与过期状态展示（不再在降级时同时误报「全部正常」）**。
-> - **`v2.7.1`**：稳定性与数据一致性加固版本——修复 **MC 1.7.10 SRG 混淆导致 `TileAeBridge.getWorldObj()` 报 `AbstractMethodError`**、修复契约超时延迟扣料与任务退款差额核算、计划器超 512 键分批、任务多选一奖励切网保活、仪表盘首帧防伪造与 AE 去重、AI 副驾驶简报告警解析、三套导航切换保活，以及静默异常清理与前端纯重构拆分。
-> - **`v2.7.0`**：上线 **全新 UI 视觉风格工作室**——新增 **6 套现代参考级视觉风格包**、**3 种可混搭导航布局**、**纯 SVG Bento 视觉驾驶舱**与**可折叠右侧 AI 工业副驾驶**，同时 **100% 完整保留全部 10 套经典主题、经典侧栏与经典仪表盘卡片**。
+> - **`v2.8.0`**：外部扩展底座与架构加固版本（官方继续保持**单包全量发行**）——实现 **`ServiceLoader` 逐提供者故障隔离与来源 JAR 诊断**（损坏的外部 JAR 不再连坐正常扩展）、解除 `GridDeckMod` 联机握手 `major == 2` 硬编码、新增纯 SPI 编译期接口包任务 **`griddeckApiJar`** 与独立目录只读外部扩展示例 **`examples/external-spi-sample/`**（并在真实 GTNH 2.9.0 实机验证装入/故障并存/运行时启停/卸载重启全生命周期）、统一前端扩展能力状态机并在管理控制台展示来源 JAR 与发现异常隔离报告，同时修订 `EXTENSION_SPI.md` 生命周期、信任边界与契约降级矩阵。
+> - **`v2.7.2`**：`v2.7.1` 独立对抗复评边界加固版本——补齐任务执行中超时后迟到部分消耗回执的余料异步退还与逐项守恒核算、任务书切网刷新详情失败阻断旧详情领奖/提交、AE 批量/单键查询逐键应答完整度（严格区分 `unknown` 与显式零库存），以及仪表盘 GT/告警独立降级与过期状态展示。
+> - **`v2.7.1`**：稳定性与数据一致性加固版本——修复 MC 1.7.10 SRG 混淆导致 `TileAeBridge.getWorldObj()` 报 `AbstractMethodError`、契约超时延迟扣料与任务退款差额核算、计划器超 512 键分批、任务多选一奖励切网保活、仪表盘首帧防伪造与 AE 去重、AI 副驾驶简报告警解析与三套导航切换保活。
+
+---
+
+## [2.8.0] - 2026-12-25 (外部扩展发现故障隔离 · 编译期 SPI 接口包与独立样例 · 跨主版本握手兼容 · 统一扩展能力状态机)
+
+### Added — Out-of-Tree External Extension Foundation (Official Distribution Remains Single-JAR)
+- **编译期纯 SPI 接口包任务 `griddeckApiJar`（`build.gradle.kts`）**：
+  - 新增 `.\gradlew.bat griddeckApiJar` 任务，产出仅包含 `com/general000/griddeck/core/spi/**`（24 个类）与 `META-INF/LICENSE` 的编译期接口包 `griddeck-api-2.8.0.jar`（零内部 `core` / `ext` 类泄漏）；运行期仍由官方单包 `griddeck-2.8.0.jar` 唯一提供 SPI，外部扩展无需也不得重复打包 SPI。
+- **独立目录只读外部扩展示例（`examples/external-spi-sample/`）**：
+  - 提供完全位于 `src/main` 之外、零方块/零物品/零实体的纯只读外部扩展 `SpiTrialExtension`（`id = "spi_trial"`），演示仅依赖 `griddeck-api` + `gson` 以 Java 8 字节码独立编译打包、声明 `AccessMode.READ_ONLY` RPC（`ext.spi_trial.summary`）、异步契约（`spi_trial.ping.v1`）与零订阅休眠主题。
+  - 新增自动化回归 `ExternalApiSampleTest`：每次测试严格仅将 `core.spi` + `gson` 放上编译类路径以 `javac --release 8` 独立编译打包，校验零重复 SPI 类，并完整走通发现、激活、RPC、契约、运行时停用清理与重新启用闭环。
+- **前端统一扩展能力状态机与管理控制台发现诊断（`navConfig.ts` · `App.tsx` · `AdminConsolePanel.tsx`）**：
+  - 新增纯函数 `resolveExtensionStatus` 与 `filterKnownPanels`，统一区分扩展的「未安装 / 已关闭 / 缺依赖休眠 / 故障熔断 / 缺少能力 / 可用」6 种状态并安全跳过未知面板键（严格维持离线 CSP，不加载外部任意同源脚本）。
+  - 管理控制台「状态」页新增每个扩展的**来源 JAR 徽章**与**「扩展发现异常隔离报告」**卡片，OP 可直观定位故障外部 JAR。
+
+### Fixed — Host Discovery Isolation & Version Handshake Compatibility
+- **修复 `ServiceLoader` 单个损坏外部 JAR 阻塞全部扩展发现（`ExtensionHost.java`）**：
+  - 重做 `discoverFromServiceLoader`：按 `META-INF/services/com.general000.griddeck.core.spi.GridDeckExtension` 资源逐个隔离加载与实例化提供者（捕获 `ClassNotFoundException`、`NoClassDefFoundError`、构造异常、非法类型、重复扩展 ID 与过高 `minCoreApi`），并在日志、`platform.status`、`/gd ext list` 与 `ExtensionContainer` 中精确定位来源 JAR。
+  - 新增 `ExtensionDiscoveryIsolationTest`：动态编译测试 JAR 并将损坏 JAR 置于加载顺序最前，验证其余健康扩展不受任何连坐影响。
+- **解除 `GridDeckMod.isCompatibleVersion` 的 `major == 2` 硬编码（`GridDeckMod.java`）**：
+  - 改为解析并比对对端与本端语义化主/次版本号：保持 `2.1+` 现有联机兼容不变，同时正确支持未来 `3.0.0 ↔ 3.0.0 / 3.1.0` 同主版本互通并明确拒绝跨主版本（`2.x ↔ 3.x`）与非法版本串，补齐 `ServerOnlyCompatTest` 握手矩阵单测。
+
+### Docs — SPI Specification & Degradation Clarity
+- **修订 `docs/EXTENSION_SPI.md`**：修正「热插拔」表述（明确安装/升级/卸载 JAR 需重启服务端，已加载扩展支持运行时启停）、补充外部 JAR 信任边界与离线 CSP 策略、新增内置扩展按操作划分的跨扩展契约降级矩阵、修正文档中过时的 `TopicActivityListener` 签名示例。
+
+### Verification
+- **全量自动化门禁**：Vitest **56/56**（`web/src` 显式 `any` = **0**）· JUnit **245/245** · Checkstyle & `verifyCoreBoundary` 全绿 · `griddeck-api-2.8.0.jar`（24 SPI 类 / 0 非 SPI 类）与 `griddeck-2.8.0.jar` 普通包 / FaultTest 双包校验及 `TileAeBridge` SRG 字节码核验全绿。
+- **隔离 GTNH 2.9.0 实机外部 JAR 全生命周期**：在 Forge `10.13.4.1614` + `lwjgl3ify` + JDK 25 实机完成 `griddeck-spi-trial-1.0.0.jar` 与故障包 `aaa-broken-spi-test.jar` 同装（21/21 扩展正常激活 + 故障包精确隔离上报 + `ext.spi_trial.summary` 实调与运行时启停 + 管理控制台浏览器截屏 0 报错）及卸载重启回归 20/20 干净基线验证。
 
 ---
 
