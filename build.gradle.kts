@@ -231,3 +231,28 @@ tasks.named("compileJava") {
 tasks.named("check") {
     dependsOn(verifyCoreBoundary)
 }
+
+val griddeckApiJar by tasks.registering(Jar::class) {
+    group = "build"
+    description = "Builds the compile-only GridDeck Core SPI JAR (com.general000.griddeck.core.spi.* only)."
+    dependsOn(tasks.named("compileJava"))
+
+    archiveBaseName.set("griddeck-api")
+    archiveVersion.set(gridDeckVersion)
+    archiveClassifier.set("")
+
+    from(sourceSets.named("main").map { it.output.classesDirs }) {
+        include("com/general000/griddeck/core/spi/**")
+    }
+    from(rootProject.file("LICENSE")) {
+        into("META-INF")
+    }
+    manifest {
+        attributes(
+            "Automatic-Module-Name" to "com.general000.griddeck.api",
+            "Implementation-Title" to "GridDeck Core SPI (Compile-Only)",
+            "Implementation-Version" to gridDeckVersion,
+            "GridDeck-Core-API" to "4"
+        )
+    }
+}
