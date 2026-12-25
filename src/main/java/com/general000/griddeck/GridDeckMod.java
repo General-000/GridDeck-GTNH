@@ -101,35 +101,55 @@ public final class GridDeckMod {
     }
 
     public static boolean isCompatibleVersion(String ver, String localVersion) {
-        if (ver == null) {
+        if (ver == null || localVersion == null) {
             return false;
         }
-        String trimmed = ver.trim();
-        if (trimmed.isEmpty()) {
+        String remoteTrimmed = ver.trim();
+        String localTrimmed = localVersion.trim();
+        if (remoteTrimmed.isEmpty() || localTrimmed.isEmpty()) {
             return false;
         }
-        if ("GRADLETOKEN_VERSION".equals(trimmed)) {
-            return "GRADLETOKEN_VERSION".equals(localVersion);
+        if ("GRADLETOKEN_VERSION".equals(remoteTrimmed) || "GRADLETOKEN_VERSION".equals(localTrimmed)) {
+            return "GRADLETOKEN_VERSION".equals(remoteTrimmed) && "GRADLETOKEN_VERSION".equals(localTrimmed);
         }
+        int[] remote = parseMajorMinor(remoteTrimmed);
+        int[] local = parseMajorMinor(localTrimmed);
+        if (remote == null || local == null) {
+            return false;
+        }
+        if (remote[0] != local[0]) {
+            return false;
+        }
+        if (local[0] == 2) {
+            return remote[1] >= 1;
+        }
+        return local[0] >= 3;
+    }
+
+    private static int[] parseMajorMinor(String raw) {
+        String s = raw;
         // Strip optional pre-release / build metadata (e.g. 2.6.0-rc1+build)
-        int dash = trimmed.indexOf('-');
+        int dash = s.indexOf('-');
         if (dash >= 0) {
-            trimmed = trimmed.substring(0, dash);
+            s = s.substring(0, dash);
         }
-        int plus = trimmed.indexOf('+');
+        int plus = s.indexOf('+');
         if (plus >= 0) {
-            trimmed = trimmed.substring(0, plus);
+            s = s.substring(0, plus);
         }
-        String[] parts = trimmed.split("\\.");
+        String[] parts = s.split("\\.");
         if (parts.length < 2) {
-            return false;
+            return null;
         }
         try {
             int major = Integer.parseInt(parts[0]);
             int minor = Integer.parseInt(parts[1]);
-            return major == 2 && minor >= 1;
+            if (major < 0 || minor < 0) {
+                return null;
+            }
+            return new int[] { major, minor };
         } catch (NumberFormatException e) {
-            return false;
+            return null;
         }
     }
 

@@ -109,6 +109,31 @@ public class ServerOnlyCompatTest {
     }
 
     @Test
+    public void testVersionHandshakeAcrossMajorVersionsAndPreReleases() {
+        // 2.x line remains compatible across 2.1+ and rejects 2.0 / 1.x / 3.x
+        assertTrue(GridDeckMod.isCompatibleVersion("2.7.2", "2.7.2"));
+        assertTrue(GridDeckMod.isCompatibleVersion("2.1.0", "2.7.2"));
+        assertTrue(GridDeckMod.isCompatibleVersion("2.8.0-rc1+abc", "2.7.2"));
+        assertFalse(GridDeckMod.isCompatibleVersion("2.0.9", "2.7.2"));
+        assertFalse(GridDeckMod.isCompatibleVersion("1.9.9", "2.7.2"));
+        assertFalse(GridDeckMod.isCompatibleVersion("3.0.0", "2.7.2"));
+
+        // 3.x line must accept same-major peers (3.0.0 <-> 3.0.0 / 3.1.0) and reject 2.x / 4.x
+        assertTrue(GridDeckMod.isCompatibleVersion("3.0.0", "3.0.0"));
+        assertTrue(GridDeckMod.isCompatibleVersion("3.1.0", "3.0.0"));
+        assertTrue(GridDeckMod.isCompatibleVersion("3.0.0-beta1+42", "3.2.1"));
+        assertFalse(GridDeckMod.isCompatibleVersion("2.7.2", "3.0.0"));
+        assertFalse(GridDeckMod.isCompatibleVersion("4.0.0", "3.0.0"));
+
+        // Malformed / blank / dev token edge cases
+        assertFalse(GridDeckMod.isCompatibleVersion(null, "3.0.0"));
+        assertFalse(GridDeckMod.isCompatibleVersion("", "3.0.0"));
+        assertFalse(GridDeckMod.isCompatibleVersion("not-a-version", "3.0.0"));
+        assertFalse(GridDeckMod.isCompatibleVersion("GRADLETOKEN_VERSION", "3.0.0"));
+        assertFalse(GridDeckMod.isCompatibleVersion("3.0.0", "GRADLETOKEN_VERSION"));
+    }
+
+    @Test
     public void testDefaultEnabledFalseAndServerOnlyGuardAndBridgeHealthAndMsptBill() throws Exception {
         CoreConfig cfg = new CoreConfig();
         cfg.serverOnlyMode = true;
