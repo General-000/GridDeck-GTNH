@@ -26,24 +26,24 @@ export interface VisibleNavSection extends NavSectionDef {
 export const NAV_ITEMS: NavItemDef[] = [
   // Overview & 3D Command
   { id: 'dashboard', icon: 'dashboard', section: 'overview' },
-  { id: 'rts', icon: 'rts', section: 'overview' },
-  { id: 'vehicles', icon: 'vehicles', section: 'overview', experimental: true },
+  { id: 'rts', icon: 'rts', section: 'overview', extId: 'rts' },
+  { id: 'vehicles', icon: 'vehicles', section: 'overview', experimental: true, extId: 'vehicle' },
   // AE2 & Logistics
-  { id: 'storage', icon: 'storage', section: 'ae' },
-  { id: 'fluids', icon: 'fluids', section: 'ae' },
-  { id: 'essentia', icon: 'essentia', section: 'ae' },
-  { id: 'cpus', icon: 'cpus', section: 'ae' },
-  { id: 'topology', icon: 'topology', section: 'ae' },
-  { id: 'patterns', icon: 'patterns', section: 'ae' },
-  { id: 'ordering', icon: 'ordering', section: 'ae' },
+  { id: 'storage', icon: 'storage', section: 'ae', extId: 'ae' },
+  { id: 'fluids', icon: 'fluids', section: 'ae', extId: 'ae' },
+  { id: 'essentia', icon: 'essentia', section: 'ae', extId: 'ae' },
+  { id: 'cpus', icon: 'cpus', section: 'ae', extId: 'ae' },
+  { id: 'topology', icon: 'topology', section: 'ae', extId: 'ae' },
+  { id: 'patterns', icon: 'patterns', section: 'ae', extId: 'ae' },
+  { id: 'ordering', icon: 'ordering', section: 'ae', extId: 'ae' },
   // GregTech & Industry
-  { id: 'power', icon: 'power', section: 'gt' },
-  { id: 'gt', icon: 'gt', section: 'gt' },
-  { id: 'recipes', icon: 'recipes', section: 'gt' },
-  { id: 'quests', icon: 'quests', section: 'gt' },
-  { id: 'planner', icon: 'planner', section: 'gt' },
-  { id: 'scanner', icon: 'scanner', section: 'gt' },
-  { id: 'monitors', icon: 'monitors', section: 'gt' },
+  { id: 'power', icon: 'power', section: 'gt', extId: 'gt' },
+  { id: 'gt', icon: 'gt', section: 'gt', extId: 'gt' },
+  { id: 'recipes', icon: 'recipes', section: 'gt', extId: 'recipe' },
+  { id: 'quests', icon: 'quests', section: 'gt', extId: 'quest' },
+  { id: 'planner', icon: 'planner', section: 'gt', extId: 'planner' },
+  { id: 'scanner', icon: 'scanner', section: 'gt', extId: 'gt' },
+  { id: 'monitors', icon: 'monitors', section: 'gt', extId: 'monitor' },
   // Optional Mod Addons (auto-hidden when target mod is absent)
   { id: 'gtswn', icon: 'gtswn', section: 'addons', extId: 'gtswn', hideWhenInactive: true },
   { id: 'gtmb', icon: 'gtmb', section: 'addons', extId: 'gtmb', hideWhenInactive: true },
@@ -57,9 +57,9 @@ export const NAV_ITEMS: NavItemDef[] = [
   },
   { id: 'gtsr', icon: 'gtsr', section: 'addons', extId: 'gtsr', hideWhenInactive: true },
   // Collab & AI
-  { id: 'chat', icon: 'chat', section: 'collab' },
-  { id: 'ai', icon: 'ai', section: 'collab' },
-  { id: 'alerts', icon: 'alerts', section: 'collab' },
+  { id: 'chat', icon: 'chat', section: 'collab', extId: 'social' },
+  { id: 'ai', icon: 'ai', section: 'collab', extId: 'ai' },
+  { id: 'alerts', icon: 'alerts', section: 'collab', extId: 'alerts' },
   // System
   { id: 'admin', icon: 'admin', section: 'system', opOnly: true },
   { id: 'settings', icon: 'settings', section: 'system' }
@@ -87,6 +87,63 @@ export function isNavItemVisible(
     if (it.requiredCapability && !opts.capSet.has(it.requiredCapability)) return false;
   }
   return true;
+}
+
+export type ExtensionCapabilityStatus =
+  | 'active'
+  | 'disabled'
+  | 'waiting_dep'
+  | 'faulted'
+  | 'uninstalled'
+  | 'missing_capability';
+
+export interface ExtensionStatusInfo {
+  status: ExtensionCapabilityStatus;
+  extId: string;
+  rawState?: string;
+  name?: string;
+  missingCapability?: string;
+}
+
+/**
+ * Classifies a panel's backing extension into an unambiguous lifecycle status so the UI
+ * distinguishes uninstalled, waiting_dep, faulted, disabled, missing_capability, and active.
+ */
+export function resolveExtensionStatus(
+  extId: string,
+  extensions: Array<{ id: string; name?: string; state: string }>,
+  capSet: Set<string>,
+  requiredCapability?: string
+): ExtensionStatusInfo {
+  const ext = extensions.find((e) => e.id === extId);
+  if (!ext) {
+    return { status: 'uninstalled', extId };
+  }
+  const st = String(ext.state || '').toUpperCase();
+  if (st === 'ENABLED' || st === 'DEGRADED') {
+    if (requiredCapability && !capSet.has(requiredCapability)) {
+      return {
+        status: 'missing_capability',
+        extId,
+        rawState: st,
+        name: ext.name,
+        missingCapability: requiredCapability
+      };
+    }
+    return { status: 'active', extId, rawState: st, name: ext.name };
+  }
+  if (st === 'WAITING_DEP') {
+    return { status: 'waiting_dep', extId, rawState: st, name: ext.name };
+  }
+  if (st === 'FAULTED' || st === 'TRIPPED' || st === 'REJECTED') {
+    return { status: 'faulted', extId, rawState: st, name: ext.name };
+  }
+  return { status: 'disabled', extId, rawState: st, name: ext.name };
+}
+
+/** Filters panel keys announced by extensions against registered host panels, safely skipping unknown keys. */
+export function filterKnownPanels(panelKeys: string[], knownPanelKeys: Set<string>): string[] {
+  return panelKeys.filter((k) => knownPanelKeys.has(k));
 }
 
 export function buildVisibleNavSections(opts: {

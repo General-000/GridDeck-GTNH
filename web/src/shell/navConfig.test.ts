@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildVisibleNavSections } from './navConfig';
+import { buildVisibleNavSections, filterKnownPanels, resolveExtensionStatus } from './navConfig';
 
 describe('navConfig pure visibility filtering (M-02b)', () => {
   it('hides admin for non-OP and hides optional addons when inactive', () => {
@@ -53,5 +53,43 @@ describe('navConfig pure visibility filtering (M-02b)', () => {
     });
     expect(simple.visibleFullNavCount).toBe(full.visibleFullNavCount);
     expect(simple.visibleSections.flatMap((s) => s.items).length).toBeLessThan(full.visibleFullNavCount);
+  });
+
+  it('resolves uninstalled, disabled, waiting_dep, faulted, missing_capability, and active states distinctly', () => {
+    const extensions = [
+      { id: 'ae', name: 'AE2', state: 'ENABLED' },
+      { id: 'vehicle', name: 'Vehicles', state: 'DISABLED' },
+      { id: 'gtswn', name: 'GTSWN', state: 'WAITING_DEP' },
+      { id: 'broken_ext', name: 'Broken', state: 'TRIPPED' },
+      { id: 'future_ext', name: 'Future', state: 'REJECTED' },
+      { id: 'storage_plus', name: 'Storage+', state: 'ENABLED' }
+    ];
+    const caps = new Set(['ext.ae.storage.read']);
+
+    expect(resolveExtensionStatus('ae', extensions, caps).status).toBe('active');
+    expect(resolveExtensionStatus('vehicle', extensions, caps).status).toBe('disabled');
+    expect(resolveExtensionStatus('gtswn', extensions, caps).status).toBe('waiting_dep');
+    expect(resolveExtensionStatus('broken_ext', extensions, caps).status).toBe('faulted');
+    expect(resolveExtensionStatus('future_ext', extensions, caps).status).toBe('faulted');
+    expect(resolveExtensionStatus('spi_trial', extensions, caps).status).toBe('uninstalled');
+    expect(
+      resolveExtensionStatus('storage_plus', extensions, caps, 'ext.storage_plus.functionalstorage').status
+    ).toBe('missing_capability');
+    expect(
+      resolveExtensionStatus(
+        'storage_plus',
+        extensions,
+        new Set(['ext.storage_plus.functionalstorage']),
+        'ext.storage_plus.functionalstorage'
+      ).status
+    ).toBe('active');
+  });
+
+  it('skips unknown panel keys safely via filterKnownPanels', () => {
+    const known = new Set(['ae.terminal', 'rts.sandbox']);
+    expect(filterKnownPanels(['ae.terminal', 'thirdparty.custom_view', 'rts.sandbox'], known)).toEqual([
+      'ae.terminal',
+      'rts.sandbox'
+    ]);
   });
 });

@@ -28,6 +28,7 @@ interface ExtDiag {
   minCoreApi: number;
   state: string;
   reason: string;
+  sourceJar?: string;
   runtimeOverride: boolean;
   requires: string[];
   requiredMods?: string[];
@@ -37,6 +38,14 @@ interface ExtDiag {
   quota: Record<string, unknown>;
   recentErrors: string[];
   registeredBlocks?: string[];
+}
+
+interface DiscoveryFailureRow {
+  providerClass: string;
+  sourceLocation: string;
+  errorType: string;
+  message: string;
+  recordedAt: number;
 }
 
 interface StageRow {
@@ -104,6 +113,7 @@ interface DiagPayload {
   networkHealth: NetworkDirectoryItem[];
   extMsptBill?: ExtMsptRow[];
   bridgeHealth?: BridgeHealthRow[];
+  discoveryFailures?: DiscoveryFailureRow[];
 }
 
 interface ProfilerReport {
@@ -669,6 +679,7 @@ export default function AdminConsolePanel({ hello, lang, browsingMode, routeHint
         : { ...serviceCfg, ...diagCfg, ...statusCfg };
   const exts = ((statusData?.extensions || []) as ExtDiag[]);
   const bridgeHealth = ((statusData?.bridgeHealth || diag?.bridgeHealth || []) as BridgeHealthRow[]);
+  const discoveryFailures = ((statusData?.discoveryFailures || diag?.discoveryFailures || []) as DiscoveryFailureRow[]);
   const extMsptBill = ((diag?.extMsptBill || statusData?.extMsptBill || []) as ExtMsptRow[]);
   const currentCadence = String(opsCfg.scanCadence || '5s') as ScanCadence;
   const serverOnlyMode = Boolean(opsCfg.serverOnlyMode);
@@ -840,6 +851,11 @@ export default function AdminConsolePanel({ hello, lang, browsingMode, routeHint
                             {isEn ? 'Runtime Override' : '运行时覆盖'}
                           </span>
                         )}
+                        {e.sourceJar && (
+                          <span class="badge" style="margin-left:6px" title={isEn ? 'Originating JAR / Classpath Source' : '扩展来源 JAR'}>
+                            {e.sourceJar}
+                          </span>
+                        )}
                         {e.reason && <div class="muted">{e.reason}</div>}
                         {e.id === 'vehicle' && e.state === 'DISABLED' && (
                           <div class="muted" style="font-size:0.86rem;margin-top:2px">
@@ -872,6 +888,42 @@ export default function AdminConsolePanel({ hello, lang, browsingMode, routeHint
               </table>
             </div>
           </div>
+
+          {/* External Extension Discovery Failures (isolated per provider JAR) */}
+          {discoveryFailures.length > 0 && (
+            <div class="card" style="border-left:3px solid var(--red)">
+              <div class="row" style="justify-content:space-between;margin-bottom:10px">
+                <h3 style="margin:0;color:var(--red)">
+                  {isEn
+                    ? `Extension Discovery Failures (${discoveryFailures.length})`
+                    : `扩展发现异常隔离报告 (${discoveryFailures.length})`}
+                </h3>
+                <span class="badge b-err">{isEn ? 'Isolated · Healthy Extensions Unaffected' : '已隔离 · 其余正常扩展不受影响'}</span>
+              </div>
+              <div class="gd-table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>{isEn ? 'Error Type' : '异常类型'}</th>
+                      <th>{isEn ? 'Source JAR' : '来源 JAR'}</th>
+                      <th>{isEn ? 'Provider Class' : '提供者类'}</th>
+                      <th>{isEn ? 'Detail' : '详情'}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {discoveryFailures.map((f, idx) => (
+                      <tr key={`${f.providerClass}-${f.sourceLocation}-${idx}`}>
+                        <td><span class="badge b-err">{f.errorType}</span></td>
+                        <td><code>{f.sourceLocation || '—'}</code></td>
+                        <td><code>{f.providerClass || '—'}</code></td>
+                        <td class="muted">{f.message}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
 
           {/* Reflection Bridge Health Self-Check Report */}
           <div class="card">

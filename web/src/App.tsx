@@ -23,7 +23,7 @@ import {
 } from './core/uiPrefs';
 import { LoginView } from './shell/LoginView';
 import { CustomTierDrawer } from './shell/CustomTierDrawer';
-import { buildVisibleNavSections, NAV_ITEMS, NavSectionKey } from './shell/navConfig';
+import { buildVisibleNavSections, NAV_ITEMS, NavSectionKey, resolveExtensionStatus } from './shell/navConfig';
 import { FloatingDockNav, PixelGdEmblem, SidebarDrawer, TopNavHeaderSlot } from './shell/NavChrome';
 import { ExamplePanel } from './panels/example/ExamplePanel';
 
@@ -517,12 +517,57 @@ export function App() {
     onOpenTierDrawer: () => setDrawerOpen(true)
   };
 
-  function renderExtDisabledCard(extId: string, missingHint = false) {
+  function renderExtDisabledCard(extId: string, requiredCapability?: string) {
+    const info = resolveExtensionStatus(extId, hello?.extensions || [], capSet, requiredCapability);
+    let badgeText: string;
+    let badgeCls: string;
+    let desc: string;
+    switch (info.status) {
+      case 'uninstalled':
+        badgeText = isEn ? 'Not Installed' : '未安装';
+        badgeCls = 'badge';
+        desc = isEn
+          ? 'is not installed on this server (no matching extension JAR loaded).'
+          : '未在服务端安装或加载（未发现对应扩展提供者）。';
+        break;
+      case 'waiting_dep':
+        badgeText = isEn ? 'Missing Dependency' : '缺依赖休眠';
+        badgeCls = 'badge b-warn';
+        desc = isEn
+          ? 'is hibernating in WAITING_DEP because required mod(s) or contract(s) are absent.'
+          : '因缺少所需前置模组或契约处于 WAITING_DEP 自动休眠状态。';
+        break;
+      case 'faulted':
+        badgeText = info.rawState || (isEn ? 'Faulted' : '异常');
+        badgeCls = 'badge b-err';
+        desc = isEn
+          ? 'is currently faulted or tripped. An OP can inspect diagnostics and reset it in Admin Console.'
+          : '当前处于异常或熔断状态，请管理员在「管理控制台 → 状态」查看报错详情并重置。';
+        break;
+      case 'missing_capability':
+        badgeText = isEn ? 'Capability Absent' : '缺少能力';
+        badgeCls = 'badge b-warn';
+        desc = isEn
+          ? `is enabled, but required capability ${info.missingCapability || ''} is not active (optional mod not installed).`
+          : `已启用，但所需运行能力 ${info.missingCapability || ''} 未就绪（对应可选模组未安装）。`;
+        break;
+      default:
+        badgeText = isEn ? 'Disabled' : '已关闭';
+        badgeCls = 'badge';
+        desc = t(prefs.lang, 'shell.extDisabled');
+        break;
+    }
     return (
-      <div class="card muted">
-        {isEn ? 'Extension ' : '扩展 '}
-        <code>{extId}</code>{' '}
-        {missingHint ? t(prefs.lang, 'shell.extMissing') : t(prefs.lang, 'shell.extDisabled')}
+      <div class="card" style="max-width:680px">
+        <div class="row" style="gap:8px;margin-bottom:6px;align-items:center">
+          <strong>{labelExtName(prefs.lang, extId, info.name)}</strong>
+          <code>{extId}</code>
+          <span class={badgeCls}>{badgeText}</span>
+        </div>
+        <div class="muted">
+          {isEn ? 'Extension ' : '扩展 '}
+          <code>{extId}</code> {desc}
+        </div>
       </div>
     );
   }
@@ -584,23 +629,25 @@ export function App() {
     }
 
     if (activeNav === 'rts') {
-      if (!activeExtSet.has('rts')) {
+      const rtsPanel = getPanel('rts.sandbox');
+      if (!activeExtSet.has('rts') || !rtsPanel) {
         return renderExtDisabledCard('rts');
       }
       return (
         <PanelErrorBoundary key="rts.sandbox" panelKey="rts.sandbox" lang={prefs.lang}>
-          {getPanel('rts.sandbox')!.render(sharedPanelProps)}
+          {rtsPanel.render(sharedPanelProps)}
         </PanelErrorBoundary>
       );
     }
 
     if (activeNav === 'vehicles') {
-      if (!activeExtSet.has('vehicle')) {
+      const vehPanel = getPanel('vehicle.hangar');
+      if (!activeExtSet.has('vehicle') || !vehPanel) {
         return renderExtDisabledCard('vehicle');
       }
       return (
         <PanelErrorBoundary key="vehicle.hangar" panelKey="vehicle.hangar" lang={prefs.lang}>
-          {getPanel('vehicle.hangar')!.render(sharedPanelProps)}
+          {vehPanel.render(sharedPanelProps)}
         </PanelErrorBoundary>
       );
     }
@@ -628,7 +675,7 @@ export function App() {
     if (extDedicatedMap[activeNav]) {
       const entry = extDedicatedMap[activeNav];
       if (!activeExtSet.has(entry.extId) || (entry.requiredCapability && !capSet.has(entry.requiredCapability))) {
-        return renderExtDisabledCard(entry.extId, true);
+        return renderExtDisabledCard(entry.extId, entry.requiredCapability);
       }
       return (
         <PanelErrorBoundary key={`ext-${activeNav}`} panelKey={`ext-${activeNav}`} lang={prefs.lang}>
@@ -651,7 +698,8 @@ export function App() {
     }
 
     if (activeNav === 'storage') {
-      if (!activeExtSet.has('ae')) {
+      const aePanel = getPanel('ae.terminal');
+      if (!activeExtSet.has('ae') || !aePanel) {
         return renderExtDisabledCard('ae');
       }
       const mergedProps: PanelProps = {
@@ -660,7 +708,7 @@ export function App() {
       };
       return (
         <PanelErrorBoundary key="ae.terminal" panelKey="ae-storage" lang={prefs.lang}>
-          {getPanel('ae.terminal')!.render(mergedProps)}
+          {aePanel.render(mergedProps)}
         </PanelErrorBoundary>
       );
     }
