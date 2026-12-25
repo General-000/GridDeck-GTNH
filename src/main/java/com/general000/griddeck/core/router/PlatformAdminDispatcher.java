@@ -233,6 +233,7 @@ final class PlatformAdminDispatcher {
                 result.put("opsConfig", config.toOpsConfigMap());
                 result.put("extensions", extensionHost.buildAdminDiagnostics());
                 result.put("bridgeHealth", extensionHost.getBridgeHealthList());
+                result.put("discoveryFailures", extensionHost.buildDiscoveryFailureMaps());
                 result.put("extMsptBill", perfProbe != null
                     ? perfProbe.buildExtMsptBill(extensionHost, config)
                     : scheduler.buildExtMsptBill(extensionHost, config));
@@ -250,6 +251,7 @@ final class PlatformAdminDispatcher {
                     ? perfProbe.buildExtMsptBill(extensionHost, config)
                     : scheduler.buildExtMsptBill(extensionHost, config));
                 result.put("bridgeHealth", extensionHost.getBridgeHealthList());
+                result.put("discoveryFailures", extensionHost.buildDiscoveryFailureMaps());
             } else if ("platform.ops.refresh".equals(type)) {
                 String targetExt = JsonParams.str(payload, "ext");
                 List<Map<String, Object>> results = new ArrayList<Map<String, Object>>();

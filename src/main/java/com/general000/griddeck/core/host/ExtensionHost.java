@@ -1,17 +1,26 @@
 package com.general000.griddeck.core.host;
 
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.InvocationTargetException;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.CodeSource;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Enumeration;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
@@ -43,6 +52,35 @@ import com.general000.griddeck.core.tier.TierGovernor;
 public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
 
     private static final Pattern VALID_ID = Pattern.compile("^[a-z][a-z0-9_]{1,23}$");
+    private static final String SERVICE_RESOURCE =
+        "META-INF/services/" + GridDeckExtension.class.getName();
+
+    public static final class DiscoveryFailure {
+        public final String providerClass;
+        public final String sourceLocation;
+        public final String errorType;
+        public final String message;
+        public final long recordedAt;
+
+        public DiscoveryFailure(String providerClass, String sourceLocation, String errorType,
+            String message, long recordedAt) {
+            this.providerClass = providerClass == null ? "" : providerClass;
+            this.sourceLocation = sourceLocation == null ? "" : sourceLocation;
+            this.errorType = errorType == null ? "UNKNOWN" : errorType;
+            this.message = message == null ? "" : message;
+            this.recordedAt = recordedAt;
+        }
+
+        public Map<String, Object> toMap() {
+            Map<String, Object> m = new LinkedHashMap<String, Object>();
+            m.put("providerClass", providerClass);
+            m.put("sourceLocation", sourceLocation);
+            m.put("errorType", errorType);
+            m.put("message", message);
+            m.put("recordedAt", Long.valueOf(recordedAt));
+            return m;
+        }
+    }
 
     public interface StateListener {
         void onExtensionStateChanged(String extId, ExtensionState newState, String reason);
@@ -107,6 +145,7 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
     private final Object stateLock = new Object();
     private final Map<String, ExtensionContainer> containers = new ConcurrentHashMap<String, ExtensionContainer>();
     private final Map<String, BridgeHealthEntry> bridgeHealth = new ConcurrentHashMap<String, BridgeHealthEntry>();
+    private final List<DiscoveryFailure> discoveryFailures = new CopyOnWriteArrayList<DiscoveryFailure>();
     private final List<String> discoveryOrder = new ArrayList<String>();
     private volatile StateListener stateListener;
     private volatile boolean serverRunning = false;
@@ -232,54 +271,244 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
         }
     }
 
-    /**
-     * Discovers extensions via ServiceLoader.
-     */
-    public void discoverFromServiceLoader(ClassLoader classLoader) {
-        ServiceLoader<GridDeckExtension> loader = ServiceLoader.load(GridDeckExtension.class, classLoader);
-        List<GridDeckExtension> found = new ArrayList<GridDeckExtension>();
-        for (GridDeckExtension ext : loader) {
-            found.add(ext);
+    public List<DiscoveryFailure> getDiscoveryFailures() {
+        return Collections.unmodifiableList(new ArrayList<DiscoveryFailure>(discoveryFailures));
+    }
+
+    public List<Map<String, Object>> buildDiscoveryFailureMaps() {
+        List<Map<String, Object>> out = new ArrayList<Map<String, Object>>(discoveryFailures.size());
+        for (DiscoveryFailure f : discoveryFailures) {
+            out.add(f.toMap());
         }
-        discoverExtensions(found);
+        return out;
     }
 
     /**
-     * Registers a supplied list of extensions (used directly by unit tests and {@link #discoverFromServiceLoader}).
+     * Discovers extensions from {@code META-INF/services/com.general000.griddeck.core.spi.GridDeckExtension}
+     * with per-provider fault isolation and originating JAR/resource diagnostics.
+     *
+     * <p>Unlike a raw {@code for (GridDeckExtension e : ServiceLoader.load(...))} loop, a single broken
+     * provider JAR (missing class, failed static initializer, throwing constructor, or invalid type) never
+     * aborts discovery of remaining healthy extension JARs.
      */
-    public void discoverExtensions(Collection<GridDeckExtension> extensions) {
-        synchronized (stateLock) {
-            for (GridDeckExtension ext : extensions) {
-                if (ext == null) continue;
-                String rawId = ext.id();
-                String id = rawId == null ? "invalid_" + System.identityHashCode(ext) : rawId.trim();
-                ExtensionContainer container = new ExtensionContainer(id, ext);
+    public void discoverFromServiceLoader(ClassLoader classLoader) {
+        ClassLoader effectiveLoader = classLoader != null ? classLoader : GridDeckExtension.class.getClassLoader();
+        if (effectiveLoader == null) {
+            effectiveLoader = ClassLoader.getSystemClassLoader();
+        }
+        Enumeration<URL> resources;
+        try {
+            resources = effectiveLoader.getResources(SERVICE_RESOURCE);
+        } catch (IOException ioe) {
+            recordDiscoveryFailure("", SERVICE_RESOURCE, "SERVICE_FILE_IO",
+                "Failed to enumerate service descriptors: " + ioe.getMessage());
+            log.error("[GridDeck] Failed to enumerate {}", SERVICE_RESOURCE, ioe);
+            return;
+        }
 
-                if (rawId == null || !VALID_ID.matcher(id).matches()) {
-                    container.setState(ExtensionState.REJECTED, "Invalid extension id: " + rawId);
-                    containers.put(id, container);
-                    discoveryOrder.add(id);
-                    log.error("[GridDeck] Extension REJECTED (invalid id): " + rawId);
+        Set<String> seenProviderClasses = new LinkedHashSet<String>();
+        while (resources != null && resources.hasMoreElements()) {
+            URL resUrl = resources.nextElement();
+            String resourceSource = describeResourceSource(resUrl);
+            List<String> providerNames = readServiceProviderNames(resUrl, resourceSource);
+            for (String className : providerNames) {
+                if (!seenProviderClasses.add(className)) {
                     continue;
                 }
-                if (containers.containsKey(id)) {
-                    log.error("[GridDeck] Duplicate extension id ignored: " + id);
-                    continue;
-                }
-                if (ext.minCoreApi() > coreApiVersion) {
-                    container.setState(
-                        ExtensionState.REJECTED,
-                        "Requires coreApiVersion >= " + ext.minCoreApi() + ", current is " + coreApiVersion);
-                    containers.put(id, container);
-                    discoveryOrder.add(id);
-                    log.warn("[GridDeck] Extension '{}' REJECTED: {}", id, container.getStatusReason());
-                    continue;
-                }
-
-                containers.put(id, container);
-                discoveryOrder.add(id);
+                loadSingleProviderIsolated(className, effectiveLoader, resourceSource);
             }
         }
+    }
+
+    private List<String> readServiceProviderNames(URL resUrl, String resourceSource) {
+        List<String> names = new ArrayList<String>();
+        try (BufferedReader reader = new BufferedReader(
+            new InputStreamReader(resUrl.openStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                int commentIdx = line.indexOf('#');
+                if (commentIdx >= 0) {
+                    line = line.substring(0, commentIdx);
+                }
+                String trimmed = line.trim();
+                if (!trimmed.isEmpty()) {
+                    names.add(trimmed);
+                }
+            }
+        } catch (IOException ioe) {
+            recordDiscoveryFailure("", resourceSource, "SERVICE_FILE_IO",
+                "Failed to read service descriptor: " + ioe.getMessage());
+            log.error("[GridDeck] Failed to read service descriptor from {}", resourceSource, ioe);
+        }
+        return names;
+    }
+
+    private void loadSingleProviderIsolated(String className, ClassLoader loader, String resourceSource) {
+        try {
+            Class<?> rawClass = Class.forName(className, false, loader);
+            String actualSource = describeClassSource(rawClass, resourceSource);
+            if (!GridDeckExtension.class.isAssignableFrom(rawClass)) {
+                recordDiscoveryFailure(className, actualSource, "INVALID_TYPE",
+                    "Class does not implement GridDeckExtension");
+                log.error("[GridDeck] Extension provider '{}' from {} does not implement GridDeckExtension",
+                    className, actualSource);
+                return;
+            }
+            Class<? extends GridDeckExtension> extClass = rawClass.asSubclass(GridDeckExtension.class);
+            Constructor<? extends GridDeckExtension> ctor = extClass.getConstructor();
+            GridDeckExtension ext = ctor.newInstance();
+            discoverSingleExtension(ext, actualSource);
+        } catch (ClassNotFoundException cnfe) {
+            recordDiscoveryFailure(className, resourceSource, "CLASS_NOT_FOUND",
+                "Provider class not found: " + safeErrorMessage(cnfe));
+            log.error("[GridDeck] Extension provider '{}' declared in {} could not be found: {}",
+                className, resourceSource, safeErrorMessage(cnfe));
+        } catch (NoClassDefFoundError ncdfe) {
+            recordDiscoveryFailure(className, resourceSource, "CLASS_NOT_FOUND",
+                "Missing class dependency while loading provider: " + safeErrorMessage(ncdfe));
+            log.error("[GridDeck] Extension provider '{}' from {} is missing a required class: {}",
+                className, resourceSource, safeErrorMessage(ncdfe));
+        } catch (InvocationTargetException ite) {
+            Throwable cause = ite.getTargetException() != null ? ite.getTargetException() : ite;
+            if (cause instanceof VirtualMachineError) {
+                throw (VirtualMachineError) cause;
+            }
+            recordDiscoveryFailure(className, resourceSource, "INSTANTIATION_FAILED",
+                "Provider constructor threw " + cause.getClass().getSimpleName() + ": " + safeErrorMessage(cause));
+            log.error("[GridDeck] Extension provider '{}' from {} threw in constructor",
+                className, resourceSource, cause);
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) {
+                throw (VirtualMachineError) t;
+            }
+            recordDiscoveryFailure(className, resourceSource, "INSTANTIATION_FAILED",
+                t.getClass().getSimpleName() + ": " + safeErrorMessage(t));
+            log.error("[GridDeck] Extension provider '{}' from {} failed during discovery",
+                className, resourceSource, t);
+        }
+    }
+
+    /**
+     * Registers a supplied list of extensions (used directly by unit tests and programmatic callers).
+     */
+    public void discoverExtensions(Collection<GridDeckExtension> extensions) {
+        if (extensions == null) {
+            return;
+        }
+        for (GridDeckExtension ext : extensions) {
+            if (ext == null) {
+                continue;
+            }
+            String src = describeClassSource(ext.getClass(), "programmatic");
+            discoverSingleExtension(ext, src);
+        }
+    }
+
+    private void discoverSingleExtension(GridDeckExtension ext, String sourceLocation) {
+        String providerClass = ext.getClass().getName();
+        String rawId;
+        int minApi;
+        try {
+            rawId = ext.id();
+            minApi = ext.minCoreApi();
+        } catch (Throwable t) {
+            if (t instanceof VirtualMachineError) {
+                throw (VirtualMachineError) t;
+            }
+            recordDiscoveryFailure(providerClass, sourceLocation, "METADATA_FAILED",
+                "Failed to read extension metadata: " + safeErrorMessage(t));
+            log.error("[GridDeck] Extension provider '{}' from {} failed reading metadata",
+                providerClass, sourceLocation, t);
+            return;
+        }
+
+        synchronized (stateLock) {
+            String id = rawId == null ? "invalid_" + System.identityHashCode(ext) : rawId.trim();
+            ExtensionContainer container = new ExtensionContainer(id, ext);
+            container.setSourceLocation(sourceLocation);
+
+            if (rawId == null || !VALID_ID.matcher(id).matches()) {
+                container.setState(ExtensionState.REJECTED, "Invalid extension id: " + rawId);
+                containers.put(id, container);
+                discoveryOrder.add(id);
+                recordDiscoveryFailure(providerClass, sourceLocation, "INVALID_ID",
+                    "Invalid extension id '" + rawId + "'");
+                log.error("[GridDeck] Extension REJECTED (invalid id '{}' from {})", rawId, sourceLocation);
+                return;
+            }
+            if (containers.containsKey(id)) {
+                ExtensionContainer existing = containers.get(id);
+                String existingSource = existing != null ? existing.getSourceLocation() : "unknown";
+                String msg = "Duplicate extension id '" + id + "' from " + sourceLocation
+                    + " conflicts with already-loaded provider from " + existingSource;
+                recordDiscoveryFailure(providerClass, sourceLocation, "DUPLICATE_ID", msg);
+                log.error("[GridDeck] {}", msg);
+                return;
+            }
+            if (minApi > coreApiVersion) {
+                String reason = "Requires coreApiVersion >= " + minApi + ", current is " + coreApiVersion;
+                container.setState(ExtensionState.REJECTED, reason);
+                containers.put(id, container);
+                discoveryOrder.add(id);
+                recordDiscoveryFailure(providerClass, sourceLocation, "API_VERSION_UNSUPPORTED",
+                    "Extension '" + id + "' " + reason);
+                log.warn("[GridDeck] Extension '{}' from {} REJECTED: {}", id, sourceLocation, reason);
+                return;
+            }
+
+            containers.put(id, container);
+            discoveryOrder.add(id);
+        }
+    }
+
+    private void recordDiscoveryFailure(String providerClass, String sourceLocation,
+        String errorType, String message) {
+        discoveryFailures.add(new DiscoveryFailure(
+            providerClass, sourceLocation, errorType, message, System.currentTimeMillis()));
+    }
+
+    private static String safeErrorMessage(Throwable t) {
+        if (t == null) {
+            return "unknown";
+        }
+        String m = t.getMessage();
+        return (m != null && !m.trim().isEmpty()) ? m.trim() : t.getClass().getSimpleName();
+    }
+
+    private static String describeClassSource(Class<?> cls, String fallback) {
+        try {
+            if (cls != null && cls.getProtectionDomain() != null) {
+                CodeSource cs = cls.getProtectionDomain().getCodeSource();
+                if (cs != null && cs.getLocation() != null) {
+                    return describeResourceSource(cs.getLocation());
+                }
+            }
+        } catch (Throwable ignored) {
+            // SecurityManager or synthetic classloader may omit CodeSource; fall back to service descriptor source.
+        }
+        return fallback != null ? fallback : "";
+    }
+
+    private static String describeResourceSource(URL url) {
+        if (url == null) {
+            return "";
+        }
+        String raw = url.toString();
+        int bang = raw.indexOf("!/");
+        if (bang >= 0) {
+            raw = raw.substring(0, bang);
+        }
+        if (raw.startsWith("jar:")) {
+            raw = raw.substring(4);
+        }
+        int lastSlash = raw.lastIndexOf('/');
+        if (lastSlash >= 0 && lastSlash + 1 < raw.length()) {
+            String tail = raw.substring(lastSlash + 1);
+            if (!tail.trim().isEmpty()) {
+                return tail;
+            }
+        }
+        return raw;
     }
 
     /**
@@ -551,6 +780,7 @@ public final class ExtensionHost implements CoreScheduler.ExtensionFaultSink {
             m.put("minCoreApi", Integer.valueOf(c.extension.minCoreApi()));
             m.put("state", c.getState().name());
             m.put("reason", c.getStatusReason());
+            m.put("sourceJar", c.getSourceLocation());
             m.put("runtimeOverride", Boolean.valueOf(c.isRuntimeOverride()));
             m.put("requires", new ArrayList<String>(c.extension.requires()));
             m.put("requiredMods", new ArrayList<String>(safeRequiredMods(c)));

@@ -211,9 +211,18 @@ public final class CommandGridDeck extends CommandBase {
             reply(sender, "=== GridDeck 扩展列表 (Core API v" + GridDeckCore.API_VERSION + ") ===");
             for (ExtensionContainer c : core.getExtensionHost().listContainers()) {
                 String tag = c.isRuntimeOverride() ? " [运行时覆盖,重启恢复配置]" : "";
+                String src = c.getSourceLocation().isEmpty() ? "" : " [" + c.getSourceLocation() + "]";
                 String reason = c.getStatusReason().isEmpty() ? "" : " - " + c.getStatusReason();
-                reply(sender, String.format("  - %s v%s : %s%s%s",
-                    c.id, c.extension.version(), c.getState().name(), tag, reason));
+                reply(sender, String.format("  - %s v%s : %s%s%s%s",
+                    c.id, c.extension.version(), c.getState().name(), src, tag, reason));
+            }
+            List<Map<String, Object>> discoveryFailures = core.getExtensionHost().buildDiscoveryFailureMaps();
+            if (!discoveryFailures.isEmpty()) {
+                reply(sender, "=== 扩展发现异常 (" + discoveryFailures.size() + ") ===");
+                for (Map<String, Object> f : discoveryFailures) {
+                    reply(sender, String.format("  - [%s] %s (%s) - %s",
+                        f.get("errorType"), f.get("providerClass"), f.get("sourceLocation"), f.get("message")));
+                }
             }
             List<Map<String, Object>> bridges = core.getExtensionHost().getBridgeHealthList();
             if (!bridges.isEmpty()) {

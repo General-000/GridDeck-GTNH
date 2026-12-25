@@ -38,6 +38,7 @@ public final class ExtensionContainer {
 
     private volatile ExtensionState state = ExtensionState.DISCOVERED;
     private volatile String statusReason = "";
+    private volatile String sourceLocation = "";
     private volatile boolean runtimeOverride = false;
     private volatile BlockPlaceholderGuard registrationGuard;
 
@@ -62,6 +63,14 @@ public final class ExtensionContainer {
 
     public String getStatusReason() {
         return statusReason;
+    }
+
+    public String getSourceLocation() {
+        return sourceLocation;
+    }
+
+    public void setSourceLocation(String sourceLocation) {
+        this.sourceLocation = sourceLocation == null ? "" : sourceLocation;
     }
 
     public boolean isActive() {
