@@ -166,3 +166,39 @@ FaultTest 与恢复  .\gradlew.bat verifyCoreBoundary jar reobfJar -PenableFault
                   - 浏览器实机：Bento 驾驶舱、任务书 49 章与切网刷新、AE 存储与合成模拟、计划器全链路 0 控制台报错、0 未捕获异常；验证后已优雅停服释放内存。
 未验证项声明      1. 真实 GTNH 2.9.0 存档下 BetterQuesting 真实 AE 扣料提交与迟到部分退款/断线恢复仍未在实机存档触发（仅由确定性 JUnit 模拟测试 + 实机只读端点覆盖）。
 ```
+
+---
+
+## 5. `v2.8` 外部扩展底座、版本握手与实机全生命周期验证（基线 `f9dde4e`）
+
+> 决策背景：结合针对 `v2.7.2` 的架构复审，确定官方继续保持**单包全量发行（方案 A）**，同时在 `v2.8` 补齐外部独立扩展 JAR 的发现故障隔离、跨主版本握手兼容、纯 SPI 编译期接口包与独立只读样例全生命周期验证。
+
+| 序号 | 事项 | 源码入口 | 提交 | 自动化验证 | 实机验证（GTNH 2.9.0） | 状态 |
+|---|---|---|---|---|---|---|
+| **1** | `ExtensionHost` 逐提供者 `ServiceLoader` 故障隔离 + 来源 JAR 定位 + 管理控制台/命令诊断 | `ExtensionHost.java` · `ExtensionContainer.java` · `PlatformAdminDispatcher.java` · `CommandGridDeck.java` | `0a72eb0` | 通过（新增 `ExtensionDiscoveryIsolationTest` 2 项：坏包排最前不阻塞健康包、构造异常/重复 ID/高 API 版本精准指向来源 JAR；243/243 JUnit） | 通过（`aaa-broken-spi-test.jar` 排在主包与健康包之前报 `CLASS_NOT_FOUND`，准确隔离并报告来源 JAR，其余 21/21 正常扩展不受影响） | `[x]` |
+| **2** | 解除 `GridDeckMod.isCompatibleVersion` 的 `major == 2` 硬编码并覆盖 2.x/3.x 握手矩阵 | `GridDeckMod.java` | `1547e82` | 通过（`ServerOnlyCompatTest` 新增跨主版本/预发布/非法版本矩阵，确认 `3.0.0 ↔ 3.0.0/3.1.0` 通过且跨主版本拒绝；244/244 JUnit） | 函数级与单测矩阵验证（实机联机握手待 `3.x` 双端发布前补充） | `[x]` |
+| **3** | 新增编译期 `griddeckApiJar`（仅含 `core.spi`）与独立目录只读外部扩展示例 `spi_trial` | `build.gradle.kts` · `examples/external-spi-sample/**` | `27027aa` | 通过（新增 `ExternalApiSampleTest`：纯 `core.spi` + `gson` 以 `--release 8` 独立编译打包、零重复 SPI 类、全生命周期与启停清理通过；245/245 JUnit；`griddeck-api` 含 24 个 SPI 类、0 非 SPI 类） | 通过（隔离 GTNH 2.9.0 实机完成 `griddeck-spi-trial-1.0.0.jar` 装入 → `ext.spi_trial.summary` 实调 → 运行时停用/恢复 → 卸载重启回归 20/20 干净基线） | `[x]` |
+| **4** | 统一前端扩展能力状态机（未安装/已关闭/缺依赖/故障/缺能力/可用）并在管理控制台展示来源 JAR 与发现异常表 | `navConfig.ts` · `App.tsx` · `AdminConsolePanel.tsx` | `9625441` | 通过（`navConfig.test.ts` 增至 5 项，覆盖 6 种能力状态与未知面板安全跳过；56/56 Vitest，0 显式 `any`） | 通过（实机浏览器访问「管理控制台 → 状态」截屏确认 `spi_trial` 显示 `griddeck-spi-trial-1.0.0.jar` 徽章与「运行中」，`扩展发现异常隔离报告 (1)` 显示 `aaa-broken-spi-test.jar`，0 控制台错误） | `[x]` |
+| **5** | 修订 `EXTENSION_SPI.md`（重启生命周期、信任边界、按操作契约降级矩阵、修正过时 `TopicActivityListener` 示例） | `docs/EXTENSION_SPI.md` | `2717bad` | 文档核对一致 | — | `[x]` |
+
+### `v2.8` 本地全量门禁与隔离实机生命周期记录
+```text
+提交区间          f9dde4e (v2.7.2) → 0a72eb0 → 1547e82 → 27027aa → 9625441 → 2717bad
+前端门禁          npm --prefix web run typecheck && npm --prefix web test && npm --prefix web run build
+                  → tsc 0 错误；11 文件 56/56 Vitest 全绿；web/src 显式 any = 0；Vite 生产构建 + 预压缩通过。
+Java 与制品门禁   .\gradlew.bat verifyCoreBoundary griddeckApiJar test build -PskipWebBuild -x spotlessCheck --no-daemon
+                  → verifyCoreBoundary(false) 通过；245/245 JUnit（0 失败/错误）；checkstyleMain/Test 通过；
+                  → griddeck-2.7.2.jar：index.html=2、GridDeckMod.class=1、LICENSE=1、THIRD-PARTY-NOTICES.txt=1、FaultTestExtension.class=0；
+                  → javap TileAeBridge：getAnchorWorld=1、getWorldObj=0；
+                  → griddeck-api-2.7.2.jar：仅含 24 个 com/general000/griddeck/core/spi/*.class + LICENSE（0 非 SPI 类）；
+                  → FaultTest 门禁确认 FaultTestExtension.class=1，随后恢复为普通包（FaultTestExtension.class=0）。
+GTNH 实机生命周期 隔离 GTNH 2.9.0 测试服（Forge 10.13.4.1614 · lwjgl3ify · JDK 25）：
+                  - Phase A+B（装入 griddeck-spi-trial-1.0.0.jar + 故障测试包 aaa-broken-spi-test.jar）：
+                    · FML 加载 21/21 正常扩展（含 spi_trial/pure_spi=ACTIVE），同时精确隔离并上报 aaa-broken-spi-test.jar 的 CLASS_NOT_FOUND。
+                    · 实机 WebSocket 调通 ext.spi_trial.summary（ok=true, coreApi=4, actor=Starshards456）；platform.ext.disable 后返回 extension_unavailable；platform.ext.enable 后立即恢复。
+                    · 实机浏览器「管理控制台 → 状态」正常展示来源 JAR 徽章与「扩展发现异常隔离报告 (1)」，0 控制台报错。
+                  - Phase C（移出两个测试 JAR 并重启）：
+                    · 干净回归 20/20 ACTIVE 基线，0 发现异常，0 Missing-Block 警告，随后优雅停服释放内存。
+未验证项声明      1. 真实 GTNH 2.9.0 存档下 BetterQuesting 真实 AE 扣料提交与迟到部分退款仍未在实机存档触发（仅由确定性 JUnit 覆盖）。
+                  2. 以上提交目前位于本地 main，尚未升级版本号至 2.8.0、未更新 CHANGELOG、未推送至 GitHub 或打 tag。
+```
