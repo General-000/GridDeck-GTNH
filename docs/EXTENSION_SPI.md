@@ -1,6 +1,13 @@
-# GridDeck 第三方扩展开发 SPI 指南（Core API `v4` / `v2.6.0`）
+# GridDeck 第三方扩展开发 SPI 指南（Core API `v4` / `v2.8`）
 
-GridDeck 采用**微内核 + ServiceLoader 热插拔扩展**架构。第三方扩展无需修改 Core 源码，也不得使用 Mixin，只需实现唯一 SPI 接口 `GridDeckExtension` 并遵守包边界隔离规范即可无缝接入 GridDeck 的鉴权、路由、契约总线、带宽治理与性能监控体系。
+GridDeck 采用**微内核 + ServiceLoader 可发现扩展**架构。外部扩展无需修改 Core 源码，也不得使用 Mixin，只需依赖编译期接口包 `griddeck-api-<version>.jar` 实现唯一 SPI 接口 `GridDeckExtension` 并遵守包边界隔离规范，即可接入 GridDeck 的鉴权、路由、契约总线、带宽治理与性能监控体系。
+
+> **生命周期与信任边界说明**
+> - **安装 / 升级 / 卸载必须重启服务端**：扩展 JAR 随 Forge 1.7.10 类加载器在启动阶段由 `ExtensionHost` 发现；**不支持运行中热替换 JAR 文件**。已加载的扩展支持通过 `config/griddeck.cfg` 与 `/gd ext <enable|disable|reset|reload>` 在运行中启停或重检依赖。
+> - **故障隔离与来源定位**：`ExtensionHost` 按提供者逐个隔离加载 `META-INF/services/com.general000.griddeck.core.spi.GridDeckExtension`。单个损坏的外部 JAR（缺类、静态初始化报错、构造抛异常、重复 ID 或 API 版本过高）不会阻塞其余正常扩展，且会在日志、`/gd ext list` 与管理控制台的「扩展发现异常隔离报告」中精确定位来源 JAR。
+> - **信任模型**：外部扩展 JAR 与服务端运行在同一个 JVM 内、具备完整 Java 权限，**必须由服主显式审查并信任后方可安装**。出于离线 CSP 安全边界，前端网页**不开放加载外部扩展自带的任意同源脚本**；未在宿主注册的 `providedPanels()` 键会被前端安全跳过。
+> - **禁止重复打包 SPI**：外部扩展 JAR 仅在编译期依赖 `griddeck-api-<version>.jar`，**严禁将 `com/general000/griddeck/core/spi/**` 再打入扩展运行时 JAR**（运行期由宿主 `griddeck-<version>.jar` 唯一提供）。
+> - **独立目录编译示例**：完整可复现的纯只读、无注册物外部扩展示例见 [`examples/external-spi-sample/`](../examples/external-spi-sample/README.md)（可通过 `.\gradlew.bat griddeckApiJar` 生成编译期 API 包）。
 
 ---
 
@@ -136,21 +143,20 @@ private static final String TASK_POLL = "poll";
 
 ctx.onTopicActivity(TOPIC_LIVE, new TopicActivityListener() {
     @Override
-    public void onActive(String topic) {
-        long periodMs = Math.max(1000L, ctx.scanCadenceMs());
-        ctx.scheduleAsync(TASK_POLL, () -> {
-            if (ctx.isScanningPaused()) {
-                return;
-            }
-            // 读取或汇总快照并推送给订阅者
-            ctx.publishText(TOPIC_LIVE, "ext.my_factory.live", snapshot);
-        }, periodMs);
-    }
-
-    @Override
-    public void onIdle(String topic) {
-        // 最后一个订阅者断开（1 -> 0）：立刻取消后台轮询
-        ctx.cancelTask(TASK_POLL);
+    public void onTopicActivityChanged(String subTopic, int subscriberCount, boolean active) {
+        if (active) {
+            long periodMs = Math.max(1000L, ctx.scanCadenceMs());
+            ctx.scheduleAsync(TASK_POLL, () -> {
+                if (ctx.isScanningPaused()) {
+                    return;
+                }
+                // 读取或汇总快照并推送给订阅者
+                ctx.publishText(TOPIC_LIVE, "ext.my_factory.live", snapshot);
+            }, periodMs);
+        } else {
+            // 最后一个订阅者断开（1 -> 0）：立刻取消后台轮询
+            ctx.cancelTask(TASK_POLL);
+        }
     }
 });
 ```
@@ -175,11 +181,30 @@ if (ctx.contracts().isAvailable("alerts.emit.v1")) {
 }
 ```
 
+### 7.1 内置扩展按操作划分的跨扩展契约降级矩阵
+
+全部 20 个内置与社区拓展的 `requires()` 均为空（缺失某扩展不会阻止其余扩展启动），但以下具体业务操作会按需消费弱契约，契约缺失时的保留能力与用户可见反馈如下：
+
+| 消费方扩展 | 涉及操作 | 依赖契约键 | 契约缺失时保留的能力 | 契约缺失时的用户反馈 / 降级行为 |
+|---|---|---|---|---|
+| `quest` | 任务书一键 AE 扣料提交 / AE 领奖 | `ae.storage.query.v1`, `ae.storage.transfer.v1` | 全部 49 章任务树浏览、进度查看、复选任务与只读状态查询完全可用 | 领奖/提交到 AE 明确拒绝并提示 AE 存储转移契约不可用；任务书列表库存列显示未连接 AE |
+| `rts` | 3D 沙盘内查看 AE 库存与就地发起合成 | `ae.storage.query.v1`, `ae.craft.v1` | 3D 地形/机器/管线渲染、坐标锚点、区块租约与标点系统完全可用 | 沙盘内 AE 快捷库存与合成下单入口自动降级提示 AE 扩展未启用 |
+| `planner` | 生产计划实时库存对比与缺口核算 | `ae.storage.query_batch.v1`, `ae.storage.query.v1` | 计划创建、编辑、分组、持久化与手动勾选完成完全可用 | 每项材料标为 `stockStatus="unknown"`（前端显示「库存未知」），绝不伪装成已确认 0 库存 |
+| `monitor` | 监视器绑定采样 AE 库存与 GT 电力 | `ae.storage.query(_batch).v1`, `gt.power.query.v1`, `ae.power.query.v1` | 绑定管理、历史曲线查看及其他可用数据源采样不受影响 | 缺失契约对应的数据源标记本次采样失败/不可用，不向环形缓冲区写入伪造 0 值 |
+| `alerts` | 告警规则评估与聊天频道广播 | `gt.power.query.v1`, `gt.machines.query.v1`, `ae.power.query.v1`, `vehicle.fleet.query.v1`, `social.broadcast.v1` | 规则配置、历史查询、Webhook 推送与其余可用指标监控不受影响 | 缺失数据源的规则跳过评估；缺少 `social.broadcast.v1` 时仅跳过聊天广播，仍落盘历史与推 Webhook |
+| `ai` | AI 指挥官 / 副驾驶工具调用与简报汇总 | `gt.*`, `ae.*`, `recipe.search.v1`, `quest.query.v1`, `planner.manage.v1`, `vehicle.fleet.query.v1`（共 10 个） | 对话交互、离线词典问答、基础生命体征与其余可用工具全部正常 | 对应工具从可用工具集隐藏或在调用时返回扩展不可用提示；简报缺失关键遥测时不伪造 100% 健康度 |
+| `gt` | 电力面板中展示 AE 电网平均功耗 | `ae.power.query.v1` | 无线 EU、LSC 储电、GT 机器状态与链接扫描器完全可用 | 电力面板中 AE 功耗子卡标为不可用并跳过查询 |
+| `gtmb` | 蓝图 BOM 与 AE2 库存缺口核对 | `ae.storage.query_batch.v1`, `ae.storage.query.v1` | 蓝图目录浏览、3D 预览与所需材料清单解析完全可用 | BOM 表跳过 AE 库存比对（`aeStockAvailable=false`），不产生虚假缺料数 |
+| `vehicle` | 载具引用 RTS 视野锚点与战术标点 | `rts.anchor.v1`, `rts.marker.v1` | 载具机库列表、实机实体状态与基础控制不受影响 | 跳过 RTS 标点同步，提示 RTS 扩展未启用 |
+| `gtnl` / `gtsr` / `tst` / `addons` | 异常事件上报至全局告警中心 | `alerts.emit.v1` | 各拓展模组自身遥测面板与设备详情完全可用 | 静默跳过向告警中心发射事件，不影响主面板遥测 |
+
 ---
 
-## 8. 共享纯 Java / MC 服务端工具库 (`com.general000.griddeck.core.util.*`)
+## 8. 仓内共享工具库 (`com.general000.griddeck.core.util.*`) 与稳定 SPI 边界
 
-Core API `v4` 在 `com.general000.griddeck.core.util` 下提供了一组经过生产加固的工具类，所有扩展均可直接合法引用（不触发 `verifyCoreBoundary` 违规）：
+> **API 稳定边界区分**：
+> - **面向外部独立扩展 JAR 的稳定编译期契约**仅包含 `com.general000.griddeck.core.spi.*`（由 `.\gradlew.bat griddeckApiJar` 导出为 `griddeck-api-<version>.jar`）以及 Minecraft 1.7.10 运行时自带的 `com.google.gson` / `org.apache.logging.log4j`。
+> - 下表 `com.general000.griddeck.core.util.*` 为**仓内随宿主同版本构建的内置扩展共享工具**（合法通过 `verifyCoreBoundary`，但不作为跨版本外部稳定 SDK 承诺）。外部独立扩展应保持仅依赖 `griddeck-api`（参见 [`examples/external-spi-sample/`](../examples/external-spi-sample/README.md)）。
 
 | 工具类 | 核心用途 |
 |---|---|
@@ -206,27 +231,31 @@ Core API `v4` 在 `com.general000.griddeck.core.util` 下提供了一组经过�
 
 ---
 
-## 10. 最小可运行扩展骨架（Java 8 语法）
+## 10. 最小可运行外部扩展骨架（纯 `core.spi` + Java 8 语法）
+
+完整可独立编译运行的工程请直接参考 [`examples/external-spi-sample/`](../examples/external-spi-sample/README.md)，以下为核心骨架：
 
 ```java
-package com.general000.griddeck.ext.sample;
+package com.example.griddeck.sample;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 
+import com.google.gson.JsonElement;
+
 import com.general000.griddeck.core.spi.AccessMode;
 import com.general000.griddeck.core.spi.GridDeckContext;
 import com.general000.griddeck.core.spi.GridDeckExtension;
 import com.general000.griddeck.core.spi.SessionQuery;
 import com.general000.griddeck.core.spi.TopicActivityListener;
-import com.general000.griddeck.core.util.JsonParams;
-import com.google.gson.JsonObject;
 
 public final class SampleExtension implements GridDeckExtension {
 
     private GridDeckContext ctx;
+
+    public SampleExtension() {}
 
     @Override
     public String id() {
@@ -249,18 +278,13 @@ public final class SampleExtension implements GridDeckExtension {
     }
 
     @Override
-    public Set<String> requiredMods() {
-        return Collections.singleton("gregtech");
-    }
-
-    @Override
     public Set<String> providedPanels() {
-        return Collections.singleton("sample.overview");
+        return Collections.emptySet();
     }
 
     @Override
     public Set<String> capabilities() {
-        return Collections.singleton("sample.read");
+        return Collections.singleton("ext.sample.read");
     }
 
     @Override
@@ -268,15 +292,11 @@ public final class SampleExtension implements GridDeckExtension {
         this.ctx = ctx;
         ctx.reportBridgeHealth("sample", "ACTIVE", "1.0.0", "initialized");
 
-        ctx.registerHandler("status", AccessMode.READ_ONLY, (sid, user, op, payload) -> {
-            JsonObject req = JsonParams.asObj(payload);
-            String netId = JsonParams.strNonEmpty(req, "networkId", "");
-            if (!netId.isEmpty() && !ctx.canAccessNetwork(sid, netId, false)) {
-                throw new SecurityException("Forbidden network: " + netId);
-            }
+        ctx.registerHandler("status", AccessMode.READ_ONLY, (String sid, String user, boolean op, JsonElement payload) -> {
             SessionQuery sq = ctx.sessions();
             Map<String, Object> out = new LinkedHashMap<String, Object>();
             out.put("ok", Boolean.TRUE);
+            out.put("actor", sq.getUsername(sid));
             out.put("role", sq.getRole(sid));
             out.put("tps", Double.valueOf(ctx.currentTps()));
             return out;
@@ -284,18 +304,17 @@ public final class SampleExtension implements GridDeckExtension {
 
         ctx.onTopicActivity("live", new TopicActivityListener() {
             @Override
-            public void onActive(String topic) {
-                ctx.scheduleAsync("live_push", () -> {
-                    if (!ctx.isScanningPaused()) {
-                        ctx.publishText("live", "ext.sample.tick",
-                            Collections.singletonMap("tps", Double.valueOf(ctx.currentTps())));
-                    }
-                }, Math.max(1000L, ctx.scanCadenceMs()));
-            }
-
-            @Override
-            public void onIdle(String topic) {
-                ctx.cancelTask("live_push");
+            public void onTopicActivityChanged(String subTopic, int subscriberCount, boolean active) {
+                if (active) {
+                    ctx.scheduleAsync("live_push", () -> {
+                        if (!ctx.isScanningPaused()) {
+                            ctx.publishText("live", "ext.sample.tick",
+                                Collections.singletonMap("tps", Double.valueOf(ctx.currentTps())));
+                        }
+                    }, Math.max(1000L, ctx.scanCadenceMs()));
+                } else {
+                    ctx.cancelTask("live_push");
+                }
             }
         });
     }
@@ -309,6 +328,9 @@ public final class SampleExtension implements GridDeckExtension {
 
     @Override
     public void onDisable() {
+        if (ctx != null) {
+            ctx.cancelTask("live_push");
+        }
         this.ctx = null;
     }
 }
